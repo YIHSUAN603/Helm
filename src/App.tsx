@@ -42,7 +42,9 @@ import {
   getTitleSignal,
   hasHookWaiting,
   isHookWaitingFresh,
+  isToolHeld,
   markHookWaiting,
+  markToolSeen,
   resetEmptyScanStreak,
   resetNonWaitingStreak,
   setProgramStatus,
@@ -512,6 +514,17 @@ function handleScan(id: string, text: string) {
     clearHookWaiting(id); // 審批結束，waiting 的 hook 來源標記一併失效
   }
   resetNonWaitingStreak(id);
+  // tool 列的 bullet 會閃爍，閃滅那一幀會被判成 thinking（見 TOOL_HOLD_MS）。
+  // 保留期間不換燈；回 true 讓排程在 PTY 安靜時也補掃，保留期一過就能換回。
+  if (derived.state === "tool") {
+    markToolSeen(id, Date.now());
+  } else if (
+    derived.state === "thinking" &&
+    sess.agentState === "tool" &&
+    isToolHeld(id, Date.now())
+  ) {
+    return true;
+  }
   if (derived.state) {
     store.setAgentState(id, derived.state, derived.prompt);
   } else if (pendingText) {

@@ -16,6 +16,7 @@ const emptyScanStreaks = new Map<string, number>();
 const titleSignals = new Map<string, { signal: TitleSignal; at: number }>();
 const hookWaitingAt = new Map<string, number>();
 const programStatuses = new Map<string, ActiveProgramStatus>();
+const toolSeenAt = new Map<string, number>();
 
 /** 殘餘半行長度上限：長時間無換行的輸出不能讓 buffer 無限成長。 */
 export const LINE_BUFFER_MAX = 4000;
@@ -137,6 +138,26 @@ export function isHookWaitingFresh(sessionId: string, now: number): boolean {
 }
 
 /**
+ * tool 判定的保留時間。Claude Code 執行工具時，工具列前的 ● 會閃爍（● 與空白
+ * 交替，約 0.5 秒一次；2.1.351 實測），閃滅那一幀 tool pattern 對不上，掃描就
+ * 落回 thinking，燈號因此在兩者之間跳動。pattern 本身無法放寬：拿掉 bullet 後
+ * 那一行跟 agent 回覆的縮排續行長得一樣。所以改在時間上處理：剛看過 tool 的這段
+ * 時間內，thinking 不取代 tool；工具真的結束時，最多晚這個時間才換回 thinking。
+ */
+export const TOOL_HOLD_MS = 1200;
+
+/** 掃描判定為 tool：記下時間，供 isToolHeld 判斷。 */
+export function markToolSeen(sessionId: string, now: number): void {
+  toolSeenAt.set(sessionId, now);
+}
+
+/** 最近一次看到 tool 是否仍在保留時間內（thinking 暫時不取代 tool）。 */
+export function isToolHeld(sessionId: string, now: number): boolean {
+  const at = toolSeenAt.get(sessionId);
+  return at !== undefined && now - at < TOOL_HOLD_MS;
+}
+
+/**
  * 記錄程式最新的 OSC 7501 回報（見 agents/programStatus.ts）。不設 TTL：
  * 協定的回報只在狀態改變時送一次，不像標題 spinner 會一直刷新；程式正常結束
  * 會送 clear，PTY 死掉則由 onExit 清除。
@@ -161,4 +182,5 @@ export function clearScanState(sessionId: string): void {
   titleSignals.delete(sessionId);
   hookWaitingAt.delete(sessionId);
   programStatuses.delete(sessionId);
+  toolSeenAt.delete(sessionId);
 }

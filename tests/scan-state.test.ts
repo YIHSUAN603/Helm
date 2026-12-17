@@ -6,7 +6,10 @@ import {
   STREAM_MAX_LINES_PER_CHUNK,
   bumpEmptyScanStreak,
   bumpNonWaitingStreak,
+  TOOL_HOLD_MS,
   clearScanState,
+  isToolHeld,
+  markToolSeen,
   consumeLines,
   resetEmptyScanStreak,
   resetNonWaitingStreak,
@@ -92,5 +95,17 @@ check(
 );
 check("clear 後 streak 歸零", bumpNonWaitingStreak("s7") === 1);
 check("clear 後 empty streak 歸零", bumpEmptyScanStreak("s7") === 1);
+
+// tool 保留：Claude Code 的工具列 bullet 會閃爍，閃滅幀不能把 tool 換回 thinking。
+check("沒看過 tool → 不保留", !isToolHeld("t1", 1000));
+markToolSeen("t1", 1000);
+check("剛看過 tool → 保留", isToolHeld("t1", 1000 + 500));
+check("保留期最後一刻仍保留", isToolHeld("t1", 1000 + TOOL_HOLD_MS - 1));
+check("保留期滿 → 不保留", !isToolHeld("t1", 1000 + TOOL_HOLD_MS));
+markToolSeen("t1", 5000);
+check("再次看到 tool → 重新起算", isToolHeld("t1", 5000 + TOOL_HOLD_MS - 1));
+check("保留期長於 bullet 閃爍半週期（約 500ms）", TOOL_HOLD_MS > 500);
+clearScanState("t1");
+check("clearScanState 一併清掉 tool 保留", !isToolHeld("t1", 5001));
 
 console.log(`scan-state: ${passed} checks passed`);
