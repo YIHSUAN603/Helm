@@ -9,12 +9,18 @@
 // 一組隨機 token，經 HELM_EVENT_TOKEN 注入 PTY，hook 程序以 X-Helm-Token header
 // 帶回；不符者丟棄。用 header 而非 query：網頁要帶自訂 header 必須先過 CORS
 // 預檢（OPTIONS），而這裡只收 POST，預檢必然失敗。
+//
+// 同一個 listener 也服務 helm-ctl 的 POST /ctl（見 ctl.rs）。兩者規則刻意不同：
+// /hook 一律回 200 空內容、在 listener 上同步處理；/ctl 要等前端回覆，所以驗完
+// token 就交給另一條執行緒，絕不能讓一個等待中的 helm-ctl 請求卡住 hook 事件。
 use std::io::Read;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::OnceLock;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
+
+use crate::ctl::{self, CtlState, EmitFn};
 
 /// 單次 POST body 上限：hook payload（tool_input / statusline JSON）遠小於此，
 /// 上限只是擋本機惡意/失控程序灌爆記憶體。
@@ -42,15 +48,15 @@ impl HookServer {
     }
 }
 
-/// 32 bytes 的作業系統亂數，hex 編碼。
-fn generate_token() -> Result<String, String> {
+/// 32 bytes 的作業系統亂數，hex 編碼。helm-ctl 的 per-session token 也用這個產生。
+pub(crate) fn generate_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| format!("random token failed: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// 比對時間不隨「前幾個字元相同」而變的字串比較。本機攻擊面很小，但這是零成本。
-fn token_matches(given: &str, expected: &str) -> bool {
+pub(crate) fn token_matches(given: &str, expected: &str) -> bool {
     given.len() == expected.len()
         && given
             .bytes()
@@ -70,7 +76,8 @@ struct HookEvent {
 
 /// 啟動 listener 執行緒並記下綁定的 port。失敗只回 Err 讓呼叫端記 log——
 /// 沒有 hook server 時 app 仍正常運作（agent 偵測退回 viewport 掃描）。
-pub fn start(app: AppHandle, state: &HookServer) -> Result<(), String> {
+/// `ctl` 是 helm-ctl 的 token／等待表，/ctl 請求在這個 listener 上分流過去。
+pub fn start(app: AppHandle, state: &HookServer, ctl: CtlState) -> Result<(), String> {
     // token 先於 bind：拿不到亂數就不開 server（port 維持 0，PTY 不注入），
     // 絕不退回成不驗證的接收器。
     let token = generate_token()?;
@@ -82,15 +89,44 @@ pub fn start(app: AppHandle, state: &HookServer) -> Result<(), String> {
         .map_err(|_| "hook server already started")?;
     state.port.store(port, Ordering::Relaxed);
 
+    let ctl_app = app.clone();
+    let emit_ctl: EmitFn = std::sync::Arc::new(move |event| {
+        ctl_app
+            .emit(ctl::REQUEST_EVENT, event)
+            .map_err(|e| e.to_string())
+    });
     std::thread::spawn(move || {
-        for mut request in server.incoming_requests() {
-            if let Some(event) = parse_request(&mut request, &token) {
-                let _ = app.emit("agent://hook", event);
-            }
-            let _ = request.respond(tiny_http::Response::empty(200));
-        }
+        serve(server, &token, &ctl, &emit_ctl, |event| {
+            let _ = app.emit("agent://hook", event);
+        });
     });
     Ok(())
+}
+
+/// listener 迴圈：/ctl 交給 ctl.rs（它會另開執行緒），其餘照舊走 hook 流程——
+/// 先轉發事件再回 200 空內容，與加入 /ctl 之前完全相同。
+fn serve(
+    server: tiny_http::Server,
+    token: &str,
+    ctl: &CtlState,
+    emit_ctl: &EmitFn,
+    emit_hook: impl Fn(HookEvent),
+) {
+    for mut request in server.incoming_requests() {
+        if request_path(request.url()) == ctl::CTL_PATH {
+            ctl::accept(request, ctl, emit_ctl);
+            continue;
+        }
+        if let Some(event) = parse_request(&mut request, token) {
+            emit_hook(event);
+        }
+        let _ = request.respond(tiny_http::Response::empty(200));
+    }
+}
+
+/// URL 去掉 query 之後的路徑。
+fn request_path(url: &str) -> &str {
+    url.split_once('?').map_or(url, |(path, _)| path)
 }
 
 /// 驗證並解析請求；非 POST /hook、token 不符、缺 session、壞 JSON 都回 None（丟棄）。
@@ -239,6 +275,94 @@ mod tests {
         })
         .unwrap();
         assert_eq!(ev.payload["hook_event_name"], "Stop");
+    }
+
+    // 同一個 listener 上：/hook 照舊回 200 空內容並轉發事件；/ctl 分流到 ctl.rs，
+    // 回 JSON；/ctl 帶 hook token 不算數。
+    #[test]
+    fn serve_routes_ctl_and_keeps_hook_behavior() {
+        use std::sync::mpsc;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let ctl_state = CtlState::default();
+        let ctl_token = ctl_state.register("session-a").unwrap();
+        let replier = ctl_state.clone();
+        let emit_ctl: EmitFn = Arc::new(move |ev| {
+            replier.reply(
+                &ev.req_id,
+                serde_json::json!({"ok": true, "result": {"caller": ev.caller}}),
+            );
+            Ok(())
+        });
+        let (hook_tx, hook_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            serve(server, TOKEN, &ctl_state, &emit_ctl, move |ev| {
+                let _ = hook_tx.send(ev);
+            });
+        });
+
+        let exchange = |raw: String| -> String {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            stream.write_all(raw.as_bytes()).unwrap();
+            let mut out = Vec::new();
+            let mut buf = [0u8; 1024];
+            // 讀到 header 結束且 body 長度齊全為止（keep-alive 連線不會給 EOF）。
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                out.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&out).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let len: usize = head
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|l| {
+                            l.strip_prefix("content-length: ")
+                                .map(|v| v.trim().parse().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= len {
+                        return text;
+                    }
+                }
+            }
+        };
+
+        let hook = exchange(post(
+            "/hook?session=abc&source=codex",
+            r#"{"hook_event_name":"Stop"}"#,
+        ));
+        assert!(hook.starts_with("HTTP/1.1 200"), "{hook}");
+        assert!(
+            hook.to_ascii_lowercase().contains("content-length: 0"),
+            "{hook}"
+        );
+        let ev = hook_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(ev.session_id, "abc");
+
+        let ctl_body = r#"{"v":1,"cmd":"list"}"#;
+        let ok = exchange(post_with_headers(
+            "/ctl",
+            &format!("X-Helm-Ctl-Token: {ctl_token}\r\n"),
+            ctl_body,
+        ));
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        assert!(
+            ok.ends_with(r#"{"ok":true,"result":{"caller":"session-a"}}"#),
+            "{ok}"
+        );
+
+        // hook token 打 /ctl：401，也不會被當成 hook 事件轉發。
+        let denied = exchange(post("/ctl", ctl_body));
+        assert!(denied.starts_with("HTTP/1.1 401"), "{denied}");
+        assert!(denied.contains("unauthorized"), "{denied}");
+        assert!(hook_rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
     #[test]

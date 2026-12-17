@@ -2,12 +2,15 @@
 // 設計為多 session（id -> PtySession 的 map），Phase 1 可直接沿用。
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::Deserialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::ctl::CtlState;
 
 /// 單一 PTY session 在 Rust 端持有的資源。
 struct PtySession {
@@ -17,6 +20,9 @@ struct PtySession {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     // 保留 child 以便日後查詢/終止；drop 時會嘗試結束子行程。
     child: Box<dyn portable_pty::Child + Send + Sync>,
+    // 這條 PTY 的 HELM_CTL_TOKEN（沒有啟用 helm-ctl 時為 None）；pty_kill 時用來
+    // 註銷，見 CtlState::unregister_if。
+    ctl_token: Option<String>,
 }
 
 /// 全域 PTY 管理器，作為 Tauri managed state。
@@ -53,14 +59,20 @@ pub struct SpawnOptions {
     /// 因為 hook 路由的正確性不該只靠呼叫端自律。
     #[serde(default)]
     pub env: Option<std::collections::HashMap<String, String>>,
+    /// 是否為這條 PTY 啟用 helm-ctl（設定裡的總開關）；缺省視為 true。false 時
+    /// 不產生 token、不注入 HELM_CTL_TOKEN、不前置 PATH（契約 §11.1）。
+    #[serde(default)]
+    pub ctl: Option<bool>,
 }
 
 /// PTY 環境變數中屬於 Helm 自己、recipe 不得覆寫的 key。
 /// 與前端 RESERVED_ENV_KEYS 對應，兩邊都擋。
-const RESERVED_ENV_KEYS: [&str; 4] = [
+/// PATH 刻意不在其中：helm-ctl 的目錄是「前置」上去的，使用者仍可自己調整 PATH。
+const RESERVED_ENV_KEYS: [&str; 5] = [
     "HELM_SESSION_ID",
     "HELM_EVENT_PORT",
     "HELM_EVENT_TOKEN",
+    "HELM_CTL_TOKEN",
     "TERM",
 ];
 
@@ -86,6 +98,18 @@ fn is_valid_env_key(key: &str) -> bool {
         _ => return false,
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// 把 helm-ctl 所在目錄前置到命令的 PATH。必須在 recipe env 套用之後呼叫：recipe
+/// 改了 PATH 時讀到的是改過的值，helm-ctl 仍排在最前面。
+///
+/// Windows 的環境變數 key 不分大小寫（實際名稱通常是 `Path`）。CommandBuilder 在
+/// Windows 上以小寫 key 存放環境變數，所以 get_env("PATH") 讀得到 `Path`、recipe
+/// 寫的 `path`，env("PATH") 也會取代同一筆，不會在環境區塊裡留下兩個 PATH。
+fn prepend_ctl_dir_to_path(cmd: &mut CommandBuilder, dir: &Path) {
+    if let Some(path) = crate::ctl::prepend_path(cmd.get_env("PATH"), dir) {
+        cmd.env("PATH", path);
+    }
 }
 
 /// 在 PATH 中尋找可執行檔（Windows 預設 shell 偵測用）。
@@ -169,7 +193,30 @@ pub fn pty_spawn(
             cmd.env("HELM_EVENT_TOKEN", token);
         }
     }
-    if let Some(cwd) = options.cwd {
+    // helm-ctl：每條 PTY 一組自己的 token，server 由 token 反查呼叫者（見 ctl.rs）。
+    // 與 hook 共用 listener，所以 port = 0 時不注入——沒有 server 可連，給了 token
+    // 也只是讓 helm-ctl 連線失敗。拿不到亂數時同樣不啟用，而不是讓 PTY 開不起來。
+    let ctl = app.state::<CtlState>();
+    let ctl_token = if options.ctl.unwrap_or(true) && hook_port > 0 {
+        ctl.register(&options.id).ok()
+    } else {
+        None
+    };
+    if let Some(token) = &ctl_token {
+        cmd.env("HELM_CTL_TOKEN", token);
+        // 只有 Helm 開出來的終端機找得到 helm-ctl：不改安裝器、不寫系統 PATH。
+        if let Some(dir) = crate::ctl::sidecar_dir() {
+            prepend_ctl_dir_to_path(&mut cmd, &dir);
+        }
+    }
+    // 之後任何一步失敗都要註銷剛登記的 token，免得 map 裡留下沒有 PTY 的 token。
+    let unregister_on_err = |e: String| {
+        if let Some(token) = &ctl_token {
+            ctl.unregister_if(&options.id, token);
+        }
+        e
+    };
+    if let Some(cwd) = &options.cwd {
         cmd.cwd(cwd);
     } else if let Some(home) = dirs_home() {
         cmd.cwd(home);
@@ -178,17 +225,20 @@ pub fn pty_spawn(
     let child = pair
         .slave
         .spawn_command(cmd)
-        .map_err(|e| format!("spawn failed: {e}"))?;
+        .map_err(|e| format!("spawn failed: {e}"))
+        .map_err(unregister_on_err)?;
 
     // 先取得讀取端 clone，再把 master 收進 session。
     let mut reader = pair
         .master
         .try_clone_reader()
-        .map_err(|e| format!("clone reader failed: {e}"))?;
+        .map_err(|e| format!("clone reader failed: {e}"))
+        .map_err(unregister_on_err)?;
     let writer = pair
         .master
         .take_writer()
-        .map_err(|e| format!("take writer failed: {e}"))?;
+        .map_err(|e| format!("take writer failed: {e}"))
+        .map_err(unregister_on_err)?;
 
     // 讀取端 slave 已被 spawn 使用；drop 掉本地 slave handle 讓 EOF 能被偵測。
     drop(pair.slave);
@@ -197,6 +247,7 @@ pub fn pty_spawn(
         master: pair.master,
         writer: Arc::new(Mutex::new(writer)),
         child,
+        ctl_token: ctl_token.clone(),
     };
 
     {
@@ -233,6 +284,11 @@ pub fn pty_spawn(
         let session = lock_sessions(&manager.sessions).remove(&id);
         if let Some(session) = session {
             reap(session);
+        }
+        // PTY 結束後 token 失效。用 unregister_if：同一個 id 若已重新 spawn，
+        // map 裡是新 token，這裡不能把它刪掉。
+        if let Some(token) = &ctl_token {
+            app.state::<CtlState>().unregister_if(&id, token);
         }
         let _ = app.emit(&exit_event, ());
     });
@@ -290,10 +346,18 @@ pub fn pty_resize(
 
 /// 終止並移除指定 PTY session。
 #[tauri::command]
-pub fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> {
+pub fn pty_kill(
+    state: State<'_, PtyManager>,
+    ctl: State<'_, CtlState>,
+    id: String,
+) -> Result<(), String> {
     // 鎖外 kill + wait：回收不得阻塞其他 PTY 指令。
     let session = lock_sessions(&state.sessions).remove(&id);
     if let Some(session) = session {
+        // 先註銷 token 再回收：被 kill 的 session 不該在結束前的空檔還能呼叫 helm-ctl。
+        if let Some(token) = &session.ctl_token {
+            ctl.unregister_if(&id, token);
+        }
         reap(session);
     }
     Ok(())
@@ -354,9 +418,42 @@ mod tests {
         assert!(is_reserved_env_key("HELM_SESSION_ID"));
         assert!(is_reserved_env_key("HELM_EVENT_PORT"));
         assert!(is_reserved_env_key("HELM_EVENT_TOKEN"));
+        assert!(is_reserved_env_key("HELM_CTL_TOKEN"));
         assert!(is_reserved_env_key("TERM"));
         assert!(!is_reserved_env_key("ANTHROPIC_API_KEY"));
+        // PATH 不保留：helm-ctl 目錄是前置上去的，使用者仍可自己調整 PATH。
+        assert!(!is_reserved_env_key("PATH"));
         // Windows 環境變數不分大小寫，該平台的小寫拼法同樣要擋下。
         assert_eq!(is_reserved_env_key("helm_session_id"), cfg!(windows));
+        assert_eq!(is_reserved_env_key("helm_ctl_token"), cfg!(windows));
+    }
+
+    // recipe 改過 PATH 之後再前置：helm-ctl 目錄在最前面，recipe 的值保留在後面。
+    // Windows 上 recipe 寫的是 `Path`（大小寫不同）也要讀得到、取代同一筆。
+    #[test]
+    fn ctl_dir_is_prepended_after_recipe_path() {
+        let mut cmd = CommandBuilder::new("shell");
+        let recipe_key = if cfg!(windows) { "Path" } else { "PATH" };
+        let recipe_path = std::env::join_paths(["/recipe/bin", "/usr/bin"]).unwrap();
+        cmd.env(recipe_key, &recipe_path);
+        let dir = Path::new("/opt/helm");
+        prepend_ctl_dir_to_path(&mut cmd, dir);
+        let path = cmd.get_env("PATH").expect("PATH set");
+        let parts: Vec<_> = std::env::split_paths(path).collect();
+        assert_eq!(
+            parts,
+            [
+                std::path::PathBuf::from("/opt/helm"),
+                "/recipe/bin".into(),
+                "/usr/bin".into()
+            ]
+        );
+        if cfg!(windows) {
+            assert_eq!(
+                cmd.get_env("path"),
+                Some(path),
+                "case-insensitive on Windows"
+            );
+        }
     }
 }
