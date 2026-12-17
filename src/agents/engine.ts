@@ -264,3 +264,89 @@ function findQuestionAbove(lines: string[], menuIndex: number): string | undefin
   }
   return undefined;
 }
+
+export interface PromptMenu {
+  body: string;
+  choices: { label: string; input: string }[];
+}
+
+const NUMBERED_CHOICE = /^([❯›])?\s*(\d+)\.\s+(.+)$/;
+const CODEX_APPROVAL = /^(?:Would you like to .+\?|Do you want to approve network access to .+\?)$/;
+
+/** Match the visible controls of supported single-choice dialogs. */
+export function derivePromptMenu(
+  profile: AgentProfile,
+  text: string,
+  applicationCursorKeys = false,
+): PromptMenu | undefined {
+  const codex = profile.id === "codex";
+  if (!codex && profile.id !== "claude-code") return;
+  const derived = deriveState(profile, text);
+  if (derived.state !== "waiting") return;
+
+  const lines = stripAnsi(text).split("\n").map((line) => line.replace(BOX_EDGES, ""));
+  const selected = lastMatchIndex("^[❯›]\\s*\\d+\\.\\s+", lines, "");
+  if (selected === -1) return;
+  const above = lines.slice(0, selected);
+  const below = lines.slice(selected + 1);
+  const codexConfirm = /^(?:press )?enter to confirm\b/i;
+  const codexSingleChoice = /^tab to add notes\s*[|·]\s*enter to submit answer\b/i;
+  const footer = below.findIndex((line) => codex
+    ? codexConfirm.test(line) || codexSingleChoice.test(line)
+    : /^(?:Enter to select\b|Esc to cancel\b|↑\/↓ to select\b)/i.test(line));
+  if (footer === -1) return;
+  const approval = codex && codexConfirm.test(below[footer]);
+  const heading = approval
+    ? CODEX_APPROVAL
+    : codex ? /^Question 1\/1\b/ : /^(?!\d+\.\s|[❯›]).+[?？]$/;
+  const start = lastMatchIndex(heading.source, above, "");
+  if (start === -1) return;
+
+  const rows = lines.slice(start + 1, selected + 1 + footer);
+  const options = rows.flatMap((line, row) => {
+    const match = NUMBERED_CHOICE.exec(line);
+    return match ? [{ selected: !!match[1], number: Number(match[2]), label: match[3], row }] : [];
+  });
+  const current = options.findIndex((option) => option.selected);
+  if (
+    options.length < 2 ||
+    current === -1 ||
+    options.some((option, i) => option.number !== i + 1 || (option.selected && i !== current))
+  ) return;
+
+  const firstOption = start + 1 + options[0].row;
+  let bodyStart = codex && !approval ? start + 1 : start;
+  if (!codex && derived.kind === "approval" && /^Do you want to proceed\?$/i.test(lines[start])) {
+    // Claude puts the command above this generic question.
+    const toolHeading = lastMatchIndex("^(?:Bash command|PowerShell command)$", lines.slice(0, start), "i");
+    if (toolHeading === -1) return;
+    bodyStart = toolHeading;
+  }
+  const body = lines.slice(bodyStart, firstOption).filter(Boolean).join("\n");
+  if (!body) return;
+  if (approval && body === lines[start] && /^Would you like\b/.test(body)) return;
+
+  // These entries open another UI for writing a response.
+  const opensEditor = /^(?:Type something\b|Chat about this\b|None of the above\b)/i;
+  const keyPrefix = applicationCursorKeys ? "\x1bO" : "\x1b[";
+  const choices = options.flatMap(({ label, row }, i) => {
+    if (opensEditor.test(label)) return [];
+    if (approval) {
+      const continuation = rows.slice(row + 1, options[i + 1]?.row).filter(Boolean);
+      const fullLabel = [label, ...continuation].join(" ");
+      const shortcut = /\s+\(([a-z]|esc)\)$/i.exec(fullLabel);
+      if (!shortcut) return [];
+      return [{
+        label: fullLabel.slice(0, shortcut.index),
+        input: shortcut[1].toLowerCase() === "esc" ? "\x1b" : shortcut[1],
+      }];
+    }
+    const distance = i - current;
+    const arrow = distance < 0 ? "A" : "B";
+    return [{ label, input: (keyPrefix + arrow).repeat(Math.abs(distance)) + "\r" }];
+  });
+  // Duplicate shortcut bindings leave the terminal's destination ambiguous.
+  if (choices.length && new Set(choices.map(({ input }) => input)).size === choices.length) {
+    return { body, choices };
+  }
+}

@@ -2,6 +2,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { initialSessionTracker } from "../store/initialSession";
+import { invalidatePromptButtons } from "../store/promptNotifications";
 import { useTerminalDiagnosticsStore } from "../store/terminalDiagnostics";
 import { runPtyOperation, type PtyOperation } from "./ptyErrors";
 
@@ -49,6 +50,7 @@ function ptyFireAndForget(
 
 /** xterm protocol replies use false; its actual input is tracked at the UI source. */
 export function ptyWrite(id: string, data: string, isUserInput = true): Promise<void> {
+  if (data) invalidatePromptButtons(id);
   if (isUserInput && data.length > 0) {
     initialSessionTracker.markUsed(id);
   }

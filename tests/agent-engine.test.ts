@@ -1,7 +1,7 @@
 // Agent 狀態引擎的純函式測試（不需 GUI / Tauri）。
 // 執行：node --experimental-strip-types tests/agent-engine.test.ts
 import assert from "node:assert";
-import { deriveState, deriveTitleSignal, stripAnsi } from "../src/agents/engine.ts";
+import { derivePromptMenu, deriveState, deriveTitleSignal, stripAnsi } from "../src/agents/engine.ts";
 import { BUILTIN_PROFILES, GENERIC_PROFILE } from "../src/agents/builtins.ts";
 import {
   TITLE_BUSY_TTL_MS,
@@ -166,6 +166,13 @@ check(
     "codex 選單審批的提示取上方問題行",
     derived.prompt === "Would you like to run the following command?",
   );
+  const menu = derivePromptMenu(codex, `${screen}\nPress enter to confirm or esc to cancel`);
+  check("Codex 通知附上實際的指令與各選項", menu?.body.includes("$ git add AGENTS.md") === true);
+  assert.deepEqual(menu?.choices, [
+    { label: "Yes, proceed", input: "y" },
+    { label: "Yes, and don't ask again for commands that start with `git add`", input: "p" },
+    { label: "No, and tell Codex what to do differently", input: "\x1b" },
+  ]);
 }
 // 回答後殘留的 Codex 選單不得讓右下角核准面板重新出現。
 {
@@ -207,6 +214,12 @@ check(
     "codex Question 選單的提示取上方問題行",
     derived.prompt?.includes("context 剩餘率") === true,
   );
+  const menu = derivePromptMenu(codex, screen);
+  check("Codex 單選題的第三個按鈕往下移動兩次再送出", menu?.choices[2].input === "\x1b[B\x1b[B\r");
+  check("Codex 保留自由輸入給原終端", menu?.choices.length === 3);
+  check("Codex 多頁問題不會從通知送出", !derivePromptMenu(codex, screen.replace("1/1", "1/2")));
+  check("Codex 開啟備註時只顯示普通通知", !derivePromptMenu(codex, screen.replace("tab to add notes", "tab or esc to clear notes")));
+  check("Codex 輸入框已恢復時不提供選項", !derivePromptMenu(codex, `${screen}\n› Write a message`));
 }
 {
   // Codex 0.163.0 實測畫面（headless xterm 重播擷取）。開場說明裡的 "reasoning"
@@ -455,6 +468,21 @@ check(
     "Do you want to make this edit to demo.txt?\n❯ 1. Yes\n  2. No, tell Claude",
   );
   check("claude 動作核准 kind = approval（回歸）", d.kind === "approval");
+}
+{
+  const screen = [
+    "│ Which output format？      │",
+    "│   1. JSON                  │",
+    "│ ❯ 2. Plain text            │",
+    "│   3. Type something.       │",
+    "Enter to select · Tab/Arrow keys to navigate · Esc to cancel",
+  ].join("\n");
+  const menu = derivePromptMenu(claude, screen, true);
+  assert.deepEqual(menu?.choices, [
+    { label: "JSON", input: "\x1bOA\r" },
+    { label: "Plain text", input: "\r" },
+  ]);
+  check("Claude 有選項但沒有操作提示時只顯示普通通知", !derivePromptMenu(claude, screen.split("\n").slice(0, -1).join("\n")));
 }
 check(
   "generic 無新 pattern 時 kind 一律 approval",

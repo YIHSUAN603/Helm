@@ -66,6 +66,8 @@ import { flushScrollback, startScrollbackPersistence } from "./components/Termin
 import { focusActiveTerminal } from "./focus/focusUtils";
 import { loadJournalEntries } from "./store/eventJournal";
 import { useNotificationsStore } from "./store/notifications";
+import { consumePromptSelection } from "./store/promptNotifications";
+import { clearNotifyDedupe } from "./store/notificationRouter";
 import { routeAlert } from "./store/alertRoute";
 import { customCssVars, useThemeStore } from "./store/theme";
 import { useSettingsStore } from "./store/settings";
@@ -79,11 +81,13 @@ import { isPrefixKey, resolvePrefixInput } from "./commands/prefix";
 import { usePrefixStore } from "./store/prefix";
 import { WhichKey } from "./components/WhichKey/WhichKey";
 import { runCommand } from "./commands/registry";
+import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { onFileDrop } from "./ipc/fileDrop";
 import { buildDropInput } from "./components/Terminal/fileDrop";
 import { resolveDropTarget, toAreaPoint, type DropCandidate } from "./components/Terminal/dropTarget";
 import { ptyWrite } from "./ipc/pty";
+import { listenNotificationSelection } from "./ipc/notify";
 import { readImageDataUrl } from "./ipc/background";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { activateSession, newSession, openFolderSession } from "./commands/actions";
@@ -788,11 +792,26 @@ function App() {
         () => {},
       );
       // 點擊桌面通知（Rust 端送出）→ 聚焦視窗並切到觸發的 session。
-      listen<string>("notify://activate", (e) => {
-        const win = getCurrentWindow();
-        void win.unminimize();
-        void win.setFocus();
-        activateSession(e.payload);
+      const openNotificationSession = (id: string) => {
+        if (isTauri()) {
+          const win = getCurrentWindow();
+          void win.unminimize().catch(() => {});
+          void win.setFocus().catch(() => {});
+        }
+        activateSession(id);
+      };
+      listen<string>("notify://activate", (e) => openNotificationSession(e.payload)).catch(() => {});
+      listenNotificationSelection((selection) => {
+        const { sessionId } = selection;
+        const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+        if (!session || session.status === "exited") return;
+        const input = session.agentState === "waiting" ? consumePromptSelection(selection) : undefined;
+        if (input === undefined) {
+          openNotificationSession(sessionId);
+          return;
+        }
+        clearNotifyDedupe(sessionId);
+        void ptyWrite(sessionId, input);
       }).catch(() => {});
       // Notifications are suppressed while the window is focused (the
       // ApprovalPanel is visible then); on blur, send them for prompts

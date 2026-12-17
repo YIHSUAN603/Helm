@@ -30,6 +30,7 @@ import { buildTermOptions } from "./termOptions";
 import { canFit } from "./fitGuard";
 import { trackTerminalInput } from "./trackInput";
 import { initialSessionTracker } from "../../store/initialSession";
+import { registerPromptScreen } from "../../store/promptNotifications";
 import { scanRows } from "./scanRows";
 import { createScanScheduler } from "./scanScheduler";
 import {
@@ -331,6 +332,14 @@ function TerminalImpl({
     // 還原重播的界線：重播內容之後第一列的絕對列號（0 = 沒有重播）。
     // 掃描要跳過它以下的列，否則第一次真實掃描會從上次的畫面撈出過期提示。
     let scanFloor = 0;
+    let writesPending = 0;
+    const unregisterPromptScreen = registerPromptScreen(id, () => {
+      if (writesPending > 0) return;
+      return {
+        text: readBufferText(term, scanFloor).trimEnd(),
+        applicationCursorKeys: term.modes.applicationCursorKeysMode,
+      };
+    });
     const scans = createScanScheduler(
       () => cbRef.current.onScan?.(readBufferText(term, scanFloor)),
       SCAN_DEBOUNCE_VISIBLE_MS,
@@ -433,7 +442,8 @@ function TerminalImpl({
           // cleanup and the Rust reader noticing pty_kill, and term.write on
           // a disposed xterm would throw.
           if (disposed) return;
-          term.write(bytes);
+          writesPending++;
+          term.write(bytes, () => { writesPending--; });
           onOutput();
           // 串流解碼供逐行擷取（stream:true 處理跨 chunk 的多位元組字元），
           // 只在需要時做：無 agent 的 session 解碼結果會被 handleStream 丟棄。
@@ -564,6 +574,7 @@ function TerminalImpl({
     resizeObserver.observe(container);
 
     return () => {
+      unregisterPromptScreen();
       disposed = true;
       if (idleTimer) clearTimeout(idleTimer);
       scans.cancel();
