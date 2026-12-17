@@ -121,11 +121,32 @@ def main():
         emit("7501;state=working:app=some-build-tool")
         r.eq("foreign app report is ignored", session()["agentState"], "done")
 
-        # 9. clear hands control back to scanning.
+        # 9. A blinking tool bullet must not flip the light between tool and
+        # thinking. Claude Code 2.1.351 redraws the bullet cell as "●" / " "
+        # about every 0.5s while a tool runs; the blank frame alone matches no
+        # tool pattern, so only the hold (TOOL_HOLD_MS) keeps the light steady.
+        emit("7501;state=working:app=claude-code")
+        page.evaluate(f"window.__ptyEmit({sid!r}, '{ESC}[2J{ESC}[H● Bash(echo hi)\\r\\n')")
+        page.wait_for_timeout(500)
+        r.eq("tool line -> tool", session()["agentState"], "tool")
+        blink_states = []
+        for _ in range(4):
+            page.evaluate(f"window.__ptyEmit({sid!r}, '{ESC}[1;1H ')")
+            page.wait_for_timeout(250)
+            blink_states.append(session()["agentState"])
+            page.evaluate(f"window.__ptyEmit({sid!r}, '{ESC}[1;1H●')")
+            page.wait_for_timeout(250)
+            blink_states.append(session()["agentState"])
+        r.eq("blinking bullet keeps the light on tool", set(blink_states), {"tool"})
+        page.evaluate(f"window.__ptyEmit({sid!r}, '{ESC}[1;1H ')")
+        page.wait_for_timeout(2000)
+        r.eq("bullet gone past the hold -> thinking", session()["agentState"], "thinking")
+
+        # 10. clear hands control back to scanning.
         emit("7501;state=clear")
         r.eq("clear forgets the program status", program_status(), None)
 
-        # 10. Title spinner fallback (no probe reply in older versions).
+        # 11. Title spinner fallback (no probe reply in older versions).
         page.evaluate(f"window.__ptyEmit({sid!r}, '{ESC}]0;\u25d0 Claude Code\\x07')")
         page.wait_for_timeout(200)
         sig = page.evaluate(
