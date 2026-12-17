@@ -23,8 +23,10 @@ import {
   flattenGroupedIds,
   groupSessions,
   pendingApprovalsInWorkspace,
+  recipeStartup,
   resolveFocusedWorkspace,
   sessionsInWorkspace,
+  type RecipeStartup,
 } from "../store/workspaceGroups";
 import {
   beforeIdAt,
@@ -87,13 +89,9 @@ function folderForWorkspace(id: string): string | undefined {
  * command there is the failure mode `lastLaunchCommand` already exists to
  * prevent (see sessionSnapshotSchema.ts).
  */
-function startupForWorkspace(
-  id: string,
-  withCommand: boolean,
-): { env?: Record<string, string>; command?: string } | undefined {
+function startupForWorkspace(id: string, withCommand: boolean): RecipeStartup | undefined {
   const recipe = useWorkspaceStore.getState().workspaces.find((w) => w.id === id)?.recipe;
-  if (!recipe) return undefined;
-  return withCommand ? { env: recipe.env, command: recipe.command } : { env: recipe.env };
+  return recipeStartup(recipe, withCommand);
 }
 
 /**
@@ -211,7 +209,10 @@ export function splitPane(
     launcher,
     session.workspaceId,
     folderForWorkspace(session.workspaceId),
-    undefined,
+    // 只套 env、不跑 recipe command：分割是「在旁邊多開一個 shell」，使用者沒有
+    // 要求重跑 workspace 的啟動指令（理由見 startupForWorkspace）。helm-ctl split
+    // 也走這裡。
+    startupForWorkspace(session.workspaceId, false),
     { activate: options.focus !== false },
   );
   layout.splitPane(session.id, dir, newId);

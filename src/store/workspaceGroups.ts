@@ -104,6 +104,26 @@ export function normalizeRecipe(raw: unknown, windows: boolean): WorkspaceRecipe
   return out;
 }
 
+/** 新 session 從 recipe 拿到的啟動內容（createSession 的 startup 參數）。 */
+export interface RecipeStartup {
+  env?: Record<string, string>;
+  command?: string;
+}
+
+/**
+ * 依建立路徑取出 recipe 要套用的部分。`withCommand` 刻意把兩半分開：env 只是
+ * 環境，沒人讀就沒有作用，所以每一條 spawn PTY 的路徑都拿得到；command 會在
+ * 使用者的電腦上執行，只限明確的新增 session 路徑（側欄 +、`session:new`、
+ * helm-ctl new）。分割 pane、`helm .`／檔案總管開資料夾、還原都只拿 env。
+ */
+export function recipeStartup(
+  recipe: WorkspaceRecipe | undefined,
+  withCommand: boolean,
+): RecipeStartup | undefined {
+  if (!recipe) return undefined;
+  return withCommand ? { env: recipe.env, command: recipe.command } : { env: recipe.env };
+}
+
 export interface WorkspaceGroup<S extends { workspaceId: string }> {
   workspace: Workspace;
   sessions: S[];
