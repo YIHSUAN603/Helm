@@ -102,6 +102,9 @@ const KEYS = {
   resumeAgentsOnLaunch: "helm.resumeAgentsOnLaunch",
   backgroundImage: "helm.backgroundImage",
   backgroundDim: "helm.backgroundDim",
+  ctlEnabled: "helm.ctlEnabled",
+  ctlAllowControl: "helm.ctlAllowControl",
+  ctlAllowApproval: "helm.ctlAllowApproval",
 } as const;
 
 const DEFAULT_BACKGROUND_DIM = 40;
@@ -142,6 +145,15 @@ interface SettingsState {
   // 自訂背景圖：檔案絕對路徑（""=無），與遮罩強度 0-100（越大畫面越暗，維持文字可讀）。
   backgroundImage: string;
   backgroundDim: number;
+  // helm-ctl 腳本控制（docs/scripting-design.md §5）。
+  // ctlEnabled：新開的 PTY 要不要注入 HELM_CTL_TOKEN 與 helm-ctl 的 PATH；只在
+  // spawn 時讀，已在跑的終端機不受影響。預設開：唯讀指令沒有風險。
+  ctlEnabled: boolean;
+  // 控制類（new / split / send / rename / focus / close）。預設關：send 等同可以
+  // 在任何 session 執行任何指令。收到請求時才讀，改了立即生效。
+  ctlAllowControl: boolean;
+  // 審批類（approve / reject）。預設關，同上立即生效。
+  ctlAllowApproval: boolean;
   setFontFamily: (v: string) => void;
   setFontSize: (v: number) => void;
   setCursorStyle: (v: CursorStyle) => void;
@@ -164,6 +176,9 @@ interface SettingsState {
   setResumeAgentsOnLaunch: (v: boolean) => void;
   setBackgroundImage: (v: string) => void;
   setBackgroundDim: (v: number) => void;
+  setCtlEnabled: (v: boolean) => void;
+  setCtlAllowControl: (v: boolean) => void;
+  setCtlAllowApproval: (v: boolean) => void;
 }
 
 function initialFontFamily(): string {
@@ -237,6 +252,9 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   resumeAgentsOnLaunch: initialBoolOff(KEYS.resumeAgentsOnLaunch),
   backgroundImage: localStorage.getItem(KEYS.backgroundImage) || "",
   backgroundDim: initialBackgroundDim(),
+  ctlEnabled: initialBool(KEYS.ctlEnabled),
+  ctlAllowControl: initialBoolOff(KEYS.ctlAllowControl),
+  ctlAllowApproval: initialBoolOff(KEYS.ctlAllowApproval),
 
   setFontFamily: (v) => {
     localStorage.setItem(KEYS.fontFamily, v);
@@ -335,5 +353,17 @@ export const useSettingsStore = create<SettingsState>((set) => ({
     const dim = Math.min(100, Math.max(0, v));
     localStorage.setItem(KEYS.backgroundDim, String(dim));
     set({ backgroundDim: dim });
+  },
+  setCtlEnabled: (v) => {
+    localStorage.setItem(KEYS.ctlEnabled, String(v));
+    set({ ctlEnabled: v });
+  },
+  setCtlAllowControl: (v) => {
+    localStorage.setItem(KEYS.ctlAllowControl, String(v));
+    set({ ctlAllowControl: v });
+  },
+  setCtlAllowApproval: (v) => {
+    localStorage.setItem(KEYS.ctlAllowApproval, String(v));
+    set({ ctlAllowApproval: v });
   },
 }));

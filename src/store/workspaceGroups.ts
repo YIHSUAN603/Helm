@@ -42,6 +42,9 @@ export const RESERVED_ENV_KEYS: readonly string[] = [
   "HELM_SESSION_ID",
   "HELM_EVENT_PORT",
   "HELM_EVENT_TOKEN",
+  // helm-ctl 的呼叫者身分完全由這個 token 決定（每個 PTY 一組）；recipe 能覆寫
+  // 它，就能冒充別的 session，繞過 self_influence 的審批規則。
+  "HELM_CTL_TOKEN",
   "TERM",
 ];
 

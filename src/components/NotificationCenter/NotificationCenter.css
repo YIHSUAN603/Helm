@@ -137,6 +137,12 @@
   color: var(--c-peach);
 }
 
+/* Script: an audit record of a helm-ctl action — informational, never an alarm. */
+.notif-icon.kind-script {
+  background: color-mix(in srgb, var(--c-idle) 20%, transparent);
+  color: var(--c-idle);
+}
+
 .notif-main {
   flex: 1 1 auto;
   min-width: 0;

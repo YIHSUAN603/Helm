@@ -57,6 +57,13 @@ const base: DesktopNotifyContext = {
   notifyHiddenPanes: true,
 };
 
+// helm-ctl 稽核（script）結構上永不發桌面通知：就算 ctx 全開、視窗失焦也一樣。
+check(
+  "script 永不發桌面通知",
+  !shouldDesktopNotify("s-script", "script", "api sent to worker", base, T0) &&
+    !shouldDesktopNotify("s-script", "script", "x", { ...base, paneVisible: false, inFocusedWorkspace: false }, T0),
+);
+
 check("失焦時 waiting 應通知", shouldDesktopNotify("s1", "approval", "Run ls?", base, T0));
 check(
   "同 prompt 於 cooldown 內不重複通知（flapping 抑制）",

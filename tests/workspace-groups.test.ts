@@ -281,6 +281,11 @@ function sess(
   check("底線開頭合法", sanitizeRecipeEnv({ _OK: "x" }, false)?._OK === "x");
 
   // Helm 自己的變數不可被覆寫 —— 這是 hook 路由的正確性，不是偏好問題
+  check("HELM_CTL_TOKEN 是保留 key（recipe 覆寫就能冒充別的 session）", RESERVED_ENV_KEYS.includes("HELM_CTL_TOKEN"));
+  check(
+    "Windows：小寫拼法的 HELM_CTL_TOKEN 也擋",
+    sanitizeRecipeEnv({ helm_ctl_token: "x" }, true) === undefined,
+  );
   for (const key of RESERVED_ENV_KEYS) {
     check(`保留 key ${key} 濾掉`, sanitizeRecipeEnv({ [key]: "x" }, false) === undefined);
   }
