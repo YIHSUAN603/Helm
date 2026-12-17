@@ -23,8 +23,10 @@ import {
   flattenGroupedIds,
   groupSessions,
   pendingApprovalsInWorkspace,
+  recipeStartup,
   resolveFocusedWorkspace,
   sessionsInWorkspace,
+  type RecipeStartup,
 } from "../store/workspaceGroups";
 import {
   beforeIdAt,
@@ -87,25 +89,45 @@ function folderForWorkspace(id: string): string | undefined {
  * command there is the failure mode `lastLaunchCommand` already exists to
  * prevent (see sessionSnapshotSchema.ts).
  */
-function startupForWorkspace(
-  id: string,
-  withCommand: boolean,
-): { env?: Record<string, string>; command?: string } | undefined {
+function startupForWorkspace(id: string, withCommand: boolean): RecipeStartup | undefined {
   const recipe = useWorkspaceStore.getState().workspaces.find((w) => w.id === id)?.recipe;
-  if (!recipe) return undefined;
-  return withCommand ? { env: recipe.env, command: recipe.command } : { env: recipe.env };
+  return recipeStartup(recipe, withCommand);
+}
+
+/**
+ * helm-ctl 開 session 時的額外選項。全部省略 = 原本 UI 的行為（搶焦點、用
+ * workspace 資料夾、跑 recipe command），所以既有呼叫端完全不受影響。
+ */
+export interface NewSessionOptions {
+  /** false：不切換 active、不搶鍵盤焦點 —— 腳本不該把使用者正在看的畫面切走。 */
+  focus?: boolean;
+  /** 取代 workspace 資料夾的啟動目錄（呼叫端負責先確認目錄存在）。 */
+  cwd?: string;
+  /** 明確的標題，等同使用者改名（會鎖定，否則 agent 的 OSC 標題馬上蓋掉它）。 */
+  title?: string;
+  /** false：不跑 recipe 的 command（env 照樣套用，理由見 startupForWorkspace）。 */
+  recipe?: boolean;
 }
 
 /** Create an ungrouped session (optionally from a launcher) and focus its terminal. */
-export function newSession(launcher?: AgentLauncher, workspaceId?: string): string {
+export function newSession(
+  launcher?: AgentLauncher,
+  workspaceId?: string,
+  options: NewSessionOptions = {},
+): string {
   const store = useSessionStore.getState();
   const targetWs = workspaceId ?? resolveFocusedWorkspace(store.sessions, store.activeId);
+  const focus = options.focus !== false;
   const id = store.createSession(
     launcher,
     targetWs,
-    folderForWorkspace(targetWs),
-    startupForWorkspace(targetWs, true),
+    options.cwd ?? folderForWorkspace(targetWs),
+    startupForWorkspace(targetWs, options.recipe !== false),
+    { activate: focus },
   );
+  if (options.title !== undefined) store.renameSession(id, options.title);
+  // 不搶焦點時也不去展開側欄的 workspace：展開狀態會持久化，腳本不該改動它。
+  if (!focus) return id;
   // A new session must be visible, and the collapse state now survives a
   // restart — so bootstrap can land in a workspace the user left collapsed.
   expandWorkspace(targetWs);
@@ -166,19 +188,35 @@ export function renameActiveSession(): void {
   ui.setRenamingSessionId(active.id);
 }
 
-/** Split a pane, creating a new session in the pane's workspace and group. */
-export function splitPane(sessionId: string, dir: SplitDir, launcher?: AgentLauncher): void {
+/**
+ * Split a pane, creating a new session in the pane's workspace and group.
+ * Returns the new session's id, or null when the pane is gone or too small
+ * (helm-ctl reports that as invalid_state; UI callers ignore the result).
+ * `focus: false` keeps the current active session (helm-ctl's default).
+ */
+export function splitPane(
+  sessionId: string,
+  dir: SplitDir,
+  launcher?: AgentLauncher,
+  options: { focus?: boolean } = {},
+): string | null {
   const store = useSessionStore.getState();
   const session = store.sessions.find((s) => s.id === sessionId);
-  if (!session) return;
+  if (!session) return null;
   const layout = useLayoutStore.getState();
-  if (!layout.canSplitPane(session.id, dir)) return;
+  if (!layout.canSplitPane(session.id, dir)) return null;
   const newId = store.createSession(
     launcher,
     session.workspaceId,
     folderForWorkspace(session.workspaceId),
+    // 只套 env、不跑 recipe command：分割是「在旁邊多開一個 shell」，使用者沒有
+    // 要求重跑 workspace 的啟動指令（理由見 startupForWorkspace）。helm-ctl split
+    // 也走這裡。
+    startupForWorkspace(session.workspaceId, false),
+    { activate: options.focus !== false },
   );
   layout.splitPane(session.id, dir, newId);
+  return newId;
 }
 
 /** Split the active pane. */

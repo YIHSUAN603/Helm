@@ -117,6 +117,7 @@ import {
   profileIdForSource,
 } from "./agents/hookEvents";
 import { listenAgentHook } from "./ipc/hooks";
+import { startCtlBridge } from "./ctl/handler";
 import { extractFilesFromText, extractFromLine, extractUsageFromText } from "./agents/extract";
 import { useT } from "./i18n";
 import "./App.css";
@@ -801,6 +802,8 @@ function App() {
       listenAgentHook((e) => handleHookEvent(e.sessionId, e.source, e.payload)).catch(
         () => {},
       );
+      // helm-ctl：執行期記帳 + 監聽 ctl://request（內部已 try/catch，不會擋 bootstrap）。
+      startCtlBridge();
       // 點擊桌面通知（Rust 端送出）→ 聚焦視窗並切到觸發的 session。
       const openNotificationSession = (id: string) => {
         if (isTauri()) {

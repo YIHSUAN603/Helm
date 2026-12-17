@@ -51,6 +51,7 @@ const ALL_KINDS: NotifyKind[] = [
   "error",
   "interrupted",
   "stalled",
+  "script",
 ];
 
 // ---- round-trip：寫出再讀回等於原本的內容（read/resolved 除外） ----

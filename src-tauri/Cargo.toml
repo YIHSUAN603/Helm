@@ -14,6 +14,13 @@ edition = "2021"
 name = "helm_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# helm-ctl（腳本控制用的 console 程式，見 docs/scripting-design.md §1）是獨立 crate，
+# 設為 workspace member 讓它共用這份 Cargo.lock 和下面的 release profile。
+# 不設 default-members：在 src-tauri 直接 `cargo test` 仍只跑主程式，
+# 要連 helm-ctl 一起跑請加 `--workspace`（CI 已經這樣做）。
+[workspace]
+members = ["ctl"]
+
 # Tauri's recommended app-size profile: LTO + single codegen unit + strip cut
 # several MB off the binary; panic = "abort" drops unwinding tables (panics
 # terminate instead of unwinding). Release builds get slower; dev unaffected.

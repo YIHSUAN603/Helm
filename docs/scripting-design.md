@@ -1,6 +1,6 @@
 # Helm 腳本控制設計稿（helm-ctl）
 
-> 狀態：草案，尚未實作 · 最後更新 2026-12-17
+> 狀態：已實作 · 最後更新 2026-12-17
 
 讓在 Helm 終端機裡跑的腳本（以及 agent 本身）可以查詢 session 狀態、開 session、送指令、回應審批。介面是一支命令列程式 `helm-ctl`：
 
@@ -154,7 +154,7 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 
 - 每個 session 有一個執行期的 `stateSeq`，`agentState` 每改變一次就加 1。同時記錄 `lastEntered[state] = seq`，也就是最近一次進入各狀態時的 seq。這些資料都不持久化。
 - `wait --until done --after N` 的意思是「`lastEntered.done > N` 才算成立」。這樣比對的是有沒有發生過這個邊緣，而不是此刻的狀態，所以就算狀態一閃即逝、或是剛好落在兩次長輪詢之間，都不會漏掉。
-- `send --wait done` 是簡寫：送出前先讀 `stateSeq`，送出後自動帶著 `--after` 去等。
+- `send --wait done` 是簡寫：`send` 回傳寫入前的 `stateSeq` 和解析後的完整 `id`，CLI 再以那個 `id` 帶著 `--after` 去等。用 `id` 而不是原本的 target，是為了讓 `@active` 不會在等待途中被重新解析成使用者剛切過去的另一個 session。
 - 沒給 `--after` 時，只要目前狀態已經符合就立即返回。
 
 `--until` 可用的條件：`done`、`error`、`finished`（`done`、`error` 或 PTY 結束）、`waiting`、`idle`（目前不在 busy，判斷沿用 `isBusyState`）、`exit`。條件判斷寫成純函式 `matchesWait(cond, view, after)`。
@@ -196,6 +196,8 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 
 每一次控制或審批動作都會寫進通知中心和 `events.jsonl`，例如：「`api` 透過 helm-ctl 核准了 `worker-2`：Bash: npm test」。這類紀錄**不發桌面通知**。
 
+`send` 的紀錄**只記長度、不記內容**（例如「送出 42 個字元到 `worker-2`」）：腳本可能用 `send` 送出密碼或其他密鑰，而 `events.jsonl` 會長期留存。
+
 `NotifyKind` 由 `NOTIFY_TOGGLE_KEYS` 窮舉檢查，新增 `script` 這個 kind 時編譯器會強制補上對應項目。這一項要對應到「永不發桌面通知」，不能沿用其他 kind 的預設值。
 
 ## 5. 設定
@@ -222,7 +224,9 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 | 5 | `wait` 逾時 | `timeout` |
 | 6 | 連不上 Helm：沒有 token（不在 Helm 終端機內）、Helm 已經關閉或前端沒有回應 | `unavailable`、`busy` |
 
-沒有 `HELM_CTL_TOKEN` 時印出：「helm-ctl 只能在 Helm 的終端機裡使用」，並以 6 結束。
+沒有 `HELM_CTL_TOKEN` 時印出 `helm-ctl: must be run inside a Helm terminal`，並以 6 結束。
+
+**給人看的輸出一律用英文**（用法說明、錯誤訊息、表格標題，以及 Rust 和前端回在 `error.message` 裡的文字）。Windows 的 PowerShell 擷取 stderr（`2>&1`、`>`）時會用 cp950 解碼，UTF-8 的中文會變成亂碼；實測時就是這樣壞掉的。`--json` 輸出另外把非 ASCII 字元跳脫成 `\uXXXX`，所以 title、路徑等資料仍可以是中文。
 
 ## 7. 程式結構
 
@@ -280,3 +284,112 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 2. **orchestrator 可以核准自己開出的子 session**（§4.4），不另加開關。只有在「允許腳本回應審批」打開時才會生效。子核准父、核准自己，一律禁止。
 3. **sidecar 在 macOS 的簽章**留到第一階段實作時實測：`externalBin` 會不會一起被 ad hoc 簽章，以及 cask 移除 quarantine 時能不能涵蓋到它。有問題再回報決定。
 4. **名稱定為 `helm-ctl`**。
+
+## 11. 介面契約（實作依據）
+
+三個部分（Rust 後端、`helm-ctl` CLI、前端）平行實作，彼此只透過本節約定的介面溝通。欄位名稱一律 camelCase。
+
+### 11.1 PTY 環境變數
+
+| 變數 | 來源 | 說明 |
+|---|---|---|
+| `HELM_EVENT_PORT` | 既有 | CLI 連線的 port（與 hook 共用 listener） |
+| `HELM_CTL_TOKEN` | 新增 | 每個 PTY 一組，64 字元 hex；保留 key，recipe 不能覆寫 |
+| `PATH` | 前置 | `current_exe()` 所在目錄存在 `helm-ctl`（Windows 為 `helm-ctl.exe`）時才前置 |
+
+`SpawnOptions` 新增 `ctl?: boolean`（缺省視為 `true`）；`false` 時不產生 token、不注入 `HELM_CTL_TOKEN`、不前置 PATH。
+
+### 11.2 HTTP
+
+- `POST /ctl`，header `X-Helm-Ctl-Token: <token>`，body 為 JSON：`{ "v": 1, "cmd": "<指令>", "args": { ... } }`，上限 64 KB。
+- 回應一律是 JSON：`{ "ok": true, "result": {...} }` 或 `{ "ok": false, "error": { "code": "...", "message": "..." } }`。CLI 只看 `error.code`，HTTP 狀態碼僅供參考。
+- Rust 自己產生的錯誤：
+
+| code | HTTP | 情況 |
+|---|---|---|
+| `unauthorized` | 401 | 缺 header 或 token 不符（不讀 body） |
+| `bad_request` | 400 | body 過大、不是 JSON、`v != 1`、缺 `cmd` |
+| `busy` | 503 | 等待中的請求已達 16 個 |
+| `unavailable` | 503 | 前端在期限內沒有回覆 |
+
+- 前端回覆期限：`wait` 為 `args.pollMs + 5000` 毫秒（`pollMs` 上限 60000），其他指令 5000 毫秒。
+
+### 11.3 Rust ↔ 前端
+
+- Rust emit `ctl://request`，payload：`{ "reqId": string, "caller": string, "cmd": string, "args": unknown }`。`caller` 是 token 對應的 session id。
+- 前端呼叫 Tauri 指令 `ctl_reply`，參數 `{ reqId: string, response: object }`。`response` 是 11.2 的整個回應物件，Rust 原樣作為 HTTP body 回傳（`ok:true` → 200，`ok:false` → 200）。`reqId` 不存在（已逾時）時靜默忽略並回 `Ok(())`。
+
+### 11.4 指令與參數
+
+`target` 的寫法見 §3。所有欄位未標 `?` 者為必填。
+
+| cmd | args | result |
+|---|---|---|
+| `list` | `{ workspace?: string }` | `{ sessions: PublicSession[] }` |
+| `get` | `{ target }` | `{ session: PublicSession }` |
+| `workspaces` | `{}` | `{ workspaces: { id, name, folder: string \| null }[] }` |
+| `wait` | `{ target, until, after?: number, pollMs: number }` | `{ matched: boolean, session: PublicSession \| null, stateSeq: number }` |
+| `new` | `{ workspace?: string, cwd?: string, launcher?: string, title?: string, recipe?: boolean, focus?: boolean }` | `{ id }` |
+| `split` | `{ target, dir: "right" \| "down", launcher?: string, focus?: boolean }` | `{ id }` |
+| `send` | `{ target, text, enter?: boolean, paste?: boolean }` | `{ id, stateSeq }`（`id` 為解析後的完整 session id；`stateSeq` 為寫入**前**的值） |
+| `rename` | `{ target, title }` | `{}` |
+| `focus` | `{ target }` | `{}` |
+| `close` | `{ target }` | `{}` |
+| `approve` / `reject` | `{ target, seq?: number }` | `{}` |
+
+- `workspace` 參數可用 id 或完整名稱。`recipe` 缺省為 `true`，`focus` 缺省為 `false`。
+- `until`：`done` | `error` | `finished` | `waiting` | `idle` | `exit`。`wait` 在 `pollMs` 內沒等到時回 `matched: false`（不是錯誤），CLI 帶同一個 `after` 續等。session 已不存在時：`until` 為 `exit`／`finished` 回 `matched: true, session: null`，其他回錯誤 `gone`。
+- `PublicSession`：
+
+```ts
+interface PublicSession {
+  id: string; title: string; active: boolean; restored: boolean;
+  workspace: { id: string; name: string };
+  cwd: string | null;
+  agent: { id: string; label: string } | null;
+  state: AgentState | null; stateSince: number | null; stateSeq: number;
+  stalled: boolean;
+  prompt: { kind: "approval" | "question" | "plan"; text: string; seq: number } | null;
+  usage: { cost: number | null; tokensIn: number | null; tokensOut: number | null; contextLeftPercent: number | null };
+}
+```
+
+### 11.5 錯誤碼與 exit code
+
+| code | exit | 產生者 |
+|---|---|---|
+| （成功） | 0 | |
+| `bad_request`、其他未列出的 code | 1 | Rust／前端 |
+| （CLI 參數錯誤） | 2 | CLI |
+| `not_found`、`ambiguous`、`gone` | 3 | 前端 |
+| `disabled`、`self_influence`、`not_approval`、`no_approval`、`stale`、`invalid_state` | 4 | 前端 |
+| （`wait` 整體 `--timeout` 到期） | 5 | CLI |
+| `unauthorized`、`busy`、`unavailable`、缺環境變數、連線失敗 | 6 | Rust／CLI |
+
+`no_approval`：target 不在 waiting。`invalid_state`：例如 pane 太小無法分割。
+
+### 11.6 CLI 語法
+
+```
+helm-ctl list [--workspace W] [--json]
+helm-ctl get <target> [--json]
+helm-ctl workspaces [--json]
+helm-ctl wait <target> --until <cond> [--after N] [--timeout SEC] [--json]
+helm-ctl new [--workspace W] [--cwd DIR] [--launcher ID] [--title T] [--no-recipe] [--focus] [--json]
+helm-ctl split <target> (--right | --down) [--launcher ID] [--focus] [--json]
+helm-ctl send <target> (<text> | -) [--enter] [--paste] [--wait <cond>] [--timeout SEC] [--json]
+helm-ctl rename <target> <title>
+helm-ctl focus <target>
+helm-ctl close <target>
+helm-ctl approve <target> [--seq N]
+helm-ctl reject <target> [--seq N]
+helm-ctl --help | --version
+```
+
+- `--timeout` 缺省為不限時；CLI 每次長輪詢用 `pollMs = min(剩餘時間, 30000)`。
+- `send --wait <cond>`：以 `send` 回傳的 `id` 為 target、`stateSeq` 為 `after` 呼叫 `wait`（result 沒有 `id` 時退回原本的 target）。
+- 錯誤訊息印到 stderr；`--json` 時成功印出 `result` 的 JSON，失敗印出 `error` 的 JSON 到 stderr。
+
+### 11.7 設定 key（前端）
+
+`ctlEnabled`（預設 `true`，傳給 `SpawnOptions.ctl`）、`ctlAllowControl`（預設 `false`）、`ctlAllowApproval`（預設 `false`）。

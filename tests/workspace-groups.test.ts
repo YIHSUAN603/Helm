@@ -13,6 +13,7 @@ import {
   normalizeRecipe,
   normalizeWorkspaces,
   pendingApprovalsInWorkspace,
+  recipeStartup,
   resolveFocusedWorkspace,
   sanitizeRecipeEnv,
   sessionsInWorkspace,
@@ -281,6 +282,11 @@ function sess(
   check("底線開頭合法", sanitizeRecipeEnv({ _OK: "x" }, false)?._OK === "x");
 
   // Helm 自己的變數不可被覆寫 —— 這是 hook 路由的正確性，不是偏好問題
+  check("HELM_CTL_TOKEN 是保留 key（recipe 覆寫就能冒充別的 session）", RESERVED_ENV_KEYS.includes("HELM_CTL_TOKEN"));
+  check(
+    "Windows：小寫拼法的 HELM_CTL_TOKEN 也擋",
+    sanitizeRecipeEnv({ helm_ctl_token: "x" }, true) === undefined,
+  );
   for (const key of RESERVED_ENV_KEYS) {
     check(`保留 key ${key} 濾掉`, sanitizeRecipeEnv({ [key]: "x" }, false) === undefined);
   }
@@ -393,6 +399,25 @@ function sess(
     "splitRunIds：從任一成員問都得到同一團",
     splitRunIds(sessions, "g1", groupIdOf).join(",") === "g1,g2,g3",
   );
+}
+
+// --- recipeStartup：哪些建立路徑跑 command ---
+{
+  console.log("\nrecipeStartup:");
+  const recipe = { env: { NODE_ENV: "development" }, command: "claude" };
+  check("沒有 recipe → undefined", recipeStartup(undefined, true) === undefined);
+  const full = recipeStartup(recipe, true);
+  check(
+    "明確的新增 session：env 與 command 都帶",
+    full?.env?.NODE_ENV === "development" && full?.command === "claude",
+  );
+  // 分割 pane（UI 與 helm-ctl split）、開資料夾、還原走這條。
+  const envOnly = recipeStartup(recipe, false);
+  check(
+    "分割等路徑：只帶 env、不帶 command",
+    envOnly?.env?.NODE_ENV === "development" && envOnly.command === undefined && !("command" in envOnly),
+  );
+  check("只有 command 的 recipe 在 env-only 路徑不會執行任何東西", recipeStartup({ command: "rm" }, false)?.command === undefined);
 }
 
 console.log(`\nworkspace-groups: ${passed} checks passed`);

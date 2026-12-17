@@ -1,0 +1,290 @@
+// helm-ctl 協定：指令、參數驗證與回應的形狀（docs/scripting-design.md §11.4）。
+//
+// 純函式、沒有執行期 import，node 測試可直接載入。
+//
+// 錯誤訊息一律是固定英文、不經過 i18n：它是回給 CLI 的協定內容，不是 Helm 的
+// UI 文字。Windows PowerShell 用 `2>&1`／`>` 擷取 stderr 時會以 ANSI code page
+// （cp950 等）解碼，中文訊息會變成亂碼；英文在任何 code page 下都一樣。
+//
+// 驗證刻意嚴格：Rust 端只檢查 `v` 和 `cmd` 是否存在，參數形狀全靠這裡把關。
+// 任何一個欄位型別不對就整個請求回 bad_request，絕不「盡量猜」——腳本拿到明確的
+// 失敗，比在錯的 session 上做了半套動作好得多。不認得的多餘欄位則忽略，讓 CLI
+// 之後加選項時不必和前端同步升版。
+
+export type CtlCommand =
+  | "list"
+  | "get"
+  | "workspaces"
+  | "wait"
+  | "new"
+  | "split"
+  | "send"
+  | "rename"
+  | "focus"
+  | "close"
+  | "approve"
+  | "reject";
+
+export type WaitUntil = "done" | "error" | "finished" | "waiting" | "idle" | "exit";
+
+/** 窮舉表：新增指令時 TS 會強制在這裡補上，validateRequest 才認得它。 */
+const COMMANDS: Record<CtlCommand, true> = {
+  list: true,
+  get: true,
+  workspaces: true,
+  wait: true,
+  new: true,
+  split: true,
+  send: true,
+  rename: true,
+  focus: true,
+  close: true,
+  approve: true,
+  reject: true,
+};
+
+const WAIT_UNTIL: Record<WaitUntil, true> = {
+  done: true,
+  error: true,
+  finished: true,
+  waiting: true,
+  idle: true,
+  exit: true,
+};
+
+/** 單次長輪詢上限（§11.2）：Rust 的回覆期限是 pollMs + 5000，超過這個值沒有意義。 */
+export const WAIT_POLL_MAX_MS = 60_000;
+
+/** target / workspace / launcher 這類識別字串的長度上限：擋掉病態輸入，不影響正常用法。 */
+const REF_MAX = 256;
+
+export type CtlRequest =
+  | { cmd: "list"; workspace?: string }
+  | { cmd: "get"; target: string }
+  | { cmd: "workspaces" }
+  | { cmd: "wait"; target: string; until: WaitUntil; after?: number; pollMs: number }
+  | {
+      cmd: "new";
+      workspace?: string;
+      cwd?: string;
+      launcher?: string;
+      title?: string;
+      recipe: boolean;
+      focus: boolean;
+    }
+  | { cmd: "split"; target: string; dir: "right" | "down"; launcher?: string; focus: boolean }
+  | { cmd: "send"; target: string; text: string; enter: boolean; paste: boolean }
+  | { cmd: "rename"; target: string; title: string }
+  | { cmd: "focus"; target: string }
+  | { cmd: "close"; target: string }
+  | { cmd: "approve" | "reject"; target: string; seq?: number };
+
+/** 前端產生的錯誤碼（§11.5）。`internal` 是未預期的例外，CLI 視為一般錯誤（exit 1）。 */
+export type CtlErrorCode =
+  | "bad_request"
+  | "not_found"
+  | "ambiguous"
+  | "gone"
+  | "disabled"
+  | "self_influence"
+  | "not_approval"
+  | "no_approval"
+  | "stale"
+  | "invalid_state"
+  | "internal";
+
+/** 純函式回報的失敗：錯誤碼 + 給人看的固定英文訊息（原樣放進回應）。 */
+export interface CtlFailure {
+  code: CtlErrorCode;
+  message: string;
+}
+
+/** 回給 Rust 的整個回應物件（§11.2），Rust 原樣當 HTTP body。 */
+export type CtlResponse =
+  | { ok: true; result: unknown }
+  | { ok: false; error: { code: string; message: string } };
+
+export type Validated = { ok: true; req: CtlRequest } | { ok: false; failure: CtlFailure };
+
+function badField(field: string): Validated {
+  return { ok: false, failure: { code: "bad_request", message: `Invalid argument: ${field}` } };
+}
+
+/** 驗證失敗時往外丟的標記；只在本模組內部使用，validateRequest 一定會接住。 */
+class FieldError {
+  readonly field: string;
+  constructor(field: string) {
+    this.field = field;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function own(args: Record<string, unknown>, key: string): unknown {
+  // hasOwnProperty：`args.toString` 之類的原型鍵不能被當成有給值。
+  return Object.prototype.hasOwnProperty.call(args, key) ? args[key] : undefined;
+}
+
+/** 必填的識別字串（target 等）：非空、長度有上限。 */
+function refField(args: Record<string, unknown>, key: string): string {
+  const v = own(args, key);
+  if (typeof v !== "string" || v.length === 0 || v.length > REF_MAX) throw new FieldError(key);
+  return v;
+}
+
+function optRefField(args: Record<string, unknown>, key: string): string | undefined {
+  const v = own(args, key);
+  if (v === undefined || v === null) return undefined;
+  return refField(args, key);
+}
+
+function textField(args: Record<string, unknown>, key: string): string {
+  const v = own(args, key);
+  if (typeof v !== "string") throw new FieldError(key);
+  return v;
+}
+
+function optBoolField(args: Record<string, unknown>, key: string, fallback: boolean): boolean {
+  const v = own(args, key);
+  if (v === undefined || v === null) return fallback;
+  if (typeof v !== "boolean") throw new FieldError(key);
+  return v;
+}
+
+/** 非負整數（seq、after）：小數或負數一律視為格式錯誤，而不是四捨五入。 */
+function optCountField(args: Record<string, unknown>, key: string): number | undefined {
+  const v = own(args, key);
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) throw new FieldError(key);
+  return v;
+}
+
+/**
+ * 是不是絕對路徑。相對路徑一律拒絕：Helm 不知道腳本當下的工作目錄（session 的
+ * cwd 是建立時的快照，`cd` 之後就過期了），拿 Helm 行程自己的目錄去解析等於讓
+ * agent 在錯的地方啟動 —— 正是 §4.3「--cwd 不存在就明確失敗」要避免的事。
+ */
+export function isAbsolutePath(path: string): boolean {
+  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+function cwdField(args: Record<string, unknown>): string | undefined {
+  const v = optRefField(args, "cwd");
+  if (v !== undefined && !isAbsolutePath(v)) throw new FieldError("cwd");
+  return v;
+}
+
+/** 驗證一個請求的 cmd 與 args，回傳型別化的請求或 bad_request。 */
+export function validateRequest(cmd: unknown, args: unknown): Validated {
+  if (typeof cmd !== "string" || !Object.prototype.hasOwnProperty.call(COMMANDS, cmd)) {
+    return {
+      ok: false,
+      failure: {
+        code: "bad_request",
+        message: `Unknown command: ${typeof cmd === "string" ? cmd.slice(0, 40) : String(cmd)}`,
+      },
+    };
+  }
+  // 沒有必填欄位的指令（list / workspaces）允許省略 args；其他型別一律拒絕。
+  if (args !== undefined && args !== null && !isRecord(args)) return badField("args");
+  const a: Record<string, unknown> = isRecord(args) ? args : {};
+  const command = cmd as CtlCommand;
+  try {
+    return { ok: true, req: parseArgs(command, a) };
+  } catch (e) {
+    if (e instanceof FieldError) return badField(e.field);
+    throw e;
+  }
+}
+
+function parseArgs(cmd: CtlCommand, a: Record<string, unknown>): CtlRequest {
+  switch (cmd) {
+    case "list":
+      return { cmd, workspace: optRefField(a, "workspace") };
+    case "workspaces":
+      return { cmd };
+    case "get":
+    case "focus":
+    case "close":
+      return { cmd, target: refField(a, "target") };
+    case "wait": {
+      const until = own(a, "until");
+      if (typeof until !== "string" || !Object.prototype.hasOwnProperty.call(WAIT_UNTIL, until)) {
+        throw new FieldError("until");
+      }
+      const pollMs = own(a, "pollMs");
+      if (typeof pollMs !== "number" || !Number.isFinite(pollMs) || pollMs < 0) {
+        throw new FieldError("pollMs");
+      }
+      return {
+        cmd,
+        target: refField(a, "target"),
+        until: until as WaitUntil,
+        after: optCountField(a, "after"),
+        // 夾在上限內而不是拒絕：超出上限的值意思很清楚（「等久一點」），回錯誤
+        // 只會讓 CLI 和前端對上限的認知一不一致就整個不能用。
+        pollMs: Math.min(Math.floor(pollMs), WAIT_POLL_MAX_MS),
+      };
+    }
+    case "new":
+      return {
+        cmd,
+        workspace: optRefField(a, "workspace"),
+        cwd: cwdField(a),
+        launcher: optRefField(a, "launcher"),
+        title: optRefField(a, "title"),
+        recipe: optBoolField(a, "recipe", true),
+        focus: optBoolField(a, "focus", false),
+      };
+    case "split": {
+      const dir = own(a, "dir");
+      if (dir !== "right" && dir !== "down") throw new FieldError("dir");
+      return {
+        cmd,
+        target: refField(a, "target"),
+        dir,
+        launcher: optRefField(a, "launcher"),
+        focus: optBoolField(a, "focus", false),
+      };
+    }
+    case "send":
+      return {
+        cmd,
+        target: refField(a, "target"),
+        // 空字串合法：搭配 enter 就是「按一下 Enter」。
+        text: textField(a, "text"),
+        enter: optBoolField(a, "enter", false),
+        paste: optBoolField(a, "paste", false),
+      };
+    case "rename":
+      // 空標題合法：和側欄改名一樣，代表解除鎖定、交還自動標題。
+      return { cmd, target: refField(a, "target"), title: textField(a, "title") };
+    case "approve":
+    case "reject":
+      return { cmd, target: refField(a, "target"), seq: optCountField(a, "seq") };
+  }
+}
+
+/** 請求是否帶 target（list / workspaces / new 沒有）。 */
+export function targetOf(req: CtlRequest): string | null {
+  return "target" in req ? req.target : null;
+}
+
+/** bracketed paste 的起訖序列。 */
+export const PASTE_START = "\x1b[200~";
+export const PASTE_END = "\x1b[201~";
+
+/**
+ * `send` 實際寫進 PTY 的位元組。paste 時先拿掉文字裡夾帶的起訖序列 —— 否則一段
+ * 內含 `ESC[201~` 的文字會提早結束 bracketed paste，後半段被當成逐字輸入，
+ * 換行就直接送出了（xterm 自己貼上時也做同樣的清理）。enter 的 `\r` 放在貼上
+ * 區段之外，才會被 TUI 當成真正的 Enter。
+ */
+export function encodeSendData(text: string, paste: boolean, enter: boolean): string {
+  const body = paste
+    ? `${PASTE_START}${text.split(PASTE_START).join("").split(PASTE_END).join("")}${PASTE_END}`
+    : text;
+  return enter ? `${body}\r` : body;
+}

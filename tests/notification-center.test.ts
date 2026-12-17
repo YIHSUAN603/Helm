@@ -3,6 +3,7 @@
 import assert from "node:assert";
 import {
   NOTIFICATION_CAP,
+  NOTIFY_TOGGLE_KEYS,
   isWaitingKind,
   markAllNotificationsRead,
   markNotificationRead,
@@ -136,6 +137,23 @@ check(
   list = markAllNotificationsRead(list);
   check("markAllRead 全已讀", unreadCount(list) === 0);
   check("已全讀時回原參照", markAllNotificationsRead(list) === list);
+}
+
+// ---- helm-ctl 稽核（script） ----
+{
+  check("script 不是 waiting 類（建立即 resolved）", !isWaitingKind("script"));
+  check("script 沒有任何桌面通知開關（null = 永不發）", NOTIFY_TOGGLE_KEYS.script === null);
+  check(
+    "其他 kind 都有開關",
+    (Object.keys(NOTIFY_TOGGLE_KEYS) as NotifyKind[])
+      .filter((k) => k !== "script")
+      .every((k) => NOTIFY_TOGGLE_KEYS[k] !== null),
+  );
+  // 稽核是離散動作：同一個腳本連送兩次相同文字就是兩筆，不能被未讀去重收斂掉。
+  const a = make({ kind: "script", text: "api sent to worker: y" });
+  const b = make({ kind: "script", text: "api sent to worker: y" });
+  const list = pushNotification(pushNotification([], a), b);
+  check("相同內容的 script 紀錄不去重", list.length === 2);
 }
 
 console.log(`\n${passed} checks passed.`);

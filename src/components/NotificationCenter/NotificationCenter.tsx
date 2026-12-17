@@ -23,6 +23,7 @@ const KIND_ICONS: Record<NotifyKind, string> = {
   error: "✕",
   interrupted: "⏻",
   stalled: "⏳",
+  script: "›",
 };
 
 function fmtTime(ms: number): string {

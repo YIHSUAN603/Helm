@@ -31,3 +31,7 @@ src-tauri/updater.key
 # Python bytecode from the tests/e2e Playwright suites
 __pycache__/
 *.py[cod]
+
+# helm-ctl sidecar build output (scripts/build-ctl.mjs); Tauri's externalBin
+# naming (helm-ctl-<target-triple>) is per-machine, never commit it
+src-tauri/binaries/
