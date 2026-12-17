@@ -24,7 +24,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::State;
 
-use crate::hookserver::{generate_token, token_matches};
+use crate::hookserver::{generate_token, may_block_on_drop, token_matches, DrainPool};
 
 /// helm-ctl 帶回 token 用的 header。用 header 而非 query 的理由同 hookserver.rs：
 /// 網頁要帶自訂 header 必須先過 CORS 預檢，而 listener 只收 POST，預檢必然失敗。
@@ -304,40 +304,51 @@ fn header_token(request: &tiny_http::Request) -> Option<&str> {
 /// 由 listener 執行緒呼叫：驗 token、佔名額，然後把請求交給另一條執行緒。
 ///
 /// 先驗 token 再讀 body——偽造的請求連 64KB 的讀取額度都不給。驗證只看 header
-/// （tiny_http 在自己的執行緒解析好了），在 listener 上做很便宜；但「回應」一律
-/// 交給另一條執行緒，連 401 也是：tiny_http 的 Request 在 drop 時會把 Content-Length
-/// 宣稱、卻還沒送來的 body 讀完丟掉（EqualReader），在 listener 上 drop 一個宣稱
-/// 大 body 卻不送的請求，就會讓所有 hook 事件跟著卡住。
-pub fn accept(request: tiny_http::Request, state: &CtlState, emit: &EmitFn) {
+/// （tiny_http 在自己的執行緒解析好了），在 listener 上做很便宜；但 401／busy 的
+/// 回應不在 listener 上寫：這些請求的 body 都沒讀，drop 時可能卡住（見 hookserver.rs
+/// 檔頭），所以交給數量固定的 DrainPool，不是每個請求開一條執行緒。
+pub fn accept(request: tiny_http::Request, state: &CtlState, emit: &EmitFn, drain: &DrainPool) {
     let Some(caller) = header_token(&request).and_then(|t| state.caller_for(t)) else {
-        std::thread::spawn(move || respond_error(request, &CtlError::Unauthorized));
+        drain.run(move || respond_error(request, &CtlError::Unauthorized));
         return;
     };
     let slot = match state.reserve() {
         Ok(slot) => slot,
         Err(e) => {
-            std::thread::spawn(move || respond_error(request, &e));
+            drain.run(move || respond_error(request, &e));
             return;
         }
     };
+    // 處理執行緒的數量由等待名額（MAX_PENDING）限制。
     let emit = Arc::clone(emit);
+    let drain = drain.clone();
     std::thread::spawn(move || {
-        let (request, result) = process(request, &caller, slot, &emit);
-        match result {
+        let (request, result, body_consumed) = process(request, &caller, slot, &emit);
+        // 名額已在 process 結束時歸還；body 沒讀完（過大、非 POST）的回應若留在這條
+        // 執行緒，drop 時卡住就成了名額管不到的執行緒，所以同樣交給 DrainPool。
+        let offload = may_block_on_drop(&request, body_consumed);
+        let respond = move || match result {
             Ok(response) => respond_json(request, 200, response.to_string()),
             Err(e) => respond_error(request, &e),
+        };
+        if offload {
+            drain.run(respond);
+        } else {
+            respond();
         }
     });
 }
 
 /// 處理執行緒：讀 body → 驗證 → emit → 等回覆。名額（slot）在函式結束時歸還，
 /// 早於回應寫出與 tiny_http drop 時的 body 清空，免得慢速連線多佔名額。
+/// 第三個回傳值表示 body 是否已讀到底（決定回應能否留在這條執行緒上寫）。
 fn process(
     mut request: tiny_http::Request,
     caller: &str,
     slot: PendingSlot,
     emit: &EmitFn,
-) -> (tiny_http::Request, Result<Value, CtlError>) {
+) -> (tiny_http::Request, Result<Value, CtlError>, bool) {
+    let mut body_consumed = false;
     let result = (|| {
         if *request.method() != tiny_http::Method::Post {
             return Err(CtlError::BadRequest("只接受 POST".to_string()));
@@ -356,6 +367,7 @@ fn process(
         if body.len() > MAX_BODY_BYTES {
             return Err(body_too_large());
         }
+        body_consumed = true;
         let command = parse_ctl_body(&body).map_err(CtlError::BadRequest)?;
         let deadline = reply_deadline(&command.cmd, &command.args, slot.state.inner.grace);
         let event = CtlRequestEvent {
@@ -374,7 +386,7 @@ fn process(
         }
     })();
     drop(slot);
-    (request, result)
+    (request, result, body_consumed)
 }
 
 fn body_too_large() -> CtlError {
@@ -651,9 +663,10 @@ mod tests {
             Ok(())
         });
         let state = state.clone();
+        let drain = DrainPool::new(2);
         std::thread::spawn(move || {
             for request in server.incoming_requests() {
-                accept(request, &state, &emit);
+                accept(request, &state, &emit, &drain);
             }
         });
         port
@@ -807,9 +820,10 @@ mod tests {
         let port = server.server_addr().to_ip().unwrap().port();
         let emit: EmitFn = Arc::new(|_| Err("no webview".into()));
         let st = state.clone();
+        let drain = DrainPool::new(2);
         std::thread::spawn(move || {
             for request in server.incoming_requests() {
-                accept(request, &st, &emit);
+                accept(request, &st, &emit, &drain);
             }
         });
         let (status, v) = send_raw(port, &post(Some(&token), r#"{"v":1,"cmd":"list"}"#));

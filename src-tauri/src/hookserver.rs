@@ -13,9 +13,16 @@
 // 同一個 listener 也服務 helm-ctl 的 POST /ctl（見 ctl.rs）。兩者規則刻意不同：
 // /hook 一律回 200 空內容、在 listener 上同步處理；/ctl 要等前端回覆，所以驗完
 // token 就交給另一條執行緒，絕不能讓一個等待中的 helm-ctl 請求卡住 hook 事件。
+//
+// 要被丟棄的請求也不能卡住 listener：tiny_http 的 Request 在 drop 時，會把
+// Content-Length 宣稱、但還沒讀的 body 讀完丟掉（EqualReader 的 Drop），而且 socket
+// 沒有讀取逾時。在 listener 上回應一個「宣稱 1MB、一個 byte 都不送」的未授權請求，
+// listener 就永遠停在那次 drop 裡，之後所有 hook 事件都進不來。所以凡是 body 沒讀完
+// 的請求，回應與 drop 都交給固定數量的 DrainPool 執行緒（見下）。
 use std::io::Read;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::OnceLock;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -28,6 +35,53 @@ const MAX_BODY_BYTES: u64 = 256 * 1024;
 
 /// hook 程序帶回 token 用的 header 名稱（與 scripts/ 下的轉發腳本一致）。
 const TOKEN_HEADER: &str = "X-Helm-Token";
+
+/// DrainPool 的執行緒數。數量固定，所以掛著不送 body 的連線再多也只會佔住這幾條，
+/// 不會無限開執行緒；全部被佔住時後續工作在佇列裡排隊，listener 照樣不受影響。
+const DRAIN_WORKERS: usize = 4;
+
+type DrainJob = Box<dyn FnOnce() + Send>;
+
+/// 專門「回應並 drop 可能 body 還沒讀完的請求」的固定執行緒池。
+///
+/// 進來的工作都是要被丟棄（或已處理完、只剩回應）的請求，晚一點回應無妨；重點是
+/// drop 時可能無限期阻塞的那一步不能發生在 listener 上。佇列本身不設上限：每筆
+/// 工作背後都是對方真的開著的一條 TCP 連線（tiny_http 也已為它佔了一條連線執行緒），
+/// 佇列只多佔一個 Request 的記憶體，不會比連線本身更貴。合法 hook 請求的 body 一定
+/// 讀完，在 listener 上直接回應，不經過這裡，所以不會排在被卡住的工作後面。
+#[derive(Clone)]
+pub(crate) struct DrainPool {
+    tx: mpsc::Sender<DrainJob>,
+}
+
+impl DrainPool {
+    pub(crate) fn new(workers: usize) -> Self {
+        let (tx, rx) = mpsc::channel::<DrainJob>();
+        let rx = Arc::new(Mutex::new(rx));
+        for _ in 0..workers {
+            let rx = Arc::clone(&rx);
+            std::thread::spawn(move || loop {
+                // 鎖只包住 recv：工作本身在鎖外執行，一條卡住不影響其他條取下一筆。
+                let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                match job {
+                    Ok(job) => job(),
+                    Err(_) => break, // 所有 Sender 都已 drop（server 結束）
+                }
+            });
+        }
+        Self { tx }
+    }
+
+    pub(crate) fn run(&self, job: impl FnOnce() + Send + 'static) {
+        let _ = self.tx.send(Box::new(job));
+    }
+}
+
+/// drop 這個請求時是否可能被迫讀完一段還沒送來的 body。Content-Length 為 0 或沒有
+/// （chunked 的 Decoder 沒有 drop 時讀完的行為）都不會；body 已讀到底的也不會。
+pub(crate) fn may_block_on_drop(request: &tiny_http::Request, body_consumed: bool) -> bool {
+    !body_consumed && request.body_length().is_some_and(|n| n > 0)
+}
 
 /// Managed state：對外只暴露已綁定的 port（0 = 未啟動，PTY spawn 時不注入）
 /// 與本次啟動的 token。
@@ -95,32 +149,42 @@ pub fn start(app: AppHandle, state: &HookServer, ctl: CtlState) -> Result<(), St
             .emit(ctl::REQUEST_EVENT, event)
             .map_err(|e| e.to_string())
     });
+    let drain = DrainPool::new(DRAIN_WORKERS);
     std::thread::spawn(move || {
-        serve(server, &token, &ctl, &emit_ctl, |event| {
+        serve(server, &token, &ctl, &emit_ctl, &drain, |event| {
             let _ = app.emit("agent://hook", event);
         });
     });
     Ok(())
 }
 
-/// listener 迴圈：/ctl 交給 ctl.rs（它會另開執行緒），其餘照舊走 hook 流程——
-/// 先轉發事件再回 200 空內容，與加入 /ctl 之前完全相同。
+/// listener 迴圈：/ctl 交給 ctl.rs（它會另開執行緒），其餘走 hook 流程——先轉發
+/// 事件再回 200 空內容。body 沒讀完的請求（未授權、路徑不對、缺 session…）改由
+/// DrainPool 回應，對外一樣是 200 空內容，只是 drop 時的阻塞不會落在 listener 上。
 fn serve(
     server: tiny_http::Server,
     token: &str,
     ctl: &CtlState,
     emit_ctl: &EmitFn,
+    drain: &DrainPool,
     emit_hook: impl Fn(HookEvent),
 ) {
     for mut request in server.incoming_requests() {
         if request_path(request.url()) == ctl::CTL_PATH {
-            ctl::accept(request, ctl, emit_ctl);
+            ctl::accept(request, ctl, emit_ctl, drain);
             continue;
         }
-        if let Some(event) = parse_request(&mut request, token) {
+        let (event, body_consumed) = parse_hook(&mut request, token);
+        if let Some(event) = event {
             emit_hook(event);
         }
-        let _ = request.respond(tiny_http::Response::empty(200));
+        if may_block_on_drop(&request, body_consumed) {
+            drain.run(move || {
+                let _ = request.respond(tiny_http::Response::empty(200));
+            });
+        } else {
+            let _ = request.respond(tiny_http::Response::empty(200));
+        }
     }
 }
 
@@ -130,9 +194,15 @@ fn request_path(url: &str) -> &str {
 }
 
 /// 驗證並解析請求；非 POST /hook、token 不符、缺 session、壞 JSON 都回 None（丟棄）。
+#[cfg(test)]
 fn parse_request(request: &mut tiny_http::Request, token: &str) -> Option<HookEvent> {
+    parse_hook(request, token).0
+}
+
+/// 同 parse_request，另回傳 body 是否已讀到底（決定能不能在 listener 上回應）。
+fn parse_hook(request: &mut tiny_http::Request, token: &str) -> (Option<HookEvent>, bool) {
     if *request.method() != tiny_http::Method::Post {
-        return None;
+        return (None, false);
     }
     // 先驗 token 再讀 body：偽造的請求連 256KB 的讀取額度都不給。這也是單執行緒
     // listener 不被拖住的關鍵——header 由 tiny_http 自己的執行緒解析，body 才在
@@ -142,12 +212,12 @@ fn parse_request(request: &mut tiny_http::Request, token: &str) -> Option<HookEv
         .iter()
         .any(|h| h.field.equiv(TOKEN_HEADER) && token_matches(h.value.as_str(), token));
     if !authorized {
-        return None;
+        return (None, false);
     }
     let url = request.url().to_string();
     let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
     if path != "/hook" {
-        return None;
+        return (None, false);
     }
     let mut session_id = None;
     let mut source = None;
@@ -158,23 +228,37 @@ fn parse_request(request: &mut tiny_http::Request, token: &str) -> Option<HookEv
             _ => {}
         }
     }
-    let session_id = session_id?;
+    let Some(session_id) = session_id else {
+        return (None, false);
+    };
 
-    let mut body = String::new();
-    request
+    // 讀成 bytes 再轉 UTF-8：read_to_string 遇到非 UTF-8 會中途停下，留下沒讀完的
+    // body；read_to_end 一定讀到上限或 EOF，才能正確判斷 body 是否已讀完。
+    let mut bytes = Vec::new();
+    let read_ok = request
         .as_reader()
         .take(MAX_BODY_BYTES)
-        .read_to_string(&mut body)
-        .ok()?;
+        .read_to_end(&mut bytes)
+        .is_ok();
+    // 超過上限的 body 只讀了前段，剩下的仍會在 drop 時被讀完。
+    let consumed = read_ok
+        && request
+            .body_length()
+            .is_none_or(|n| n as u64 <= MAX_BODY_BYTES);
+    if !read_ok {
+        return (None, consumed);
+    }
     // Windows PowerShell 5.1 的 pipe 有時會在 body 前加 UTF-8 BOM（見測試
     // accepts_powershell_51_bom_body），serde_json 不認 BOM，會整筆丟棄。
-    let payload: serde_json::Value =
-        serde_json::from_str(body.trim_start_matches('\u{feff}')).ok()?;
-    Some(HookEvent {
-        session_id,
-        source: source.unwrap_or_default(),
-        payload,
-    })
+    let event = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|body| serde_json::from_str(body.trim_start_matches('\u{feff}')).ok())
+        .map(|payload| HookEvent {
+            session_id,
+            source: source.unwrap_or_default(),
+            payload,
+        });
+    (event, consumed)
 }
 
 #[cfg(test)]
@@ -299,9 +383,16 @@ mod tests {
         });
         let (hook_tx, hook_rx) = mpsc::channel();
         std::thread::spawn(move || {
-            serve(server, TOKEN, &ctl_state, &emit_ctl, move |ev| {
-                let _ = hook_tx.send(ev);
-            });
+            serve(
+                server,
+                TOKEN,
+                &ctl_state,
+                &emit_ctl,
+                &DrainPool::new(2),
+                move |ev| {
+                    let _ = hook_tx.send(ev);
+                },
+            );
         });
 
         let exchange = |raw: String| -> String {
@@ -363,6 +454,107 @@ mod tests {
         assert!(denied.starts_with("HTTP/1.1 401"), "{denied}");
         assert!(denied.contains("unauthorized"), "{denied}");
         assert!(hook_rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    // 未授權（或其他會被丟棄）的請求宣稱大 body 卻不送：不論掛著幾條（多於 DrainPool
+    // 的執行緒數），之後合法的 hook 請求都要立刻被處理並 emit，listener 不能被卡住。
+    #[test]
+    fn hung_discarded_requests_do_not_block_valid_hooks() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let ctl_state = CtlState::default();
+        let emit_ctl: EmitFn = Arc::new(|_| Ok(()));
+        let (hook_tx, hook_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            serve(
+                server,
+                TOKEN,
+                &ctl_state,
+                &emit_ctl,
+                &DrainPool::new(2),
+                move |ev| {
+                    let _ = hook_tx.send(ev);
+                },
+            );
+        });
+
+        let hung_heads = [
+            // 未授權
+            "POST /hook?session=x HTTP/1.1\r\nHost: helm\r\nContent-Length: 1048576\r\n\r\n".to_string(),
+            // 授權但缺 session（body 同樣沒讀）
+            format!("POST /hook HTTP/1.1\r\nHost: helm\r\nX-Helm-Token: {TOKEN}\r\nContent-Length: 1048576\r\n\r\n"),
+            // 路徑不對
+            format!("POST /other HTTP/1.1\r\nHost: helm\r\nX-Helm-Token: {TOKEN}\r\nContent-Length: 1048576\r\n\r\n"),
+            // /ctl 未授權
+            "POST /ctl HTTP/1.1\r\nHost: helm\r\nContent-Length: 1048576\r\n\r\n".to_string(),
+            "POST /hook?session=x HTTP/1.1\r\nHost: helm\r\nContent-Length: 1048576\r\n\r\n".to_string(),
+        ];
+        let mut hung = Vec::new();
+        for head in &hung_heads {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            s.write_all(head.as_bytes()).unwrap();
+            hung.push(s); // 保持連線不關，body 永遠不送
+        }
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .write_all(
+                post(
+                    "/hook?session=ok&source=codex",
+                    r#"{"hook_event_name":"Stop"}"#,
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let ev = hook_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("listener must not be blocked by hung requests");
+        assert_eq!(ev.session_id, "ok");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut buf = [0u8; 64];
+        let n = stream.read(&mut buf).unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 200"));
+        drop(hung);
+    }
+
+    // body 是否讀完的判斷：沒有 Content-Length 或為 0 都不會在 drop 時阻塞。
+    #[test]
+    fn parse_hook_reports_body_consumption() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut results = Vec::new();
+            for _ in 0..3 {
+                let mut req = server.recv().unwrap();
+                let (ev, consumed) = parse_hook(&mut req, TOKEN);
+                results.push((ev.is_some(), consumed, may_block_on_drop(&req, consumed)));
+                let _ = req.respond(tiny_http::Response::empty(200));
+            }
+            results
+        });
+        for raw in [
+            post("/hook?session=a", r#"{"a":1}"#),
+            post_with_headers("/hook?session=a", "", r#"{"a":1}"#),
+            post("/hook?session=a", "not json"),
+        ] {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            s.write_all(raw.as_bytes()).unwrap();
+            let mut buf = [0u8; 64];
+            let _ = s.read(&mut buf);
+        }
+        assert_eq!(
+            handle.join().unwrap(),
+            [
+                (true, true, false),  // 合法：讀完
+                (false, false, true), // 未授權：沒讀，交給 DrainPool
+                (false, true, false), // 壞 JSON：讀完了才發現，listener 上回應即可
+            ]
+        );
     }
 
     #[test]
