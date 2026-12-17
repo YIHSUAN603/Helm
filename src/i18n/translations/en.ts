@@ -12,6 +12,8 @@ export const en: Record<string, string> = {
   "toolbar.fleetError": "{count} error",
   "toolbar.fleetDone": "{count} to review",
   "toolbar.fleetJump": "Jump to the next session in this state",
+  "toolbar.fleetOverview": "View agent status",
+  "toolbar.agentUsage": "{agent} usage",
   "toolbar.tokens": "input / output tokens",
   "toolbar.contextLeft": "Context remaining",
   "toolbar.contextLeftValue": "Context {percent}% left",
@@ -146,6 +148,8 @@ export const en: Record<string, string> = {
 
   // Sidebar
   "sidebar.newWorkspace": "New workspace",
+  "sidebar.newSession": "+ Session",
+  "sidebar.chooseLauncher": "Choose session type",
   "sidebar.hide": "Hide sidebar",
   "sidebar.resize": "Drag to resize the sidebar (arrow keys to nudge, double-click to reset)",
   "sidebar.settings": "Settings",
@@ -198,6 +202,8 @@ export const en: Record<string, string> = {
   "approval.reject": "Reject",
   "approval.collapse": "Collapse",
   "approval.expand": "Expand",
+  "approval.details": "Approval details",
+  "approval.openTerminal": "View in terminal",
 
   // Changed files panel
   "files.title": "Changed files",

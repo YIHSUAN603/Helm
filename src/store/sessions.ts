@@ -57,6 +57,7 @@ export interface Session {
   // done 在狀態燈與 fleet 上等同閒置。本次執行的觀測值，不持久化。
   doneSeen?: boolean;
   pendingApproval?: string; // waiting（kind = approval）時的提示行，進 ApprovalPanel
+  approvalDetails?: string; // 從完整的終端選單擷取。僅供本次待核准操作使用。
   // waiting 且 kind 為 question/plan 時的提示：question 進 ApprovalPanel 供導覽，
   // plan 只發桌面通知（兩者都不顯示 Approve，避免隨便選中第一個選項）。
   pendingPrompt?: { kind: "question" | "plan"; text: string };
@@ -132,7 +133,13 @@ interface SessionState {
   renameSession: (id: string, title: string) => void;
   setStatus: (id: string, status: SessionStatus) => void;
   setDetectedAgent: (id: string, profileId: string, label: string) => void;
-  setAgentState: (id: string, state: AgentState, prompt?: string, kind?: PromptKind) => void;
+  setAgentState: (
+    id: string,
+    state: AgentState,
+    prompt?: string,
+    kind?: PromptKind,
+    details?: string,
+  ) => void;
   reportCodexTurnComplete: (id: string) => void;
   clearApproval: (id: string) => void;
   /** UserPromptSubmit hook → 這個 session 目前的目標。 */
@@ -407,12 +414,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }));
   },
 
-  setAgentState: (id, state, prompt, kind = "approval") => {
+  setAgentState: (id, state, prompt, kind = "approval", details) => {
     initialSessionTracker.markUsed(id);
     const prev = get().sessions.find((x) => x.id === id);
     if (!prev) return;
     const pendingApproval =
       state === "waiting" && kind === "approval" ? prompt : undefined;
+    const approvalDetails = pendingApproval ? details : undefined;
     const pendingPrompt =
       state === "waiting" && kind !== "approval" && prompt
         ? { kind, text: prompt }
@@ -423,15 +431,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       prev.doneSeen,
       state === "done" && isLookingAt(id, get().activeId),
     );
-    if (
+    const samePrompt =
       prev.agentState === state &&
       prev.pendingApproval === pendingApproval &&
       prev.pendingPrompt?.kind === pendingPrompt?.kind &&
-      prev.pendingPrompt?.text === pendingPrompt?.text
-    ) {
-      return;
-    }
-    invalidatePromptButtons(id);
+      prev.pendingPrompt?.text === pendingPrompt?.text;
+    if (samePrompt && prev.approvalDetails === approvalDetails) return;
+    if (!samePrompt) invalidatePromptButtons(id);
     set((s) => ({
       sessions: s.sessions.map((x) =>
         x.id === id
@@ -442,6 +448,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               stateSince: prev.agentState === state ? x.stateSince : Date.now(),
               doneSeen,
               pendingApproval,
+              approvalDetails,
               pendingPrompt,
             }
           : x,
@@ -477,6 +484,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ? {
               ...x,
               pendingApproval: undefined,
+              approvalDetails: undefined,
               pendingPrompt: undefined,
               agentState: undefined,
               stateSince: undefined,

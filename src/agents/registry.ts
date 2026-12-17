@@ -41,7 +41,7 @@ export function normalizeProfile(p: AgentProfile): AgentProfile {
   return { ...p, resume: normalizeResume(p.resume) };
 }
 
-/** 啟動時載入使用者設定並合併（使用者同 id 覆寫內建，launchers 追加）。 */
+/** 啟動時載入使用者設定。自訂 launcher 可以覆寫同名、同 profile 的內建選項。 */
 export async function initRegistry(): Promise<void> {
   reset();
   try {
@@ -49,7 +49,13 @@ export async function initRegistry(): Promise<void> {
     if (!raw) return;
     const cfg = JSON.parse(raw) as AgentConfig;
     for (const p of cfg.profiles ?? []) profiles.set(p.id, normalizeProfile(p));
-    for (const l of cfg.launchers ?? []) launchers.push(l);
+    const configured = cfg.launchers ?? [];
+    launchers = [
+      ...launchers.filter((launcher) => !configured.some((custom) =>
+        custom.label === launcher.label && custom.profileId === launcher.profileId,
+      )),
+      ...configured,
+    ];
     compileDetectRegexes();
   } catch {
     // 設定不存在或格式錯誤時，靜默沿用內建。

@@ -268,6 +268,12 @@ function findQuestionAbove(lines: string[], menuIndex: number): string | undefin
 export interface PromptMenu {
   body: string;
   choices: { label: string; input: string }[];
+  approvalDetails?: string;
+}
+
+/** Show the command from a complete approval dialog, with its boilerplate removed. */
+export function deriveApprovalDetails(profile: AgentProfile, text: string): string | undefined {
+  return derivePromptMenu(profile, text)?.approvalDetails;
 }
 
 const NUMBERED_CHOICE = /^([❯›])?\s*(\d+)\.\s+(.+)$/;
@@ -284,7 +290,8 @@ export function derivePromptMenu(
   const derived = deriveState(profile, text);
   if (derived.state !== "waiting") return;
 
-  const lines = stripAnsi(text).split("\n").map((line) => line.replace(BOX_EDGES, ""));
+  const rawLines = stripAnsi(text).split("\n");
+  const lines = rawLines.map((line) => line.replace(BOX_EDGES, ""));
   const selected = lastMatchIndex("^[❯›]\\s*\\d+\\.\\s+", lines, "");
   if (selected === -1) return;
   const above = lines.slice(0, selected);
@@ -347,6 +354,20 @@ export function derivePromptMenu(
   });
   // Duplicate shortcut bindings leave the terminal's destination ambiguous.
   if (choices.length && new Set(choices.map(({ input }) => input)).size === choices.length) {
-    return { body, choices };
+    const canShowApproval = derived.kind === "approval" && (!codex || (
+      approval &&
+      choices.some((choice) => choice.input === profile.approve) &&
+      choices.some((choice) => choice.input === profile.reject)
+    ));
+    if (!canShowApproval) return { body, choices };
+    const commandStart = codex && /^Would you like to run the following command\?$/i.test(lines[start])
+      ? start + 1
+      : bodyStart;
+    // Keep shell pipes and indentation in the displayed command. BOX_EDGES
+    // also strips pipes and is only appropriate for matching dialogue rows.
+    const details = rawLines.slice(commandStart, firstOption)
+      .map((line) => codex ? line.trimEnd() : line.replace(/^[╭╰─│┃]|[│┃╮╯─]\s*$/g, ""))
+      .join("\n").trim();
+    return { body, choices, approvalDetails: details || undefined };
   }
 }

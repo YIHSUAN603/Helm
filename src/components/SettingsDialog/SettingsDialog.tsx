@@ -46,6 +46,7 @@ import {
 import { useLanguageStore, LANGUAGE_NAMES, LANGUAGE_LABELS } from "../../store/language";
 import { installPendingUpdate, useUpdateStore } from "../../store/update";
 import { focusActiveTerminal, handleDismissKey, trapTabKey } from "../../focus/focusUtils";
+import { hasNonShiftModifier } from "../../focus/listNav";
 import { useT } from "../../i18n";
 import "./SettingsDialog.css";
 import { TerminalDiagnostics } from "./TerminalDiagnostics";
@@ -450,11 +451,13 @@ function SettingsDialogInner() {
   const updateVersion = useUpdateStore((s) => s.version);
   const [appVersion, setAppVersion] = useState("");
 
-  // 開啟與切換分頁時，focus 目前分頁的第一個控件。
+  const panelRef = useRef<HTMLDivElement>(null);
+  const tablistRef = useRef<HTMLDivElement>(null);
+  // 初次開啟時進入內容，之後切換分頁保留焦點在分頁列。
   useEffect(() => {
-    const body = document.querySelector("#settings-dialog .settings-body");
-    (body?.querySelector("select, input, button") as HTMLElement | null)?.focus();
-  }, [tab]);
+    const panel = panelRef.current;
+    (panel?.querySelector<HTMLElement>("select, input, button") ?? panel)?.focus();
+  }, []);
 
   useEffect(() => {
     getVersion().then(setAppVersion).catch(() => {});
@@ -478,6 +481,23 @@ function SettingsDialogInner() {
     }
   };
 
+  const onTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (hasNonShiftModifier(e)) return;
+    const current = visibleTabs.findIndex((item) => item.id === tab);
+    const last = visibleTabs.length - 1;
+    let next: number;
+    switch (e.key) {
+      case "ArrowRight": next = current === last ? 0 : current + 1; break;
+      case "ArrowLeft": next = current === 0 ? last : current - 1; break;
+      case "Home": next = 0; break;
+      case "End": next = last; break;
+      default: return;
+    }
+    e.preventDefault();
+    setTab(visibleTabs[next].id);
+    tablistRef.current?.querySelectorAll("button")[next]?.focus();
+  };
+
   return (
     <div className="settings-overlay">
       <div className="settings-backdrop" onClick={close} />
@@ -496,13 +516,22 @@ function SettingsDialogInner() {
           </button>
         </div>
 
-        <div className="settings-tabs" role="tablist">
+        <div
+          ref={tablistRef}
+          className="settings-tabs"
+          role="tablist"
+          aria-label={t("settings.title")}
+          onKeyDown={onTabKeyDown}
+        >
           {visibleTabs.map(({ id, labelKey }) => (
             <button
               key={id}
               className="settings-tab"
               role="tab"
+              id={`settings-tab-${id}`}
               aria-selected={tab === id}
+              aria-controls="settings-panel"
+              tabIndex={tab === id ? 0 : -1}
               onClick={() => setTab(id)}
             >
               {t(labelKey)}
@@ -510,7 +539,14 @@ function SettingsDialogInner() {
           ))}
         </div>
 
-        <div className="settings-body">
+        <div
+          ref={panelRef}
+          id="settings-panel"
+          className="settings-body"
+          role="tabpanel"
+          aria-labelledby={`settings-tab-${tab}`}
+          tabIndex={0}
+        >
           {tab === "general" && (
             <>
               <label className="settings-row">

@@ -13,6 +13,8 @@
   user-select: none;
   /* 寬度取決於側欄寬，不是視窗寬 —— 窄化規則用 container query（檔尾）。 */
   container-type: inline-size;
+  position: relative;
+  z-index: 3;
   white-space: nowrap;
 }
 
@@ -21,7 +23,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  flex: none;
+}
+
+.tb-fleet-overview > .tb-disclosure-content {
+  display: flex;
+  gap: 8px;
 }
 
 .tb-fleet-count {
@@ -100,14 +107,26 @@
 
 .tb-spacer {
   flex: 1 1 auto;
+  min-width: 0;
 }
 
-.tb-usage {
+.tb-usage > .tb-disclosure-content {
   display: flex;
   align-items: center;
   gap: 12px;
   min-width: 0;
-  overflow: hidden;
+  overflow: clip;
+}
+
+.tb-usage {
+  min-width: 0;
+}
+
+.tb-usage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 /* 額度 meter：迷你進度條 + 剩餘 % 文字，data-level 決定顏色。 */
@@ -222,26 +241,137 @@
   background: var(--active);
 }
 
-/* 窄化：寧可依序收起次要資訊，也不讓按鈕與數字被擠成兩行或互相重疊。
-   先拿掉 agent 名稱，再收進度條只留百分比、連同
-   session 總數（側欄就列著），最後才收起用量。.tb-usage 的 overflow: hidden
-   只是保險，正常寬度下不該觸發。 */
-@container (max-width: 1100px) {
-  .tb-agent {
+.tb-disclosure-toggle,
+.tb-usage-reset,
+.tb-waiting-count,
+.tb-files-count,
+.tb-update-compact {
+  display: none;
+}
+
+@container (max-width: 1150px) {
+  .tb-update-banner > :not(.tb-update-compact) {
     display: none;
+  }
+
+  .tb-update-banner .tb-update-compact {
+    display: block;
   }
 }
 
-@container (max-width: 900px) {
-  .tb-meter-track,
+@container (max-width: 1000px) {
   .tb-fleet-count,
   .tb-fleet .tb-divider {
     display: none;
   }
 }
 
-@container (max-width: 720px) {
-  .tb-usage {
+@container (max-width: 900px) {
+  .tb-usage > .tb-disclosure-toggle {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    max-width: min(100%, 152px);
+  }
+
+  .tb-usage-short {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tb-usage-percent {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tb-usage > .tb-disclosure-content {
     display: none;
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 8px;
+    width: max-content;
+    max-width: calc(100% - 16px);
+    box-sizing: border-box;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px;
+    overflow: auto;
+    background: var(--sidebar-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  }
+
+  .tb-usage[data-open="true"] > .tb-disclosure-content {
+    display: flex;
+  }
+
+  .tb-usage-reset {
+    display: inline;
+    white-space: normal;
+    color: var(--muted);
+  }
+}
+
+@container (max-width: 760px) {
+  .tb-fleet-overview > .tb-disclosure-toggle {
+    display: block;
+  }
+
+  .tb-fleet-overview > .tb-disclosure-content {
+    display: none;
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 8px;
+    max-width: calc(100% - 16px);
+    box-sizing: border-box;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    padding: 4px;
+    background: var(--sidebar-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  }
+
+  .tb-fleet-overview[data-open="true"] > .tb-disclosure-content {
+    display: flex;
+  }
+
+  .toolbar > .companion-deck {
+    min-width: 0;
+    overflow: hidden;
+  }
+}
+
+@container (max-width: 420px) {
+  .tb-waiting-label,
+  .tb-files-label,
+  .tb-update {
+    display: none;
+  }
+
+  .tb-waiting-count,
+  .tb-files-count {
+    display: inline;
+  }
+
+  .tb-fleet {
+    gap: 4px;
+  }
+
+  .tb-chip,
+  .tb-files {
+    padding-inline: 5px;
+  }
+}
+
+@media (max-width: 740px) {
+  .toolbar {
+    gap: 6px;
+    padding-inline: 8px;
   }
 }

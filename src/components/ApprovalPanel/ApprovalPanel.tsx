@@ -6,7 +6,6 @@
 import { useShallow } from "zustand/react/shallow";
 import {
   activateSession,
-  respondAllApprovals,
   respondApproval,
 } from "../../commands/actions";
 import { focusActiveTerminal, handleDismissKey } from "../../focus/focusUtils";
@@ -36,10 +35,9 @@ export function ApprovalPanel() {
     handleDismissKey(e, focusActiveTerminal);
   };
 
-  const onMetaKeyDown = (e: React.KeyboardEvent, id: string) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      activateSession(id);
+  const respondToVisible = (approve: boolean) => {
+    for (const s of pending) {
+      if (s.approvalDetails) respondApproval(s.id, s.agentId, approve, s.approvalDetails);
     }
   };
 
@@ -51,12 +49,12 @@ export function ApprovalPanel() {
     >
       <div className="approval-header">
         {t("approval.pending")} <span className="approval-count">{pending.length}</span>
-        {!collapsed && pending.length > 1 && (
+        {!collapsed && pending.length > 1 && pending.every((s) => s.approvalDetails) && (
           <span className="approval-batch">
-            <button className="batch approve" onClick={() => respondAllApprovals(true)}>
+            <button className="batch approve" onClick={() => respondToVisible(true)}>
               {t("approval.approveAll")}
             </button>
-            <button className="batch reject" onClick={() => respondAllApprovals(false)}>
+            <button className="batch reject" onClick={() => respondToVisible(false)}>
               {t("approval.rejectAll")}
             </button>
           </span>
@@ -74,33 +72,51 @@ export function ApprovalPanel() {
       <div className="approval-content">
         {pending.map((s) => (
           <div className="approval-item" key={s.id}>
-            <div
+            <button
               className="approval-meta"
-              role="button"
-              tabIndex={0}
               onClick={() => activateSession(s.id)}
-              onKeyDown={(e) => onMetaKeyDown(e, s.id)}
             >
               <span className="approval-agent">{s.agentLabel ?? t("toolbar.defaultAgent")}</span>
-              <span className="approval-session">{s.title}</span>
-            </div>
-            <div className="approval-prompt" title={s.pendingApproval}>
-              {s.pendingApproval}
-            </div>
-            <div className="approval-actions">
-              <button
-                className="approve"
-                onClick={() => respondApproval(s.id, s.agentId, true)}
-              >
-                {t("approval.approve")}
-              </button>
-              <button
-                className="reject"
-                onClick={() => respondApproval(s.id, s.agentId, false)}
-              >
-                {t("approval.reject")}
-              </button>
-            </div>
+              <span className="approval-session" title={s.title}>{s.title}</span>
+            </button>
+            {s.approvalDetails ? (
+              <>
+                {s.approvalDetails.length > 96 || s.approvalDetails.includes("\n") ? (
+                  <details className="approval-details">
+                    <summary>
+                      <span className="approval-preview">{s.approvalDetails}</span>
+                      <span className="approval-more">{t("approval.details")}</span>
+                    </summary>
+                    <pre className="approval-prompt">{s.approvalDetails}</pre>
+                  </details>
+                ) : (
+                  <pre className="approval-prompt">{s.approvalDetails}</pre>
+                )}
+                <div className="approval-actions">
+                  <button
+                    className="approve"
+                    onClick={() => respondApproval(s.id, s.agentId, true, s.approvalDetails)}
+                  >
+                    {t("approval.approve")}
+                  </button>
+                  <button
+                    className="reject"
+                    onClick={() => respondApproval(s.id, s.agentId, false, s.approvalDetails)}
+                  >
+                    {t("approval.reject")}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="approval-prompt">{s.pendingApproval}</p>
+                <div className="approval-actions">
+                  <button className="approval-open" onClick={() => activateSession(s.id)}>
+                    {t("approval.openTerminal")}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         ))}
       </div>

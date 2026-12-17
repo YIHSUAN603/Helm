@@ -31,6 +31,7 @@ SUITES = (
     "test_notification_actions",
     "test_toolbar_usage",
     "test_codex_notifications",
+    "test_compact_ui",
 )
 
 

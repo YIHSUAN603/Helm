@@ -18,6 +18,7 @@ import type { PlanUsage } from "../../agents/hookEvents";
 import { useT } from "../../i18n";
 import { CompanionDeck } from "../Companion/CompanionDeck";
 import { fmtResetTime } from "./resetTime";
+import { ToolbarDisclosure } from "./ToolbarDisclosure";
 import "./Toolbar.css";
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
@@ -51,11 +52,14 @@ function UsageMeter({
     ? `${t("toolbar.planUsage")} · ${t("toolbar.planUsageReset", { time: reset })}`
     : t("toolbar.planUsage");
   return (
-    <span className="tb-meter tb-mono" data-level={meterLevel(pct)} title={title}>
-      <span className="tb-meter-track">
-        <span className="tb-meter-fill" style={{ width: `${pct}%` }} />
+    <span className="tb-usage-row">
+      <span className="tb-meter tb-mono" data-level={meterLevel(pct)} title={title}>
+        <span className="tb-meter-track">
+          <span className="tb-meter-fill" style={{ width: `${pct}%` }} />
+        </span>
+        {text}
       </span>
-      {text}
+      {reset && <span className="tb-usage-reset">{t("toolbar.planUsageReset", { time: reset })}</span>}
     </span>
   );
 }
@@ -73,6 +77,7 @@ export function Toolbar() {
   const toggleFiles = useUiStore((s) => s.toggleFiles);
   const sidebarHidden = useUiStore((s) => s.sidebarHidden);
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
+  const openSettingsTab = useUiStore((s) => s.openSettingsTab);
   const notifOpen = useUiStore((s) => s.notificationsOpen);
   const toggleNotifications = useUiStore((s) => s.toggleNotifications);
   const unread = useNotificationsStore((s) => unreadCount(s.items));
@@ -124,6 +129,10 @@ export function Toolbar() {
   if (active?.agentId === "claude-code") planUsage = claudeUsage;
   else if (active?.agentId === "codex") planUsage = codexUsage;
   const agentLabel = active?.agentLabel ?? t("toolbar.defaultAgent");
+  const overviewStates = FLEET_STATES.filter((state) => state !== "waiting" && fleet[state] > 0);
+  const compactPercent = active?.contextLeftPercent
+    ?? planUsage?.fiveHourLeftPercent
+    ?? planUsage?.sevenDayLeftPercent;
 
   return (
     <div className="toolbar" data-focus-region="toolbar">
@@ -135,25 +144,44 @@ export function Toolbar() {
         </button>
       )}
 
-      {/* 艦隊狀態：灰字總數恆在；非零狀態才長出 chip，點擊輪替跳到下一個
-          該狀態的 session（sidebar 視覺順序，環繞）。 */}
       <div className="tb-fleet">
         <span className="tb-fleet-count">
           {t("toolbar.fleetSessions", { count: sessionCount })}
         </span>
-        {FLEET_STATES.some((st) => fleet[st] > 0) && <span className="tb-divider" />}
-        {FLEET_STATES.filter((st) => fleet[st] > 0).map((st) => (
+        {overviewStates.length + fleet.waiting > 0 && <span className="tb-divider" />}
+        {fleet.waiting > 0 && (
           <button
-            key={st}
             className="tb-chip"
-            data-state={st}
+            data-state="waiting"
             title={t("toolbar.fleetJump")}
-            onClick={() => activateNextInFleetState(st)}
+            aria-label={t("toolbar.fleetWaiting", { count: fleet.waiting })}
+            onClick={() => activateNextInFleetState("waiting")}
           >
             <span className="tb-chip-dot" />
-            {t(FLEET_LABEL_KEY[st], { count: fleet[st] })}
+            <span className="tb-waiting-label">{t("toolbar.fleetWaiting", { count: fleet.waiting })}</span>
+            <span className="tb-waiting-count" aria-hidden="true">{fleet.waiting}</span>
           </button>
-        ))}
+        )}
+        {overviewStates.length > 0 && (
+          <ToolbarDisclosure
+            className="tb-fleet-overview"
+            label={t("toolbar.fleetOverview")}
+            summary="⋯"
+          >
+            {overviewStates.map((st) => (
+              <button
+                key={st}
+                className="tb-chip"
+                data-state={st}
+                title={t("toolbar.fleetJump")}
+                onClick={() => activateNextInFleetState(st)}
+              >
+                <span className="tb-chip-dot" />
+                {t(FLEET_LABEL_KEY[st], { count: fleet[st] })}
+              </button>
+            ))}
+          </ToolbarDisclosure>
+        )}
       </div>
 
       {/* 解鎖前就是一般的 spacer；解鎖後寵物在這片空白裡活動。 */}
@@ -168,6 +196,14 @@ export function Toolbar() {
           <button className="tb-update-later" onClick={dismissUpdate}>
             {t("update.later")}
           </button>
+          <button
+            className="tb-update-compact tb-files"
+            title={t("update.available", { version: updateVersion ?? "" })}
+            aria-label={t("update.available", { version: updateVersion ?? "" })}
+            onClick={() => openSettingsTab("about")}
+          >
+            ↑
+          </button>
         </div>
       )}
 
@@ -178,7 +214,21 @@ export function Toolbar() {
       )}
 
       {active?.agentId && (
-        <div className="tb-usage" title={agentLabel}>
+        <ToolbarDisclosure
+          key={active.agentId}
+          className="tb-usage"
+          title={agentLabel}
+          label={t("toolbar.agentUsage", { agent: agentLabel })}
+          summary={(
+            <>
+              <span className="tb-usage-short">{agentLabel}</span>
+              {compactPercent !== undefined && (
+                <span className="tb-usage-percent">{Math.round(compactPercent)}%</span>
+              )}
+              <span aria-hidden="true">▾</span>
+            </>
+          )}
+        >
           <span className="tb-agent">{agentLabel}</span>
           {planUsage?.fiveHourLeftPercent !== undefined && (
             <UsageMeter
@@ -205,21 +255,24 @@ export function Toolbar() {
               ↑{fmtNum(active.tokensIn)} ↓{fmtNum(active.tokensOut)}
             </span>
           )}
-        </div>
+        </ToolbarDisclosure>
       )}
       <button
         className={`tb-files ${filesOpen ? "on" : ""}`}
         data-popover-toggle="files"
         aria-pressed={filesOpen}
+        aria-label={t("toolbar.changedFilesLabel", { count: changedCount })}
         onClick={toggleFiles}
         title={t("toolbar.changedFiles")}
       >
-        {t("toolbar.changedFilesLabel", { count: changedCount })}
+        <span className="tb-files-label">{t("toolbar.changedFilesLabel", { count: changedCount })}</span>
+        <span className="tb-files-count" aria-hidden="true">± {changedCount}</span>
       </button>
       <button
         className={`tb-files tb-bell ${notifOpen ? "on" : ""}`}
         data-popover-toggle="notifications"
         aria-pressed={notifOpen}
+        aria-label={t("toolbar.notifications")}
         onClick={toggleNotifications}
         title={t("toolbar.notifications")}
       >

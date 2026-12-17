@@ -110,7 +110,7 @@ import {
   programScanVerdict,
 } from "./agents/programStatus";
 import type { ProgramStatus } from "./components/Terminal/osc7501";
-import { deriveNotifySignal, deriveState, deriveTitleSignal, stripAnsi } from "./agents/engine";
+import { deriveApprovalDetails, deriveNotifySignal, deriveState, deriveTitleSignal, stripAnsi } from "./agents/engine";
 import {
   extractAgentIdentity,
   normalizeHookPayload,
@@ -337,7 +337,7 @@ function handleProgramStatus(id: string, status: ProgramStatus) {
   // 回報代表上一個提示已經結束（被回答、取消或回合結束）：記下來，避免畫面上
   // 殘留的同一個選單在重繪時把它復活（與 handleScan 的清除路徑同一套規則）。
   const settlePending = () => {
-    const pendingText = sess.pendingApproval ?? sess.pendingPrompt?.text;
+    const pendingText = sess.approvalDetails ?? sess.pendingApproval ?? sess.pendingPrompt?.text;
     if (pendingText) markApprovalAnswered(id, pendingText, now);
     clearHookWaiting(id);
     resetNonWaitingStreak(id);
@@ -486,6 +486,15 @@ function handleScan(id: string, text: string) {
     text,
     programScanSignal(program) ?? getTitleSignal(id, Date.now()),
   );
+  const details = derived.kind === "approval" ? deriveApprovalDetails(profile, text) : undefined;
+  const now = Date.now();
+  const canShowDetails = !isApprovalSuppressed(id, details ?? derived.prompt ?? "", now);
+  // Hook/OSC 的提示文字留給通知；完整選單出現時補上卡片內容。
+  const refreshApprovalDetails = () => {
+    if (sess.pendingApproval) {
+      store.setAgentState(id, "waiting", sess.pendingApproval, "approval", canShowDetails ? details : undefined);
+    }
+  };
   if (derived.state) resetEmptyScanStreak(id);
   if (program) {
     const verdict = programScanVerdict(program, derived.state);
@@ -493,29 +502,30 @@ function handleScan(id: string, text: string) {
     if (verdict === "prompt") {
       // blocked 回報沒帶 msg：用畫面上的提示行補上，類型照回報的。
       if (derived.prompt && !hasHookWaiting(id)) {
-        store.setAgentState(id, "waiting", derived.prompt, program.kind ?? "question");
-      }
+        store.setAgentState(id, "waiting", derived.prompt, program.kind ?? "question", canShowDetails ? details : undefined);
+      } else refreshApprovalDetails();
       return;
     }
   }
   if (derived.state === "waiting") {
     // Just-answered prompt still on screen (TUI mid-repaint): don't resurrect
     // the prompt the user already responded to. A different prompt passes.
-    if (isApprovalSuppressed(id, derived.prompt ?? "", Date.now())) {
-      return;
-    }
+    if (!canShowDetails) return;
     resetNonWaitingStreak(id);
     // 目前的 waiting 來自 hook：prompt（tool_name + tool_input）比 viewport
     // 選單行精確，scan 只確認 waiting 持續，不覆蓋提示內容。
-    if (hasHookWaiting(id) && sess.agentState === "waiting") return;
-    store.setAgentState(id, derived.state, derived.prompt, derived.kind);
+    if (hasHookWaiting(id) && sess.agentState === "waiting") {
+      refreshApprovalDetails();
+      return;
+    }
+    store.setAgentState(id, derived.state, derived.prompt, derived.kind, details);
     return;
   }
   // Pending prompt (approval or question/plan) + non-waiting result: drop the
   // first divergent scan as a possibly-stale redraw frame; apply only on the
   // second consecutive one. This delays clearing, never setting, so real
   // prompts are unaffected.
-  const pendingText = sess.pendingApproval ?? sess.pendingPrompt?.text;
+  const pendingText = sess.approvalDetails ?? sess.pendingApproval ?? sess.pendingPrompt?.text;
   if (pendingText) {
     // Hook 剛宣告 waiting：對話框可能還沒重繪到 viewport，寬限期內不清除。
     if (isHookWaitingFresh(id, Date.now())) return true;

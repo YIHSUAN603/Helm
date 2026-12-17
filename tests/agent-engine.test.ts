@@ -1,7 +1,7 @@
 // Agent 狀態引擎的純函式測試（不需 GUI / Tauri）。
 // 執行：node --experimental-strip-types tests/agent-engine.test.ts
 import assert from "node:assert";
-import { derivePromptMenu, deriveState, deriveTitleSignal, stripAnsi } from "../src/agents/engine.ts";
+import { deriveApprovalDetails, derivePromptMenu, deriveState, deriveTitleSignal, stripAnsi } from "../src/agents/engine.ts";
 import { BUILTIN_PROFILES, GENERIC_PROFILE } from "../src/agents/builtins.ts";
 import {
   TITLE_BUSY_TTL_MS,
@@ -166,13 +166,21 @@ check(
     "codex 選單審批的提示取上方問題行",
     derived.prompt === "Would you like to run the following command?",
   );
-  const menu = derivePromptMenu(codex, `${screen}\nPress enter to confirm or esc to cancel`);
+  const complete = `${screen}\nPress enter to confirm or esc to cancel`;
+  const menu = derivePromptMenu(codex, complete);
   check("Codex 通知附上實際的指令與各選項", menu?.body.includes("$ git add AGENTS.md") === true);
   assert.deepEqual(menu?.choices, [
     { label: "Yes, proceed", input: "y" },
     { label: "Yes, and don't ask again for commands that start with `git add`", input: "p" },
     { label: "No, and tell Codex what to do differently", input: "\x1b" },
   ]);
+  check("Codex 核准詳情優先顯示指令", deriveApprovalDetails(codex, complete) === "$ git add AGENTS.md");
+  check(
+    "Codex 多行指令保留管線與縮排",
+    deriveApprovalDetails(codex, complete.replace("git add AGENTS.md", "echo hello |\n    cat")) === "$ echo hello |\n    cat",
+  );
+  check("Codex 只有通用提示時不提供核准詳情", !deriveApprovalDetails(codex, complete.replace("  $ git add AGENTS.md", "")));
+  check("Codex 未完整重繪選單時不提供核准詳情", !deriveApprovalDetails(codex, screen));
 }
 // 回答後殘留的 Codex 選單不得讓右下角核准面板重新出現。
 {
@@ -217,6 +225,7 @@ check(
   const menu = derivePromptMenu(codex, screen);
   check("Codex 單選題的第三個按鈕往下移動兩次再送出", menu?.choices[2].input === "\x1b[B\x1b[B\r");
   check("Codex 保留自由輸入給原終端", menu?.choices.length === 3);
+  check("Codex 肯定選項的問答也不顯示成可核准指令", !deriveApprovalDetails(codex, screen.replace("取代箭頭數字", "Yes")));
   check("Codex 多頁問題不會從通知送出", !derivePromptMenu(codex, screen.replace("1/1", "1/2")));
   check("Codex 開啟備註時只顯示普通通知", !derivePromptMenu(codex, screen.replace("tab to add notes", "tab or esc to clear notes")));
   check("Codex 輸入框已恢復時不提供選項", !derivePromptMenu(codex, `${screen}\n› Write a message`));

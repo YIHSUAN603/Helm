@@ -2,7 +2,7 @@
   position: absolute;
   right: 16px;
   bottom: 16px;
-  width: 320px;
+  width: min(320px, calc(100% - 32px));
   max-height: calc(100% - 32px);
   box-sizing: border-box;
   display: flex;
@@ -27,6 +27,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.05em;
@@ -117,9 +118,13 @@
 }
 
 .approval-meta {
+  width: 100%;
   display: flex;
   align-items: baseline;
   gap: 8px;
+  border: 0;
+  background: none;
+  text-align: left;
   cursor: pointer;
   margin-bottom: 4px;
 }
@@ -128,22 +133,70 @@
   font-size: 12px;
   font-weight: 600;
   color: var(--fg);
+  flex: none;
 }
 
 .approval-session {
   font-size: 11px;
   color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.approval-prompt {
+.approval-prompt,
+.approval-preview {
   font-size: 12px;
   color: var(--fg);
   font-family: "SF Mono", Menlo, monospace;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-bottom: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   opacity: 0.85;
+}
+
+.approval-prompt,
+.approval-details {
+  margin-bottom: 8px;
+}
+
+.approval-details > summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.approval-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.approval-details[open] .approval-preview {
+  display: none;
+}
+
+.approval-details[open] > .approval-prompt {
+  margin-top: 6px;
+}
+
+.approval-more,
+.approval-actions .approval-open {
+  color: var(--accent);
+}
+
+.approval-more {
+  font-size: 11px;
+}
+
+.approval-more::before {
+  content: "▸ ";
+}
+
+.approval-details[open] .approval-more::before {
+  content: "▾ ";
 }
 
 .approval-actions {
@@ -169,6 +222,11 @@
 .approval-actions .reject {
   background: var(--c-red);
   color: var(--on-status);
+}
+
+.approval-actions .approval-open {
+  background: var(--app-bg);
+  border: 1px solid var(--border);
 }
 
 .approval-actions button:hover {
