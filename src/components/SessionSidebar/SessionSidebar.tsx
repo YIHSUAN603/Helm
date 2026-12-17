@@ -20,6 +20,7 @@ import { useUiStore } from "../../store/ui";
 import { newWorkspace } from "../../commands/actions";
 import { runCommand } from "../../commands/registry";
 import { WorkspaceGroup } from "./WorkspaceGroup";
+import { NewSessionButton } from "./NewSessionButton";
 import { SidebarDragProvider, useSidebarDragContext } from "./dragContext";
 import { SidebarResizer } from "./SidebarResizer";
 import { SessionPeek } from "./SessionPeek";
@@ -85,15 +86,21 @@ function SessionSidebarBody() {
         style={{ width: `${sidebarWidth}px` }}
       >
         <div className="sidebar-header">
-          <span className="sidebar-title">SESSIONS</span>
+          <NewSessionButton workspaceId={focusedWorkspaceId} />
           <div className="sidebar-actions">
-            <button className="icon-btn" title={t("sidebar.newWorkspace")} onClick={addWorkspace}>
-              +
+            <button
+              className="icon-btn"
+              aria-label={t("sidebar.newWorkspace")}
+              title={t("sidebar.newWorkspace")}
+              onClick={addWorkspace}
+            >
+              ⊞
             </button>
             {/* 摺疊按鈕放在側欄右緣：位置本身就說明「收起這個面板」；
                 收起後由 Toolbar 的 ☰（僅隱藏時顯示）帶回。 */}
             <button
               className="icon-btn"
+              aria-label={t("sidebar.hide")}
               title={t("sidebar.hide")}
               onClick={() => setSidebarHidden(true)}
             >

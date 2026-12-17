@@ -32,6 +32,7 @@ import { trackTerminalInput } from "./trackInput";
 import { initialSessionTracker } from "../../store/initialSession";
 import { registerPromptScreen } from "../../store/promptNotifications";
 import { scanRows } from "./scanRows";
+import { joinLogicalLines } from "./replay";
 import { createScanScheduler } from "./scanScheduler";
 import {
   registerScrollbackSource,
@@ -102,13 +103,19 @@ interface TerminalProps {
 // alt-screen 護欄）全在 scanRows 裡，見該檔的說明。
 function readBufferText(term: XTerm, scanFloor: number): string {
   const buf = term.buffer.active;
-  return scanRows(
-    (row) => buf.getLine(row)?.translateToString(true) ?? null,
+  const rows = scanRows(
+    (row) => {
+      const line = buf.getLine(row);
+      return line ? { text: line.translateToString(true), wrapped: line.isWrapped } : null;
+    },
     buf.baseY,
     term.rows,
     scanFloor,
     buf.type !== "normal",
-  ).join("\n");
+  );
+  // Match the agent's logical lines even when a narrow pane wraps the heading,
+  // command or footer across several xterm rows.
+  return joinLogicalLines(rows).join("\n");
 }
 
 /** 從 buffer.normal 抽出捲動歷史（給 scrollback 快照用；見 scrollback.ts）。 */

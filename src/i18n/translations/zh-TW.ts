@@ -12,6 +12,8 @@ export const zhTW: Record<string, string> = {
   "toolbar.fleetError": "{count} 錯誤",
   "toolbar.fleetDone": "{count} 待檢視",
   "toolbar.fleetJump": "點擊前往下一個此狀態的 session",
+  "toolbar.fleetOverview": "查看 Agent 狀態",
+  "toolbar.agentUsage": "{agent} 用量",
   "toolbar.tokens": "input / output tokens",
   "toolbar.contextLeft": "剩餘 context",
   "toolbar.contextLeftValue": "剩餘 context {percent}%",
@@ -144,6 +146,8 @@ export const zhTW: Record<string, string> = {
 
   // Sidebar
   "sidebar.newWorkspace": "新增 Workspace",
+  "sidebar.newSession": "＋ 工作階段",
+  "sidebar.chooseLauncher": "選擇工作階段類型",
   "sidebar.hide": "隱藏側欄",
   "sidebar.resize": "拖曳調整側欄寬度（方向鍵微調，雙擊回預設）",
   "sidebar.settings": "設定",
@@ -194,6 +198,8 @@ export const zhTW: Record<string, string> = {
   "approval.reject": "拒絕",
   "approval.collapse": "收合",
   "approval.expand": "展開",
+  "approval.details": "核准詳情",
+  "approval.openTerminal": "前往終端查看",
 
   // Changed files panel
   "files.title": "檔案變更",

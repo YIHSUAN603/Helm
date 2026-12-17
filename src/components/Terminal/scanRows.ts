@@ -24,15 +24,15 @@
  * @param floor 還原重播的界線（0 = 無界線）。
  * @param altBuffer 目前是否在 alternate screen（是 → 不套用 floor）。
  */
-export function scanRows(
-  read: (row: number) => string | null,
+export function scanRows<T>(
+  read: (row: number) => T | null,
   baseY: number,
   rows: number,
   floor: number,
   altBuffer: boolean,
-): string[] {
+): T[] {
   const applyFloor = !altBuffer && floor > 0;
-  const out: string[] = [];
+  const out: T[] = [];
   for (let i = 0; i < rows; i += 1) {
     const row = baseY + i;
     if (applyFloor && row < floor) continue;
