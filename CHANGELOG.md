@@ -4,6 +4,24 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.25.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.25.1) - 2026-12-17
+
+### Added
+
+- Helm now ships `helm-ctl`, a command-line tool for scripts running inside Helm. Scripts can list or open sessions, send input, wait for a session to reach a state, and respond to approval prompts, subject to Helm’s permissions.
+- Desktop notifications can show actions for supported Codex and Claude Code prompts. If a prompt has expired, clicking its action opens the source terminal.
+- The toolbar shows agent usage for the active session. Narrow windows retain access to pending approvals and usage, and the sidebar adds a persistent entry point for creating sessions.
+
+### Fixed
+
+- Codex sends completion notifications for fast turns and keeps asynchronous questions unread until reviewed.
+- Split panes inherit the workspace recipe’s environment. Restarting a session with the same ID preserves the replacement terminal.
+- Incomplete requests no longer stall hook event processing.
+
+### Changed
+
+- Settings tabs support keyboard navigation, and the `helm-ctl` architecture and scripting workflow are documented.
+
 ## [0.25.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.25.0) - 2026-12-17
 
 ### Added
