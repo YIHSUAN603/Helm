@@ -25,17 +25,93 @@ struct PtySession {
     ctl_token: Option<String>,
 }
 
+/// session id → PTY 的登記表，另外替每次 spawn 編一個 generation（全域遞增、
+/// 永不重複）。
+///
+/// 為什麼需要 generation：前端會用同一個 id 重新 spawn（Terminal 的 effect 依賴
+/// cwd/shell/launchCommand 變動、StrictMode 的 mount→unmount→mount），舊 PTY 的
+/// 讀取執行緒稍後才收到 EOF。只用 id 判斷的話，舊執行緒結束時會把**新**的 session
+/// 從表裡移除（之後 pty_write 全部回 "no pty session"），還會替新 session emit
+/// `pty://exit/<id>`——新掛上的 Terminal 已在聽這個事件，於是印出
+/// "[process exited]"，以為新 PTY 死了。讀取執行緒帶著自己的 generation，只處理
+/// 屬於自己的那一筆。
+///
+/// 泛型 S 只為了讓這份判斷能脫離真正的 PTY 做單元測試。
+struct Registry<S> {
+    /// id → (generation, session)。
+    sessions: HashMap<String, (u64, S)>,
+    /// id → 最近一次 spawn 的 generation。被 pty_kill 移出 sessions 之後仍保留，
+    /// 讓被 kill 的那一代的讀取執行緒照舊 emit exit（前端行為不變）；由那一代的
+    /// 讀取執行緒結束時移除，所以不會無限累積。
+    latest: HashMap<String, u64>,
+    next_generation: u64,
+}
+
+impl<S> Default for Registry<S> {
+    fn default() -> Self {
+        Self {
+            sessions: HashMap::new(),
+            latest: HashMap::new(),
+            next_generation: 0,
+        }
+    }
+}
+
+/// 讀取執行緒結束時該做的事。
+#[derive(Debug, PartialEq)]
+struct ReaderExit<S> {
+    /// 仍在表裡、屬於這一代的 session：交給呼叫端回收。
+    reap: Option<S>,
+    /// 是否 emit `pty://exit/<id>`：只有這一代仍是該 id 最新的一代時才 emit。
+    emit_exit: bool,
+}
+
+impl<S> Registry<S> {
+    /// 登記新 session，回傳它的 generation 與被取代的舊 session（若有）。
+    /// 舊 session 必須由呼叫端回收，否則舊 shell 會變成沒人管的孤兒行程。
+    fn insert(&mut self, id: &str, session: S) -> (u64, Option<S>) {
+        self.next_generation += 1;
+        let generation = self.next_generation;
+        self.latest.insert(id.to_string(), generation);
+        let replaced = self
+            .sessions
+            .insert(id.to_string(), (generation, session))
+            .map(|(_, old)| old);
+        (generation, replaced)
+    }
+
+    fn get(&self, id: &str) -> Option<&S> {
+        self.sessions.get(id).map(|(_, s)| s)
+    }
+
+    /// pty_kill：移出表外，但保留 latest，讓這一代的讀取執行緒仍會 emit exit。
+    fn remove(&mut self, id: &str) -> Option<S> {
+        self.sessions.remove(id).map(|(_, s)| s)
+    }
+
+    /// 第 `generation` 代的讀取執行緒結束。
+    fn on_reader_exit(&mut self, id: &str, generation: u64) -> ReaderExit<S> {
+        let reap = match self.sessions.get(id) {
+            Some((g, _)) if *g == generation => self.sessions.remove(id).map(|(_, s)| s),
+            _ => None,
+        };
+        let emit_exit = self.latest.get(id) == Some(&generation);
+        if emit_exit {
+            self.latest.remove(id);
+        }
+        ReaderExit { reap, emit_exit }
+    }
+}
+
 /// 全域 PTY 管理器，作為 Tauri managed state。
 #[derive(Default)]
 pub struct PtyManager {
-    sessions: Mutex<HashMap<String, PtySession>>,
+    sessions: Mutex<Registry<PtySession>>,
 }
 
-/// 取得 session map 的鎖；容忍 poisoning（持鎖執行緒 panic 不該永久癱瘓
-/// 所有 PTY 指令，map 本身沒有需要跨語句維護的不變量）。
-fn lock_sessions(
-    sessions: &Mutex<HashMap<String, PtySession>>,
-) -> MutexGuard<'_, HashMap<String, PtySession>> {
+/// 取得登記表的鎖；容忍 poisoning（持鎖執行緒 panic 不該永久癱瘓所有 PTY 指令，
+/// 每個方法都在單次持鎖內完成，沒有跨呼叫的不變量會被打斷）。
+fn lock_sessions(sessions: &Mutex<Registry<PtySession>>) -> MutexGuard<'_, Registry<PtySession>> {
     sessions.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -250,9 +326,14 @@ pub fn pty_spawn(
         ctl_token: ctl_token.clone(),
     };
 
-    {
-        let mut sessions = lock_sessions(&state.sessions);
-        sessions.insert(options.id.clone(), session);
+    let (generation, replaced) = lock_sessions(&state.sessions).insert(&options.id, session);
+    // 同一個 id 的舊 PTY 還活著：結束並回收它（鎖外做，回收不得阻塞其他 PTY 指令）。
+    // 它的 token 若仍登記著（這次 spawn 沒啟用 helm-ctl，沒有新 token 取代）也一併註銷。
+    if let Some(old) = replaced {
+        if let Some(token) = &old.ctl_token {
+            ctl.unregister_if(&options.id, token);
+        }
+        reap(old);
     }
 
     // 讀取執行緒：把 PTY 輸出串流給前端。
@@ -277,12 +358,13 @@ pub fn pty_spawn(
                 Err(_) => break,
             }
         }
-        // 讀取結束（EOF / 讀取錯誤 / 前端斷線）：從 map 移除並回收子行程，
-        // 否則自然結束的 shell 會留下殭屍子行程、fd 洩漏在 map 裡直到
-        // pty_kill。pty_kill 先移除時這裡拿到 None，兩邊互不衝突。
+        // 讀取結束（EOF / 讀取錯誤 / 前端斷線）：從表裡移除並回收子行程，
+        // 否則自然結束的 shell 會留下殭屍子行程、fd 洩漏在表裡直到 pty_kill。
+        // 只動屬於自己這一代的那筆：pty_kill 先移除、或同一個 id 已重新 spawn 時
+        // 這裡拿到 None（見 Registry）。
         let manager = app.state::<PtyManager>();
-        let session = lock_sessions(&manager.sessions).remove(&id);
-        if let Some(session) = session {
+        let exit = lock_sessions(&manager.sessions).on_reader_exit(&id, generation);
+        if let Some(session) = exit.reap {
             reap(session);
         }
         // PTY 結束後 token 失效。用 unregister_if：同一個 id 若已重新 spawn，
@@ -290,7 +372,10 @@ pub fn pty_spawn(
         if let Some(token) = &ctl_token {
             app.state::<CtlState>().unregister_if(&id, token);
         }
-        let _ = app.emit(&exit_event, ());
+        // 已被同一個 id 的新 PTY 取代時不 emit：前端聽的是新 PTY 的 exit。
+        if exit.emit_exit {
+            let _ = app.emit(&exit_event, ());
+        }
     });
 
     Ok(())
@@ -396,6 +481,101 @@ mod tests {
             .unwrap_or_else(|e| panic!("default shell `{program}` should spawn: {e}"));
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    // 一般流程：自然結束 → 回收並 emit。
+    #[test]
+    fn registry_reader_exit_reaps_and_emits_its_own_generation() {
+        let mut r = Registry::default();
+        let (g, replaced) = r.insert("a", "pty-1");
+        assert_eq!(replaced, None);
+        assert_eq!(r.get("a"), Some(&"pty-1"));
+        assert_eq!(
+            r.on_reader_exit("a", g),
+            ReaderExit {
+                reap: Some("pty-1"),
+                emit_exit: true
+            }
+        );
+        assert_eq!(r.get("a"), None);
+        assert!(r.latest.is_empty(), "latest entry is cleaned up");
+    }
+
+    // pty_kill 後讀取執行緒才結束：不必再回收，但照舊 emit exit（前端行為不變）。
+    #[test]
+    fn registry_kill_then_reader_exit_still_emits() {
+        let mut r = Registry::default();
+        let (g, _) = r.insert("a", "pty-1");
+        assert_eq!(r.remove("a"), Some("pty-1"));
+        assert_eq!(
+            r.on_reader_exit("a", g),
+            ReaderExit {
+                reap: None,
+                emit_exit: true
+            }
+        );
+    }
+
+    // 同一個 id 在舊 PTY 還活著時重新 spawn：舊的交回呼叫端回收；舊讀取執行緒結束時
+    // 不能移除新 session，也不能替它 emit exit。新的一代照常運作。
+    #[test]
+    fn registry_respawn_same_id_isolates_generations() {
+        let mut r = Registry::default();
+        let (g1, _) = r.insert("a", "pty-1");
+        let (g2, replaced) = r.insert("a", "pty-2");
+        assert_ne!(g1, g2);
+        assert_eq!(
+            replaced,
+            Some("pty-1"),
+            "old session handed back for reaping"
+        );
+        assert_eq!(
+            r.on_reader_exit("a", g1),
+            ReaderExit {
+                reap: None,
+                emit_exit: false
+            }
+        );
+        assert_eq!(r.get("a"), Some(&"pty-2"), "new session survives");
+        assert_eq!(
+            r.on_reader_exit("a", g2),
+            ReaderExit {
+                reap: Some("pty-2"),
+                emit_exit: true
+            }
+        );
+    }
+
+    // kill 之後立刻用同一個 id 重開（Terminal effect 重跑的實際順序），舊執行緒才結束。
+    #[test]
+    fn registry_kill_respawn_then_old_reader_exit() {
+        let mut r = Registry::default();
+        let (g1, _) = r.insert("a", "pty-1");
+        assert_eq!(r.remove("a"), Some("pty-1"));
+        let (g2, replaced) = r.insert("a", "pty-2");
+        assert_eq!(replaced, None);
+        assert_eq!(
+            r.on_reader_exit("a", g1),
+            ReaderExit {
+                reap: None,
+                emit_exit: false
+            }
+        );
+        assert_eq!(r.get("a"), Some(&"pty-2"));
+        // 新的一代自己結束時照常回收並 emit。
+        assert!(r.on_reader_exit("a", g2).emit_exit);
+    }
+
+    // 其他 id 互不影響。
+    #[test]
+    fn registry_ids_are_independent() {
+        let mut r = Registry::default();
+        let (ga, _) = r.insert("a", 1);
+        let (gb, _) = r.insert("b", 2);
+        assert_eq!(r.on_reader_exit("b", ga).reap, None);
+        assert_eq!(r.get("b"), Some(&2));
+        assert_eq!(r.on_reader_exit("b", gb).reap, Some(2));
+        assert_eq!(r.get("a"), Some(&1));
     }
 
     #[test]
