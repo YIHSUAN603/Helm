@@ -2,12 +2,15 @@
 // 設計為多 session（id -> PtySession 的 map），Phase 1 可直接沿用。
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::Deserialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::ctl::CtlState;
 
 /// 單一 PTY session 在 Rust 端持有的資源。
 struct PtySession {
@@ -17,19 +20,98 @@ struct PtySession {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     // 保留 child 以便日後查詢/終止；drop 時會嘗試結束子行程。
     child: Box<dyn portable_pty::Child + Send + Sync>,
+    // 這條 PTY 的 HELM_CTL_TOKEN（沒有啟用 helm-ctl 時為 None）；pty_kill 時用來
+    // 註銷，見 CtlState::unregister_if。
+    ctl_token: Option<String>,
+}
+
+/// session id → PTY 的登記表，另外替每次 spawn 編一個 generation（全域遞增、
+/// 永不重複）。
+///
+/// 為什麼需要 generation：前端會用同一個 id 重新 spawn（Terminal 的 effect 依賴
+/// cwd/shell/launchCommand 變動、StrictMode 的 mount→unmount→mount），舊 PTY 的
+/// 讀取執行緒稍後才收到 EOF。只用 id 判斷的話，舊執行緒結束時會把**新**的 session
+/// 從表裡移除（之後 pty_write 全部回 "no pty session"），還會替新 session emit
+/// `pty://exit/<id>`——新掛上的 Terminal 已在聽這個事件，於是印出
+/// "[process exited]"，以為新 PTY 死了。讀取執行緒帶著自己的 generation，只處理
+/// 屬於自己的那一筆。
+///
+/// 泛型 S 只為了讓這份判斷能脫離真正的 PTY 做單元測試。
+struct Registry<S> {
+    /// id → (generation, session)。
+    sessions: HashMap<String, (u64, S)>,
+    /// id → 最近一次 spawn 的 generation。被 pty_kill 移出 sessions 之後仍保留，
+    /// 讓被 kill 的那一代的讀取執行緒照舊 emit exit（前端行為不變）；由那一代的
+    /// 讀取執行緒結束時移除，所以不會無限累積。
+    latest: HashMap<String, u64>,
+    next_generation: u64,
+}
+
+impl<S> Default for Registry<S> {
+    fn default() -> Self {
+        Self {
+            sessions: HashMap::new(),
+            latest: HashMap::new(),
+            next_generation: 0,
+        }
+    }
+}
+
+/// 讀取執行緒結束時該做的事。
+#[derive(Debug, PartialEq)]
+struct ReaderExit<S> {
+    /// 仍在表裡、屬於這一代的 session：交給呼叫端回收。
+    reap: Option<S>,
+    /// 是否 emit `pty://exit/<id>`：只有這一代仍是該 id 最新的一代時才 emit。
+    emit_exit: bool,
+}
+
+impl<S> Registry<S> {
+    /// 登記新 session，回傳它的 generation 與被取代的舊 session（若有）。
+    /// 舊 session 必須由呼叫端回收，否則舊 shell 會變成沒人管的孤兒行程。
+    fn insert(&mut self, id: &str, session: S) -> (u64, Option<S>) {
+        self.next_generation += 1;
+        let generation = self.next_generation;
+        self.latest.insert(id.to_string(), generation);
+        let replaced = self
+            .sessions
+            .insert(id.to_string(), (generation, session))
+            .map(|(_, old)| old);
+        (generation, replaced)
+    }
+
+    fn get(&self, id: &str) -> Option<&S> {
+        self.sessions.get(id).map(|(_, s)| s)
+    }
+
+    /// pty_kill：移出表外，但保留 latest，讓這一代的讀取執行緒仍會 emit exit。
+    fn remove(&mut self, id: &str) -> Option<S> {
+        self.sessions.remove(id).map(|(_, s)| s)
+    }
+
+    /// 第 `generation` 代的讀取執行緒結束。
+    fn on_reader_exit(&mut self, id: &str, generation: u64) -> ReaderExit<S> {
+        let reap = match self.sessions.get(id) {
+            Some((g, _)) if *g == generation => self.sessions.remove(id).map(|(_, s)| s),
+            _ => None,
+        };
+        let emit_exit = self.latest.get(id) == Some(&generation);
+        if emit_exit {
+            self.latest.remove(id);
+        }
+        ReaderExit { reap, emit_exit }
+    }
 }
 
 /// 全域 PTY 管理器，作為 Tauri managed state。
 #[derive(Default)]
 pub struct PtyManager {
-    sessions: Mutex<HashMap<String, PtySession>>,
+    sessions: Mutex<Registry<PtySession>>,
 }
 
-/// 取得 session map 的鎖；容忍 poisoning（持鎖執行緒 panic 不該永久癱瘓
-/// 所有 PTY 指令，map 本身沒有需要跨語句維護的不變量）。
-fn lock_sessions(
-    sessions: &Mutex<HashMap<String, PtySession>>,
-) -> MutexGuard<'_, HashMap<String, PtySession>> {
+/// 取得登記表的鎖；容忍 poisoning（持鎖執行緒 panic 不該永久癱瘓所有 PTY 指令，
+/// 每個方法都在單次持鎖內完成，沒有跨呼叫的不變量會被打斷）。
+fn lock_sessions(sessions: &Mutex<Registry<PtySession>>) -> MutexGuard<'_, Registry<PtySession>> {
     sessions.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -53,14 +135,20 @@ pub struct SpawnOptions {
     /// 因為 hook 路由的正確性不該只靠呼叫端自律。
     #[serde(default)]
     pub env: Option<std::collections::HashMap<String, String>>,
+    /// 是否為這條 PTY 啟用 helm-ctl（設定裡的總開關）；缺省視為 true。false 時
+    /// 不產生 token、不注入 HELM_CTL_TOKEN、不前置 PATH（契約 §11.1）。
+    #[serde(default)]
+    pub ctl: Option<bool>,
 }
 
 /// PTY 環境變數中屬於 Helm 自己、recipe 不得覆寫的 key。
 /// 與前端 RESERVED_ENV_KEYS 對應，兩邊都擋。
-const RESERVED_ENV_KEYS: [&str; 4] = [
+/// PATH 刻意不在其中：helm-ctl 的目錄是「前置」上去的，使用者仍可自己調整 PATH。
+const RESERVED_ENV_KEYS: [&str; 5] = [
     "HELM_SESSION_ID",
     "HELM_EVENT_PORT",
     "HELM_EVENT_TOKEN",
+    "HELM_CTL_TOKEN",
     "TERM",
 ];
 
@@ -86,6 +174,18 @@ fn is_valid_env_key(key: &str) -> bool {
         _ => return false,
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// 把 helm-ctl 所在目錄前置到命令的 PATH。必須在 recipe env 套用之後呼叫：recipe
+/// 改了 PATH 時讀到的是改過的值，helm-ctl 仍排在最前面。
+///
+/// Windows 的環境變數 key 不分大小寫（實際名稱通常是 `Path`）。CommandBuilder 在
+/// Windows 上以小寫 key 存放環境變數，所以 get_env("PATH") 讀得到 `Path`、recipe
+/// 寫的 `path`，env("PATH") 也會取代同一筆，不會在環境區塊裡留下兩個 PATH。
+fn prepend_ctl_dir_to_path(cmd: &mut CommandBuilder, dir: &Path) {
+    if let Some(path) = crate::ctl::prepend_path(cmd.get_env("PATH"), dir) {
+        cmd.env("PATH", path);
+    }
 }
 
 /// 在 PATH 中尋找可執行檔（Windows 預設 shell 偵測用）。
@@ -169,7 +269,30 @@ pub fn pty_spawn(
             cmd.env("HELM_EVENT_TOKEN", token);
         }
     }
-    if let Some(cwd) = options.cwd {
+    // helm-ctl：每條 PTY 一組自己的 token，server 由 token 反查呼叫者（見 ctl.rs）。
+    // 與 hook 共用 listener，所以 port = 0 時不注入——沒有 server 可連，給了 token
+    // 也只是讓 helm-ctl 連線失敗。拿不到亂數時同樣不啟用，而不是讓 PTY 開不起來。
+    let ctl = app.state::<CtlState>();
+    let ctl_token = if options.ctl.unwrap_or(true) && hook_port > 0 {
+        ctl.register(&options.id).ok()
+    } else {
+        None
+    };
+    if let Some(token) = &ctl_token {
+        cmd.env("HELM_CTL_TOKEN", token);
+        // 只有 Helm 開出來的終端機找得到 helm-ctl：不改安裝器、不寫系統 PATH。
+        if let Some(dir) = crate::ctl::sidecar_dir() {
+            prepend_ctl_dir_to_path(&mut cmd, &dir);
+        }
+    }
+    // 之後任何一步失敗都要註銷剛登記的 token，免得 map 裡留下沒有 PTY 的 token。
+    let unregister_on_err = |e: String| {
+        if let Some(token) = &ctl_token {
+            ctl.unregister_if(&options.id, token);
+        }
+        e
+    };
+    if let Some(cwd) = &options.cwd {
         cmd.cwd(cwd);
     } else if let Some(home) = dirs_home() {
         cmd.cwd(home);
@@ -178,17 +301,20 @@ pub fn pty_spawn(
     let child = pair
         .slave
         .spawn_command(cmd)
-        .map_err(|e| format!("spawn failed: {e}"))?;
+        .map_err(|e| format!("spawn failed: {e}"))
+        .map_err(unregister_on_err)?;
 
     // 先取得讀取端 clone，再把 master 收進 session。
     let mut reader = pair
         .master
         .try_clone_reader()
-        .map_err(|e| format!("clone reader failed: {e}"))?;
+        .map_err(|e| format!("clone reader failed: {e}"))
+        .map_err(unregister_on_err)?;
     let writer = pair
         .master
         .take_writer()
-        .map_err(|e| format!("take writer failed: {e}"))?;
+        .map_err(|e| format!("take writer failed: {e}"))
+        .map_err(unregister_on_err)?;
 
     // 讀取端 slave 已被 spawn 使用；drop 掉本地 slave handle 讓 EOF 能被偵測。
     drop(pair.slave);
@@ -197,11 +323,17 @@ pub fn pty_spawn(
         master: pair.master,
         writer: Arc::new(Mutex::new(writer)),
         child,
+        ctl_token: ctl_token.clone(),
     };
 
-    {
-        let mut sessions = lock_sessions(&state.sessions);
-        sessions.insert(options.id.clone(), session);
+    let (generation, replaced) = lock_sessions(&state.sessions).insert(&options.id, session);
+    // 同一個 id 的舊 PTY 還活著：結束並回收它（鎖外做，回收不得阻塞其他 PTY 指令）。
+    // 它的 token 若仍登記著（這次 spawn 沒啟用 helm-ctl，沒有新 token 取代）也一併註銷。
+    if let Some(old) = replaced {
+        if let Some(token) = &old.ctl_token {
+            ctl.unregister_if(&options.id, token);
+        }
+        reap(old);
     }
 
     // 讀取執行緒：把 PTY 輸出串流給前端。
@@ -226,15 +358,24 @@ pub fn pty_spawn(
                 Err(_) => break,
             }
         }
-        // 讀取結束（EOF / 讀取錯誤 / 前端斷線）：從 map 移除並回收子行程，
-        // 否則自然結束的 shell 會留下殭屍子行程、fd 洩漏在 map 裡直到
-        // pty_kill。pty_kill 先移除時這裡拿到 None，兩邊互不衝突。
+        // 讀取結束（EOF / 讀取錯誤 / 前端斷線）：從表裡移除並回收子行程，
+        // 否則自然結束的 shell 會留下殭屍子行程、fd 洩漏在表裡直到 pty_kill。
+        // 只動屬於自己這一代的那筆：pty_kill 先移除、或同一個 id 已重新 spawn 時
+        // 這裡拿到 None（見 Registry）。
         let manager = app.state::<PtyManager>();
-        let session = lock_sessions(&manager.sessions).remove(&id);
-        if let Some(session) = session {
+        let exit = lock_sessions(&manager.sessions).on_reader_exit(&id, generation);
+        if let Some(session) = exit.reap {
             reap(session);
         }
-        let _ = app.emit(&exit_event, ());
+        // PTY 結束後 token 失效。用 unregister_if：同一個 id 若已重新 spawn，
+        // map 裡是新 token，這裡不能把它刪掉。
+        if let Some(token) = &ctl_token {
+            app.state::<CtlState>().unregister_if(&id, token);
+        }
+        // 已被同一個 id 的新 PTY 取代時不 emit：前端聽的是新 PTY 的 exit。
+        if exit.emit_exit {
+            let _ = app.emit(&exit_event, ());
+        }
     });
 
     Ok(())
@@ -290,10 +431,18 @@ pub fn pty_resize(
 
 /// 終止並移除指定 PTY session。
 #[tauri::command]
-pub fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> {
+pub fn pty_kill(
+    state: State<'_, PtyManager>,
+    ctl: State<'_, CtlState>,
+    id: String,
+) -> Result<(), String> {
     // 鎖外 kill + wait：回收不得阻塞其他 PTY 指令。
     let session = lock_sessions(&state.sessions).remove(&id);
     if let Some(session) = session {
+        // 先註銷 token 再回收：被 kill 的 session 不該在結束前的空檔還能呼叫 helm-ctl。
+        if let Some(token) = &session.ctl_token {
+            ctl.unregister_if(&id, token);
+        }
         reap(session);
     }
     Ok(())
@@ -334,6 +483,101 @@ mod tests {
         let _ = child.wait();
     }
 
+    // 一般流程：自然結束 → 回收並 emit。
+    #[test]
+    fn registry_reader_exit_reaps_and_emits_its_own_generation() {
+        let mut r = Registry::default();
+        let (g, replaced) = r.insert("a", "pty-1");
+        assert_eq!(replaced, None);
+        assert_eq!(r.get("a"), Some(&"pty-1"));
+        assert_eq!(
+            r.on_reader_exit("a", g),
+            ReaderExit {
+                reap: Some("pty-1"),
+                emit_exit: true
+            }
+        );
+        assert_eq!(r.get("a"), None);
+        assert!(r.latest.is_empty(), "latest entry is cleaned up");
+    }
+
+    // pty_kill 後讀取執行緒才結束：不必再回收，但照舊 emit exit（前端行為不變）。
+    #[test]
+    fn registry_kill_then_reader_exit_still_emits() {
+        let mut r = Registry::default();
+        let (g, _) = r.insert("a", "pty-1");
+        assert_eq!(r.remove("a"), Some("pty-1"));
+        assert_eq!(
+            r.on_reader_exit("a", g),
+            ReaderExit {
+                reap: None,
+                emit_exit: true
+            }
+        );
+    }
+
+    // 同一個 id 在舊 PTY 還活著時重新 spawn：舊的交回呼叫端回收；舊讀取執行緒結束時
+    // 不能移除新 session，也不能替它 emit exit。新的一代照常運作。
+    #[test]
+    fn registry_respawn_same_id_isolates_generations() {
+        let mut r = Registry::default();
+        let (g1, _) = r.insert("a", "pty-1");
+        let (g2, replaced) = r.insert("a", "pty-2");
+        assert_ne!(g1, g2);
+        assert_eq!(
+            replaced,
+            Some("pty-1"),
+            "old session handed back for reaping"
+        );
+        assert_eq!(
+            r.on_reader_exit("a", g1),
+            ReaderExit {
+                reap: None,
+                emit_exit: false
+            }
+        );
+        assert_eq!(r.get("a"), Some(&"pty-2"), "new session survives");
+        assert_eq!(
+            r.on_reader_exit("a", g2),
+            ReaderExit {
+                reap: Some("pty-2"),
+                emit_exit: true
+            }
+        );
+    }
+
+    // kill 之後立刻用同一個 id 重開（Terminal effect 重跑的實際順序），舊執行緒才結束。
+    #[test]
+    fn registry_kill_respawn_then_old_reader_exit() {
+        let mut r = Registry::default();
+        let (g1, _) = r.insert("a", "pty-1");
+        assert_eq!(r.remove("a"), Some("pty-1"));
+        let (g2, replaced) = r.insert("a", "pty-2");
+        assert_eq!(replaced, None);
+        assert_eq!(
+            r.on_reader_exit("a", g1),
+            ReaderExit {
+                reap: None,
+                emit_exit: false
+            }
+        );
+        assert_eq!(r.get("a"), Some(&"pty-2"));
+        // 新的一代自己結束時照常回收並 emit。
+        assert!(r.on_reader_exit("a", g2).emit_exit);
+    }
+
+    // 其他 id 互不影響。
+    #[test]
+    fn registry_ids_are_independent() {
+        let mut r = Registry::default();
+        let (ga, _) = r.insert("a", 1);
+        let (gb, _) = r.insert("b", 2);
+        assert_eq!(r.on_reader_exit("b", ga).reap, None);
+        assert_eq!(r.get("b"), Some(&2));
+        assert_eq!(r.on_reader_exit("b", gb).reap, Some(2));
+        assert_eq!(r.get("a"), Some(&1));
+    }
+
     #[test]
     fn home_dir_resolves() {
         assert!(dirs_home().is_some(), "HOME or USERPROFILE should exist");
@@ -354,9 +598,42 @@ mod tests {
         assert!(is_reserved_env_key("HELM_SESSION_ID"));
         assert!(is_reserved_env_key("HELM_EVENT_PORT"));
         assert!(is_reserved_env_key("HELM_EVENT_TOKEN"));
+        assert!(is_reserved_env_key("HELM_CTL_TOKEN"));
         assert!(is_reserved_env_key("TERM"));
         assert!(!is_reserved_env_key("ANTHROPIC_API_KEY"));
+        // PATH 不保留：helm-ctl 目錄是前置上去的，使用者仍可自己調整 PATH。
+        assert!(!is_reserved_env_key("PATH"));
         // Windows 環境變數不分大小寫，該平台的小寫拼法同樣要擋下。
         assert_eq!(is_reserved_env_key("helm_session_id"), cfg!(windows));
+        assert_eq!(is_reserved_env_key("helm_ctl_token"), cfg!(windows));
+    }
+
+    // recipe 改過 PATH 之後再前置：helm-ctl 目錄在最前面，recipe 的值保留在後面。
+    // Windows 上 recipe 寫的是 `Path`（大小寫不同）也要讀得到、取代同一筆。
+    #[test]
+    fn ctl_dir_is_prepended_after_recipe_path() {
+        let mut cmd = CommandBuilder::new("shell");
+        let recipe_key = if cfg!(windows) { "Path" } else { "PATH" };
+        let recipe_path = std::env::join_paths(["/recipe/bin", "/usr/bin"]).unwrap();
+        cmd.env(recipe_key, &recipe_path);
+        let dir = Path::new("/opt/helm");
+        prepend_ctl_dir_to_path(&mut cmd, dir);
+        let path = cmd.get_env("PATH").expect("PATH set");
+        let parts: Vec<_> = std::env::split_paths(path).collect();
+        assert_eq!(
+            parts,
+            [
+                std::path::PathBuf::from("/opt/helm"),
+                "/recipe/bin".into(),
+                "/usr/bin".into()
+            ]
+        );
+        if cfg!(windows) {
+            assert_eq!(
+                cmd.get_env("path"),
+                Some(path),
+                "case-insensitive on Windows"
+            );
+        }
     }
 }

@@ -2,6 +2,7 @@ mod appstore;
 mod background;
 mod codex_usage;
 mod config;
+mod ctl;
 mod fonts;
 mod git;
 mod hookserver;
@@ -12,6 +13,7 @@ mod paths;
 mod pets;
 mod pty;
 
+use ctl::CtlState;
 use hookserver::HookServer;
 use pty::PtyManager;
 use tauri::menu::{Menu, MenuItemBuilder, SubmenuBuilder};
@@ -218,10 +220,15 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(PtyManager::default())
         .manage(HookServer::default())
+        .manage(CtlState::default())
         .manage(startup_folder)
         .setup(|app| {
-            // Hook 事件接收器：失敗不擋啟動（agent 偵測退回 viewport 掃描）。
-            if let Err(e) = hookserver::start(app.handle().clone(), &app.state::<HookServer>()) {
+            // Hook 事件接收器（同時服務 helm-ctl 的 /ctl）：失敗不擋啟動（agent 偵測
+            // 退回 viewport 掃描；port 維持 0，PTY 不注入 hook 與 helm-ctl 的變數）。
+            let ctl_state = app.state::<CtlState>().inner().clone();
+            if let Err(e) =
+                hookserver::start(app.handle().clone(), &app.state::<HookServer>(), ctl_state)
+            {
                 eprintln!("hook server disabled: {e}");
             }
             // 已安裝的 Helm 轉發腳本換成這一版（帶 token），舊腳本的事件會被丟棄。
@@ -246,6 +253,7 @@ pub fn run() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            ctl::ctl_reply,
             config::read_agents_config,
             appstore::read_app_file,
             appstore::write_app_file,
