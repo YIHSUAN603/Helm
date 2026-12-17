@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import { codexPlanUsage } from "../../ipc/codexUsage";
 // 頂部工具列：左側是全局艦隊狀態 chips（誰在跑/誰在等你，點擊輪替跳轉），
-// 右側是方案剩餘額度 meter、active session 用量、變更/通知入口。
-// planUsage 是帳號級（statusline rate_limits，跨 session 同一份），讀 store 的
-// 全域最新值、只要存在就顯示；變更計數則限縮在聚焦 workspace 內。
+// 右側顯示聚焦 session 的 Agent 方案額度與用量，變更計數限縮在聚焦 workspace。
 import { useShallow } from "zustand/react/shallow";
 import { useSessionStore } from "../../store/sessions";
 import { FLEET_STATES, fleetCounts, type FleetState } from "../../store/fleet";
@@ -26,13 +24,6 @@ type Translate = (key: string, vars?: Record<string, string | number>) => string
 
 function fmtNum(n?: number): string {
   return n === undefined ? "—" : n.toLocaleString();
-}
-
-// 方案速率限制剩餘：至少有一個視窗（5h / 週）帶剩餘 % 才顯示。
-function hasPlanUsage(pu?: PlanUsage): boolean {
-  return (
-    !!pu && (pu.fiveHourLeftPercent !== undefined || pu.sevenDayLeftPercent !== undefined)
-  );
 }
 
 // meter 顏色門檻：剩餘 ≤10% 紅、≤25% 黃、其餘綠（CSS 依 data-level 上色）。
@@ -94,7 +85,7 @@ export function Toolbar() {
   // 工具列實際顯示的欄位（shallow 比對擋掉無關 tick）。
   const fleet = useSessionStore(useShallow((s) => fleetCounts(s.sessions)));
   const sessionCount = useSessionStore((s) => s.sessions.length);
-  const planUsage = useSessionStore((s) => s.accountPlanUsage);
+  const claudeUsage = useSessionStore((s) => s.accountPlanUsage);
   const changedCount = useSessionStore((s) =>
     workspaceChangedFileCount(s.sessions, resolveFocusedWorkspace(s.sessions, s.activeId)),
   );
@@ -129,8 +120,10 @@ export function Toolbar() {
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
   }, [hasCodex]);
-  const showCodexPlan = hasCodex && hasPlanUsage(codexUsage);
-  const showPlan = hasPlanUsage(planUsage);
+  let planUsage: PlanUsage | undefined;
+  if (active?.agentId === "claude-code") planUsage = claudeUsage;
+  else if (active?.agentId === "codex") planUsage = codexUsage;
+  const agentLabel = active?.agentLabel ?? t("toolbar.defaultAgent");
 
   return (
     <div className="toolbar" data-focus-region="toolbar">
@@ -184,59 +177,33 @@ export function Toolbar() {
         </span>
       )}
 
-      {(showPlan || showCodexPlan || active?.agentId) && (
-        <div className="tb-usage">
-          {/* Claude Code 的方案額度屬於帳號，不應遮住目前 pane（例如 Codex）的
-              session 統計。兩者各自成組，並排顯示。 */}
-          {showPlan && (
-            <div className="tb-usage-group" title="Claude Code">
-              <span className="tb-agent">Claude Code</span>
-              {planUsage!.fiveHourLeftPercent !== undefined && (
-                <UsageMeter
-                  text={t("toolbar.planUsage5h", {
-                    percent: Math.round(planUsage!.fiveHourLeftPercent),
-                  })}
-                  percent={planUsage!.fiveHourLeftPercent}
-                  resetsAt={planUsage!.fiveHourResetsAt}
-                  t={t}
-                />
-              )}
-              {planUsage!.sevenDayLeftPercent !== undefined && (
-                <UsageMeter
-                  text={t("toolbar.planUsageWeek", {
-                    percent: Math.round(planUsage!.sevenDayLeftPercent),
-                  })}
-                  percent={planUsage!.sevenDayLeftPercent}
-                  resetsAt={planUsage!.sevenDayResetsAt}
-                  t={t}
-                />
-              )}
-            </div>
+      {active?.agentId && (
+        <div className="tb-usage" title={agentLabel}>
+          <span className="tb-agent">{agentLabel}</span>
+          {planUsage?.fiveHourLeftPercent !== undefined && (
+            <UsageMeter
+              text={t("toolbar.planUsage5h", { percent: Math.round(planUsage.fiveHourLeftPercent) })}
+              percent={planUsage.fiveHourLeftPercent}
+              resetsAt={planUsage.fiveHourResetsAt}
+              t={t}
+            />
           )}
-          {showCodexPlan && (
-            <div className="tb-usage-group" title="Codex">
-              <span className="tb-agent">Codex</span>
-              {codexUsage!.fiveHourLeftPercent !== undefined && (
-                <UsageMeter text={t("toolbar.planUsage5h", { percent: Math.round(codexUsage!.fiveHourLeftPercent) })} percent={codexUsage!.fiveHourLeftPercent} resetsAt={codexUsage!.fiveHourResetsAt} t={t} />
-              )}
-              {codexUsage!.sevenDayLeftPercent !== undefined && (
-                <UsageMeter text={t("toolbar.planUsageWeek", { percent: Math.round(codexUsage!.sevenDayLeftPercent) })} percent={codexUsage!.sevenDayLeftPercent} resetsAt={codexUsage!.sevenDayResetsAt} t={t} />
-              )}
-            </div>
+          {planUsage?.sevenDayLeftPercent !== undefined && (
+            <UsageMeter
+              text={t("toolbar.planUsageWeek", { percent: Math.round(planUsage.sevenDayLeftPercent) })}
+              percent={planUsage.sevenDayLeftPercent}
+              resetsAt={planUsage.sevenDayResetsAt}
+              t={t}
+            />
           )}
-          {active?.agentId && (
-            <div className="tb-usage-group" title={active.agentLabel ?? t("toolbar.defaultAgent")}>
-              <span className="tb-agent">{active.agentLabel ?? t("toolbar.defaultAgent")}</span>
-              {active.contextLeftPercent !== undefined ? (
-                <span className="tb-mono" title={t("toolbar.contextLeft")}>
-                  {t("toolbar.contextLeftValue", { percent: active.contextLeftPercent })}
-                </span>
-              ) : (
-                <span className="tb-mono" title={t("toolbar.tokens")}>
-                  ↑{fmtNum(active.tokensIn)} ↓{fmtNum(active.tokensOut)}
-                </span>
-              )}
-            </div>
+          {active.contextLeftPercent !== undefined ? (
+            <span className="tb-mono" title={t("toolbar.contextLeft")}>
+              {t("toolbar.contextLeftValue", { percent: active.contextLeftPercent })}
+            </span>
+          ) : (
+            <span className="tb-mono" title={t("toolbar.tokens")}>
+              ↑{fmtNum(active.tokensIn)} ↓{fmtNum(active.tokensOut)}
+            </span>
           )}
         </div>
       )}
