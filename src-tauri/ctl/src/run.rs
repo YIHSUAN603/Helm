@@ -1,0 +1,1021 @@
+//! 執行一個解析好的指令：組請求、送出、`wait` 長輪詢、輸出結果、決定 exit code。
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Map, Value};
+
+use crate::args::{parse_args, syntax_of, Command, Invocation, SendText, WaitCond, SYNTAX};
+use crate::http::{post_ctl, HttpResponse};
+use crate::output::{
+    exit_code_for, format_error_text, format_session_detail, format_session_table,
+    format_wait_state, format_workspace_table, to_ascii_json,
+};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// §11.2 的請求 body 上限。超過時 CLI 自己先擋下，訊息比 server 回的 `bad_request` 清楚。
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
+/// 單次長輪詢的上限（§11.6）。server 允許到 60 秒，CLI 刻意用一半，
+/// 讓中間的代理或防毒軟體比較不會把閒置連線切斷。
+pub const MAX_POLL_MS: u64 = 30_000;
+/// 非 `wait` 指令的讀取期限：server 等前端最多 5 秒，多留 10 秒餘裕。
+pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// `wait` 的讀取期限 = pollMs + 這段餘裕（server 自己是 pollMs + 5 秒）。
+pub const WAIT_READ_MARGIN: Duration = Duration::from_secs(10);
+/// server 若立刻回 `matched:false`（理論上不該發生），至少間隔這麼久才再問，避免空轉。
+const MIN_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+pub const NOT_IN_HELM: &str = "helm-ctl 只能在 Helm 的終端機裡使用";
+
+/// 指令失敗的原因。`code` 是 server 回的錯誤碼，或 CLI 自己的
+/// （`unavailable`：連不上；`timeout`：wait 逾時；`bad_response`：回應格式不對；
+/// `bad_request`：送出前就知道不合法）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub code: String,
+    pub message: String,
+}
+
+impl Failure {
+    pub fn new(code: &str, message: impl Into<String>) -> Failure {
+        Failure {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn exit_code(&self) -> i32 {
+        exit_code_for(&self.code)
+    }
+
+    fn to_json(&self) -> Value {
+        json!({ "code": self.code, "message": self.message })
+    }
+}
+
+/// 與 Helm 溝通的方式。正式程式用 HTTP；單元測試可以換成假的實作。
+pub trait Transport {
+    /// 送出一個指令，成功時回傳 `result`。
+    fn call(&mut self, cmd: &str, args: Value, read_timeout: Duration) -> Result<Value, Failure>;
+}
+
+/// 連線資訊，取自 PTY 環境變數（§11.1）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connection {
+    pub port: u16,
+    pub token: String,
+}
+
+/// 兩個環境變數任一個缺少、空白或格式不對都視為「不在 Helm 終端機裡」。
+pub fn connection_from_env(port: Option<String>, token: Option<String>) -> Option<Connection> {
+    let port: u16 = port?.trim().parse().ok().filter(|p| *p != 0)?;
+    let token = token?.trim().to_string();
+    if token.is_empty() {
+        return None;
+    }
+    Some(Connection { port, token })
+}
+
+pub struct HttpTransport {
+    pub conn: Connection,
+}
+
+/// 把 HTTP 回應轉成 `result` 或 `Failure`（§11.2：只看 body 的 `ok`／`error.code`）。
+pub fn interpret_response(resp: &HttpResponse) -> Result<Value, Failure> {
+    let parsed: Option<Value> = serde_json::from_slice(&resp.body).ok();
+    let Some(Value::Object(body)) = parsed else {
+        // body 不是 JSON 物件時才退回看狀態碼，例如 server 在讀 body 之前就拒絕。
+        return Err(match resp.status {
+            401 => Failure::new("unauthorized", "Helm 拒絕了這個 token"),
+            503 => Failure::new("unavailable", "Helm 暫時無法處理請求"),
+            status => Failure::new(
+                "bad_response",
+                format!("Helm 的回應無法解析（HTTP {status}）"),
+            ),
+        });
+    };
+    match body.get("ok") {
+        Some(Value::Bool(true)) => Ok(body.get("result").cloned().unwrap_or_else(|| json!({}))),
+        Some(Value::Bool(false)) => {
+            let error = body.get("error");
+            let code = error
+                .and_then(|e| e.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("bad_response");
+            let message = error
+                .and_then(|e| e.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Err(Failure::new(code, message))
+        }
+        _ => Err(Failure::new("bad_response", "Helm 的回應缺少 ok 欄位")),
+    }
+}
+
+impl Transport for HttpTransport {
+    fn call(&mut self, cmd: &str, args: Value, read_timeout: Duration) -> Result<Value, Failure> {
+        let body = to_ascii_json(&json!({ "v": 1, "cmd": cmd, "args": args }));
+        if body.len() > MAX_BODY_BYTES {
+            return Err(Failure::new(
+                "bad_request",
+                format!("請求內容超過 {} KB 上限", MAX_BODY_BYTES / 1024),
+            ));
+        }
+        let resp = post_ctl(
+            self.conn.port,
+            &self.conn.token,
+            body.as_bytes(),
+            read_timeout,
+        )
+        .map_err(|e| Failure::new("unavailable", e.0))?;
+        interpret_response(&resp)
+    }
+}
+
+/// 只在值存在時放進 args：選填欄位缺省就是「沒給」，交給前端套預設值。
+fn put_opt(map: &mut Map<String, Value>, key: &str, value: &Option<String>) {
+    if let Some(v) = value {
+        map.insert(key.into(), Value::String(v.clone()));
+    }
+}
+
+fn put_opt_u64(map: &mut Map<String, Value>, key: &str, value: Option<u64>) {
+    if let Some(v) = value {
+        map.insert(key.into(), json!(v));
+    }
+}
+
+/// 非 `wait`／`send` 指令的 (cmd, args)，對應 §11.4。
+pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
+    let mut m = Map::new();
+    let cmd = match command {
+        Command::List { workspace } => {
+            put_opt(&mut m, "workspace", workspace);
+            "list"
+        }
+        Command::Get { target } => {
+            m.insert("target".into(), json!(target));
+            "get"
+        }
+        Command::Workspaces => "workspaces",
+        Command::New {
+            workspace,
+            cwd,
+            launcher,
+            title,
+            recipe,
+            focus,
+        } => {
+            put_opt(&mut m, "workspace", workspace);
+            put_opt(&mut m, "cwd", cwd);
+            put_opt(&mut m, "launcher", launcher);
+            put_opt(&mut m, "title", title);
+            // 布林值一律明確送出：前端的缺省值哪天改了，腳本的行為也不會跟著變。
+            m.insert("recipe".into(), json!(recipe));
+            m.insert("focus".into(), json!(focus));
+            "new"
+        }
+        Command::Split {
+            target,
+            dir,
+            launcher,
+            focus,
+        } => {
+            m.insert("target".into(), json!(target));
+            m.insert("dir".into(), json!(dir.as_str()));
+            put_opt(&mut m, "launcher", launcher);
+            m.insert("focus".into(), json!(focus));
+            "split"
+        }
+        Command::Rename { target, title } => {
+            m.insert("target".into(), json!(target));
+            m.insert("title".into(), json!(title));
+            "rename"
+        }
+        Command::Focus { target } => {
+            m.insert("target".into(), json!(target));
+            "focus"
+        }
+        Command::Close { target } => {
+            m.insert("target".into(), json!(target));
+            "close"
+        }
+        Command::Approve { target, seq } | Command::Reject { target, seq } => {
+            m.insert("target".into(), json!(target));
+            put_opt_u64(&mut m, "seq", *seq);
+            if matches!(command, Command::Approve { .. }) {
+                "approve"
+            } else {
+                "reject"
+            }
+        }
+        Command::Wait { .. } | Command::Send { .. } => return None,
+    };
+    Some((cmd, Value::Object(m)))
+}
+
+/// `wait` 單次長輪詢的 args。
+pub fn wait_args(target: &str, until: WaitCond, after: Option<u64>, poll_ms: u64) -> Value {
+    let mut m = Map::new();
+    m.insert("target".into(), json!(target));
+    m.insert("until".into(), json!(until.as_str()));
+    put_opt_u64(&mut m, "after", after);
+    m.insert("pollMs".into(), json!(poll_ms));
+    Value::Object(m)
+}
+
+/// 這一輪的 pollMs：有整體期限時取「剩餘時間」與 30 秒的較小值，沒有就固定 30 秒。
+pub fn next_poll_ms(remaining: Option<Duration>) -> u64 {
+    match remaining {
+        Some(r) => (r.as_millis().min(MAX_POLL_MS as u128)) as u64,
+        None => MAX_POLL_MS,
+    }
+}
+
+/// 長輪詢直到條件成立或整體逾時（§4.2、§11.6）。
+///
+/// `matched:false` 不是錯誤，帶同一個 `after` 再問一次；整體期限到了才回 `timeout`。
+/// 期限為 0 時仍會問一次（pollMs 為 0），可以拿來做「現在成立嗎」的即時檢查。
+pub fn wait_loop(
+    transport: &mut dyn Transport,
+    target: &str,
+    until: WaitCond,
+    after: Option<u64>,
+    timeout_ms: Option<u64>,
+) -> Result<Value, Failure> {
+    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
+    loop {
+        let started = Instant::now();
+        let poll_ms = next_poll_ms(deadline.map(|d| d.saturating_duration_since(started)));
+        let result = transport.call(
+            "wait",
+            wait_args(target, until, after, poll_ms),
+            Duration::from_millis(poll_ms) + WAIT_READ_MARGIN,
+        )?;
+        match result.get("matched") {
+            Some(Value::Bool(true)) => return Ok(result),
+            Some(Value::Bool(false)) => {}
+            _ => return Err(Failure::new("bad_response", "wait 的回應缺少 matched 欄位")),
+        }
+        if let Some(d) = deadline {
+            if Instant::now() >= d {
+                return Err(Failure::new(
+                    "timeout",
+                    format!("等待 {} 逾時", until.as_str()),
+                ));
+            }
+        }
+        let elapsed = started.elapsed();
+        if elapsed < MIN_POLL_INTERVAL {
+            let mut pause = MIN_POLL_INTERVAL - elapsed;
+            if let Some(d) = deadline {
+                pause = pause.min(d.saturating_duration_since(Instant::now()));
+            }
+            std::thread::sleep(pause);
+        }
+    }
+}
+
+/// 讀取 `send -` 的 stdin。PowerShell 導管有時會在開頭加 UTF-8 BOM，要去掉，
+/// 否則 BOM 會被當成文字送進 agent。
+pub fn read_stdin_text(stdin: &mut dyn Read) -> Result<String, Failure> {
+    let mut bytes = Vec::new();
+    stdin
+        .read_to_end(&mut bytes)
+        .map_err(|e| Failure::new("bad_request", format!("讀取 stdin 失敗：{e}")))?;
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    String::from_utf8(bytes.to_vec())
+        .map_err(|_| Failure::new("bad_request", "stdin 不是有效的 UTF-8 文字"))
+}
+
+/// `new --cwd` 的相對路徑以呼叫者的目前目錄為基準轉成絕對路徑。
+///
+/// 為什麼由 CLI 做：Helm 不知道腳本當下的工作目錄，前端只接受絕對路徑
+/// （收到相對路徑回 `bad_request`）。不做 canonicalize：目錄存不存在由前端檢查，
+/// 而且 canonicalize 在 Windows 會加上 `\\?\` 前綴，讓同一個資料夾比對不到 workspace。
+pub fn absolutize_cwd(cwd: &str, base: &Path) -> String {
+    let path = Path::new(cwd);
+    if path.is_absolute() {
+        cwd.to_string()
+    } else {
+        base.join(path).to_string_lossy().into_owned()
+    }
+}
+
+/// 把指令送出並取得要輸出的結果。`send --wait` 回傳的是 wait 的結果。
+fn perform(
+    command: &Command,
+    transport: &mut dyn Transport,
+    stdin: &mut dyn Read,
+) -> Result<Value, Failure> {
+    match command {
+        Command::Wait {
+            target,
+            until,
+            after,
+            timeout_ms,
+        } => wait_loop(transport, target, *until, *after, *timeout_ms),
+        Command::Send {
+            target,
+            text,
+            enter,
+            paste,
+            wait,
+            timeout_ms,
+        } => {
+            let text = match text {
+                SendText::Literal(s) => s.clone(),
+                SendText::Stdin => read_stdin_text(stdin)?,
+            };
+            let args = json!({ "target": target, "text": text, "enter": enter, "paste": paste });
+            let result = transport.call("send", args, DEFAULT_READ_TIMEOUT)?;
+            let Some(until) = wait else {
+                return Ok(result);
+            };
+            // send 回的是寫入「前」的 stateSeq，拿它當 after，
+            // 才不會被上一輪殘留的 done 立刻滿足（§4.2 的競態）。
+            let after = result
+                .get("stateSeq")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Failure::new("bad_response", "send 的回應缺少 stateSeq 欄位"))?;
+            wait_loop(transport, target, *until, Some(after), *timeout_ms)
+        }
+        Command::New { cwd: Some(cwd), .. } if !Path::new(cwd).is_absolute() => {
+            let base = std::env::current_dir().map_err(|e| {
+                Failure::new("bad_request", format!("無法取得目前目錄來解析 --cwd：{e}"))
+            })?;
+            let mut resolved = command.clone();
+            if let Command::New { cwd, .. } = &mut resolved {
+                *cwd = cwd.as_deref().map(|c| absolutize_cwd(c, &base));
+            }
+            let (cmd, args) = simple_request(&resolved).expect("new 一定有對應的請求");
+            transport.call(cmd, args, DEFAULT_READ_TIMEOUT)
+        }
+        other => {
+            let (cmd, args) = simple_request(other).expect("wait/send 已在上面處理");
+            transport.call(cmd, args, DEFAULT_READ_TIMEOUT)
+        }
+    }
+}
+
+/// 成功時給人看的輸出（沒有 `--json` 時）。回傳空字串表示不印任何東西。
+pub fn format_success_text(command: &Command, result: &Value) -> String {
+    match command {
+        Command::List { .. } => format_session_table(result),
+        Command::Workspaces => format_workspace_table(result),
+        Command::Get { .. } => format_session_detail(result.get("session").unwrap_or(&Value::Null)),
+        Command::New { .. } | Command::Split { .. } => {
+            match result.get("id").and_then(Value::as_str) {
+                Some(id) => format!("{id}\n"),
+                None => String::new(),
+            }
+        }
+        Command::Wait { .. } => format_wait_state(result),
+        Command::Send { wait: Some(_), .. } => format_wait_state(result),
+        _ => String::new(),
+    }
+}
+
+fn report_failure(failure: &Failure, json: bool, err: &mut dyn Write) {
+    let text = if json {
+        format!("{}\n", to_ascii_json(&failure.to_json()))
+    } else {
+        format_error_text(&failure.code, &failure.message)
+    };
+    let _ = err.write_all(text.as_bytes());
+}
+
+/// 執行已解析的指令，回傳 exit code。transport 由呼叫端提供，測試因此能換成本地 server。
+pub fn execute(
+    command: &Command,
+    json: bool,
+    transport: &mut dyn Transport,
+    stdin: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    match perform(command, transport, stdin) {
+        Ok(result) => {
+            let text = if json {
+                format!("{}\n", to_ascii_json(&result))
+            } else {
+                format_success_text(command, &result)
+            };
+            let _ = out.write_all(text.as_bytes());
+            let _ = out.flush();
+            0
+        }
+        Err(failure) => {
+            report_failure(&failure, json, err);
+            failure.exit_code()
+        }
+    }
+}
+
+pub fn help_text() -> String {
+    let mut s = String::from("helm-ctl：在 Helm 的終端機裡用指令控制 Helm\n\n用法：\n");
+    for (_, line) in SYNTAX {
+        s.push_str("  ");
+        s.push_str(line);
+        s.push('\n');
+    }
+    s.push_str(
+        "  helm-ctl --help | --version\n\
+         \n\
+         <target>  完整 session id、至少 4 碼的唯一前綴、@self（自己）或 @active（目前畫面上的）\n\
+         <cond>    done | error | finished | waiting | idle | exit\n\
+         --json    輸出穩定的 JSON 結構，腳本請用這個（所有指令都接受）\n\
+         send -    從 stdin 讀入要送出的文字；以 - 開頭的文字請放在 -- 之後\n\
+         \n\
+         exit code：\n\
+         \x20 0 成功　1 其他錯誤　2 用法錯誤　3 找不到 session\n\
+         \x20 4 被拒絕　5 wait 逾時　6 連不上 Helm\n",
+    );
+    s
+}
+
+fn usage_text(error: &crate::args::UsageError) -> String {
+    let mut s = format!("helm-ctl: {}\n", error.message);
+    match error.command.and_then(syntax_of) {
+        Some(line) => s.push_str(&format!("用法：{line}\n")),
+        None => {
+            s.push_str("用法：\n");
+            for (_, line) in SYNTAX {
+                s.push_str(&format!("  {line}\n"));
+            }
+        }
+    }
+    s.push_str("執行 helm-ctl --help 查看完整說明\n");
+    s
+}
+
+/// 整支程式的進入點（main.rs 只負責接上真正的環境）。
+pub fn main_with(
+    args: &[String],
+    env_port: Option<String>,
+    env_token: Option<String>,
+    stdin: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    // 先解析參數再檢查環境：--help／--version 在 Helm 外面也要能用，
+    // 用法錯誤也應該優先回報成 exit 2。
+    let invocation = match parse_args(args) {
+        Ok(inv) => inv,
+        Err(e) => {
+            let _ = err.write_all(usage_text(&e).as_bytes());
+            return 2;
+        }
+    };
+    let (command, json) = match invocation {
+        Invocation::Help => {
+            let _ = out.write_all(help_text().as_bytes());
+            return 0;
+        }
+        Invocation::Version => {
+            let _ = out.write_all(format!("helm-ctl {VERSION}\n").as_bytes());
+            return 0;
+        }
+        Invocation::Run { command, json } => (command, json),
+    };
+    let Some(conn) = connection_from_env(env_port, env_token) else {
+        let failure = Failure::new("unavailable", NOT_IN_HELM);
+        if json {
+            report_failure(&failure, true, err);
+        } else {
+            let _ = err.write_all(format!("{NOT_IN_HELM}\n").as_bytes());
+        }
+        return 6;
+    };
+    let mut transport = HttpTransport { conn };
+    execute(&command, json, &mut transport, stdin, out, err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::args::SplitDir;
+    use std::collections::VecDeque;
+
+    /// 依序回放預先準備的回覆，並記下每一次呼叫。
+    struct Script {
+        replies: VecDeque<Result<Value, Failure>>,
+        calls: Vec<(String, Value, Duration)>,
+    }
+
+    impl Script {
+        fn new(replies: Vec<Result<Value, Failure>>) -> Script {
+            Script {
+                replies: replies.into(),
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl Transport for Script {
+        fn call(&mut self, cmd: &str, args: Value, timeout: Duration) -> Result<Value, Failure> {
+            self.calls.push((cmd.into(), args, timeout));
+            self.replies.pop_front().expect("多出預期外的呼叫")
+        }
+    }
+
+    fn exec(
+        command: &Command,
+        json: bool,
+        script: &mut Script,
+        stdin: &str,
+    ) -> (i32, String, String) {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = execute(
+            command,
+            json,
+            script,
+            &mut stdin.as_bytes(),
+            &mut out,
+            &mut err,
+        );
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    #[test]
+    fn connection_requires_both_env_vars() {
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            connection_from_env(some("4567"), some("abc")),
+            Some(Connection {
+                port: 4567,
+                token: "abc".into()
+            })
+        );
+        assert_eq!(connection_from_env(None, some("abc")), None);
+        assert_eq!(connection_from_env(some("4567"), None), None);
+        assert_eq!(connection_from_env(some("4567"), some("  ")), None);
+        assert_eq!(connection_from_env(some("x"), some("abc")), None);
+        assert_eq!(connection_from_env(some("0"), some("abc")), None);
+        assert_eq!(connection_from_env(some("70000"), some("abc")), None);
+    }
+
+    #[test]
+    fn requests_match_contract() {
+        let req = |c: Command| simple_request(&c).unwrap();
+        assert_eq!(req(Command::List { workspace: None }), ("list", json!({})));
+        assert_eq!(
+            req(Command::List {
+                workspace: Some("api".into())
+            }),
+            ("list", json!({ "workspace": "api" }))
+        );
+        assert_eq!(req(Command::Workspaces), ("workspaces", json!({})));
+        assert_eq!(
+            req(Command::New {
+                workspace: None,
+                cwd: Some("/r".into()),
+                launcher: None,
+                title: Some("t".into()),
+                recipe: false,
+                focus: true
+            }),
+            (
+                "new",
+                json!({ "cwd": "/r", "title": "t", "recipe": false, "focus": true })
+            )
+        );
+        assert_eq!(
+            req(Command::Split {
+                target: "a".into(),
+                dir: SplitDir::Down,
+                launcher: Some("codex".into()),
+                focus: false
+            }),
+            (
+                "split",
+                json!({ "target": "a", "dir": "down", "launcher": "codex", "focus": false })
+            )
+        );
+        assert_eq!(
+            req(Command::Rename {
+                target: "a".into(),
+                title: "t".into()
+            }),
+            ("rename", json!({ "target": "a", "title": "t" }))
+        );
+        assert_eq!(
+            req(Command::Focus { target: "a".into() }),
+            ("focus", json!({ "target": "a" }))
+        );
+        assert_eq!(
+            req(Command::Close { target: "a".into() }),
+            ("close", json!({ "target": "a" }))
+        );
+        assert_eq!(
+            req(Command::Approve {
+                target: "a".into(),
+                seq: Some(7)
+            }),
+            ("approve", json!({ "target": "a", "seq": 7 }))
+        );
+        assert_eq!(
+            req(Command::Reject {
+                target: "a".into(),
+                seq: None
+            }),
+            ("reject", json!({ "target": "a" }))
+        );
+        assert_eq!(
+            wait_args("a", WaitCond::Finished, Some(3), 1000),
+            json!({ "target": "a", "until": "finished", "after": 3, "pollMs": 1000 })
+        );
+        assert_eq!(
+            wait_args("a", WaitCond::Done, None, 30000),
+            json!({ "target": "a", "until": "done", "pollMs": 30000 })
+        );
+    }
+
+    #[test]
+    fn relative_cwd_is_joined_onto_base() {
+        #[cfg(windows)]
+        let (base, abs) = (Path::new(r"C:\work\repo"), r"D:\other");
+        #[cfg(not(windows))]
+        let (base, abs) = (Path::new("/work/repo"), "/other");
+        // 已經是絕對路徑就原樣保留。
+        assert_eq!(absolutize_cwd(abs, base), abs);
+        // 相對路徑（含 . 與 ..）以 base 為基準 join，不做正規化，交給前端檢查。
+        assert_eq!(
+            Path::new(&absolutize_cwd("api", base)),
+            base.join("api").as_path()
+        );
+        assert_eq!(
+            Path::new(&absolutize_cwd("../lib", base)),
+            base.join("../lib").as_path()
+        );
+        assert_eq!(
+            Path::new(&absolutize_cwd(".", base)),
+            base.join(".").as_path()
+        );
+        assert!(Path::new(&absolutize_cwd("sub/dir", base)).is_absolute());
+    }
+
+    #[test]
+    fn new_sends_absolute_cwd() {
+        let mut s = Script::new(vec![Ok(json!({ "id": "x" }))]);
+        let new = Command::New {
+            workspace: None,
+            cwd: Some("sub".into()),
+            launcher: None,
+            title: None,
+            recipe: true,
+            focus: false,
+        };
+        assert_eq!(exec(&new, false, &mut s, "").0, 0);
+        let sent = s.calls[0].1["cwd"].as_str().unwrap().to_string();
+        let expected = std::env::current_dir().unwrap().join("sub");
+        assert_eq!(Path::new(&sent), expected.as_path());
+        assert!(Path::new(&sent).is_absolute());
+    }
+
+    #[test]
+    fn poll_ms_is_capped() {
+        assert_eq!(next_poll_ms(None), 30_000);
+        assert_eq!(next_poll_ms(Some(Duration::from_secs(90))), 30_000);
+        assert_eq!(next_poll_ms(Some(Duration::from_millis(1234))), 1234);
+        assert_eq!(next_poll_ms(Some(Duration::ZERO)), 0);
+    }
+
+    #[test]
+    fn interprets_response_bodies() {
+        let resp = |status: u16, body: &str| HttpResponse {
+            status,
+            body: body.as_bytes().to_vec(),
+        };
+        assert_eq!(
+            interpret_response(&resp(200, r#"{"ok":true,"result":{"id":"x"}}"#)),
+            Ok(json!({ "id": "x" }))
+        );
+        assert_eq!(
+            interpret_response(&resp(200, r#"{"ok":true}"#)),
+            Ok(json!({}))
+        );
+        // HTTP 狀態碼只供參考：body 說了算。
+        assert_eq!(
+            interpret_response(&resp(
+                200,
+                r#"{"ok":false,"error":{"code":"stale","message":"m"}}"#
+            )),
+            Err(Failure::new("stale", "m"))
+        );
+        assert_eq!(
+            interpret_response(&resp(
+                401,
+                r#"{"ok":false,"error":{"code":"unauthorized","message":"no"}}"#
+            ))
+            .unwrap_err()
+            .exit_code(),
+            6
+        );
+        assert_eq!(
+            interpret_response(&resp(401, "")).unwrap_err().code,
+            "unauthorized"
+        );
+        assert_eq!(
+            interpret_response(&resp(503, "")).unwrap_err().code,
+            "unavailable"
+        );
+        assert_eq!(
+            interpret_response(&resp(200, "not json")).unwrap_err().code,
+            "bad_response"
+        );
+        assert_eq!(
+            interpret_response(&resp(200, r#"{"result":{}}"#))
+                .unwrap_err()
+                .code,
+            "bad_response"
+        );
+        assert_eq!(
+            interpret_response(&resp(200, r#"{"ok":false}"#))
+                .unwrap_err()
+                .code,
+            "bad_response"
+        );
+    }
+
+    #[test]
+    fn list_outputs_table_or_json() {
+        let result = json!({ "sessions": [{ "id": "1234567890", "title": "t", "state": "done",
+            "workspace": { "id": "w", "name": "W" }, "agent": null }] });
+        let mut s = Script::new(vec![Ok(result.clone())]);
+        let (code, out, err) = exec(&Command::List { workspace: None }, false, &mut s, "");
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.lines().nth(1).unwrap().starts_with("12345678  done"));
+        assert_eq!(s.calls[0].2, DEFAULT_READ_TIMEOUT);
+
+        let mut s = Script::new(vec![Ok(result.clone())]);
+        let (code, out, _) = exec(&Command::List { workspace: None }, true, &mut s, "");
+        assert_eq!(code, 0);
+        assert_eq!(serde_json::from_str::<Value>(out.trim()).unwrap(), result);
+    }
+
+    #[test]
+    fn new_prints_id_and_silent_commands_print_nothing() {
+        let new = Command::New {
+            workspace: None,
+            cwd: None,
+            launcher: None,
+            title: None,
+            recipe: true,
+            focus: false,
+        };
+        let mut s = Script::new(vec![Ok(json!({ "id": "abc-123" }))]);
+        assert_eq!(
+            exec(&new, false, &mut s, ""),
+            (0, "abc-123\n".into(), String::new())
+        );
+
+        let mut s = Script::new(vec![Ok(json!({}))]);
+        let focus = Command::Focus { target: "a".into() };
+        assert_eq!(
+            exec(&focus, false, &mut s, ""),
+            (0, String::new(), String::new())
+        );
+        let mut s = Script::new(vec![Ok(json!({}))]);
+        assert_eq!(
+            exec(&focus, true, &mut s, ""),
+            (0, "{}\n".into(), String::new())
+        );
+    }
+
+    #[test]
+    fn errors_map_to_exit_codes_and_stderr() {
+        let get = Command::Get {
+            target: "zzzz".into(),
+        };
+        let mut s = Script::new(vec![Err(Failure::new(
+            "not_found",
+            "沒有符合 zzzz 的 session",
+        ))]);
+        let (code, out, err) = exec(&get, false, &mut s, "");
+        assert_eq!(code, 3);
+        assert_eq!(out, "");
+        assert_eq!(err, "helm-ctl: 沒有符合 zzzz 的 session（not_found）\n");
+
+        let mut s = Script::new(vec![Err(Failure::new("self_influence", "不能核准自己"))]);
+        let approve = Command::Approve {
+            target: "@self".into(),
+            seq: None,
+        };
+        let (code, out, err) = exec(&approve, true, &mut s, "");
+        assert_eq!((code, out.as_str()), (4, ""));
+        let e: Value = serde_json::from_str(err.trim()).unwrap();
+        assert_eq!(
+            e,
+            json!({ "code": "self_influence", "message": "不能核准自己" })
+        );
+        assert!(err.is_ascii());
+    }
+
+    #[test]
+    fn send_reads_stdin_and_waits_after_returned_seq() {
+        let send = Command::Send {
+            target: "abcd".into(),
+            text: SendText::Stdin,
+            enter: true,
+            paste: true,
+            wait: Some(WaitCond::Done),
+            timeout_ms: None,
+        };
+        let done = json!({ "matched": true, "session": { "state": "done" }, "stateSeq": 12 });
+        let mut s = Script::new(vec![
+            Ok(json!({ "stateSeq": 10 })),
+            Ok(json!({ "matched": false, "session": { "state": "thinking" }, "stateSeq": 11 })),
+            Ok(done.clone()),
+        ]);
+        let (code, out, err) = exec(&send, false, &mut s, "\u{feff}第一行\n第二行");
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "done\n", ""));
+        assert_eq!(
+            s.calls[0].1,
+            json!({ "target": "abcd", "text": "第一行\n第二行", "enter": true, "paste": true })
+        );
+        for call in &s.calls[1..] {
+            assert_eq!(call.0, "wait");
+            assert_eq!(
+                call.1,
+                json!({ "target": "abcd", "until": "done", "after": 10, "pollMs": 30000 })
+            );
+            assert_eq!(call.2, Duration::from_millis(30_000) + WAIT_READ_MARGIN);
+        }
+
+        // 沒有 --wait 時只送一次，什麼都不印。
+        let plain = Command::Send {
+            target: "abcd".into(),
+            text: SendText::Literal("ls".into()),
+            enter: false,
+            paste: false,
+            wait: None,
+            timeout_ms: None,
+        };
+        let mut s = Script::new(vec![Ok(json!({ "stateSeq": 3 }))]);
+        assert_eq!(
+            exec(&plain, false, &mut s, ""),
+            (0, String::new(), String::new())
+        );
+        assert_eq!(s.calls.len(), 1);
+    }
+
+    #[test]
+    fn send_rejects_invalid_stdin() {
+        let send = Command::Send {
+            target: "abcd".into(),
+            text: SendText::Stdin,
+            enter: false,
+            paste: false,
+            wait: None,
+            timeout_ms: None,
+        };
+        let mut s = Script::new(vec![]);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = execute(
+            &send,
+            false,
+            &mut s,
+            &mut &b"\xff\xfe"[..],
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 1);
+        assert!(s.calls.is_empty());
+        assert!(String::from_utf8(err).unwrap().contains("UTF-8"));
+    }
+
+    #[test]
+    fn send_wait_without_state_seq_is_bad_response() {
+        let send = Command::Send {
+            target: "abcd".into(),
+            text: SendText::Literal("x".into()),
+            enter: false,
+            paste: false,
+            wait: Some(WaitCond::Idle),
+            timeout_ms: None,
+        };
+        let mut s = Script::new(vec![Ok(json!({}))]);
+        let (code, _, err) = exec(&send, false, &mut s, "");
+        assert_eq!(code, 1);
+        assert!(err.contains("stateSeq"));
+    }
+
+    #[test]
+    fn wait_times_out_with_exit_5() {
+        let wait = Command::Wait {
+            target: "abcd".into(),
+            until: WaitCond::Done,
+            after: Some(5),
+            timeout_ms: Some(0),
+        };
+        let mut s = Script::new(vec![Ok(
+            json!({ "matched": false, "session": null, "stateSeq": 5 }),
+        )]);
+        let (code, out, err) = exec(&wait, true, &mut s, "");
+        assert_eq!((code, out.as_str()), (5, ""));
+        assert_eq!(
+            serde_json::from_str::<Value>(err.trim()).unwrap()["code"],
+            "timeout"
+        );
+        // 期限為 0 仍然會問一次，pollMs 為 0。
+        assert_eq!(s.calls.len(), 1);
+        assert_eq!(s.calls[0].1["pollMs"], 0);
+    }
+
+    #[test]
+    fn wait_gone_session_and_missing_matched() {
+        let wait = Command::Wait {
+            target: "abcd".into(),
+            until: WaitCond::Exit,
+            after: None,
+            timeout_ms: None,
+        };
+        let mut s = Script::new(vec![Ok(
+            json!({ "matched": true, "session": null, "stateSeq": 9 }),
+        )]);
+        assert_eq!(
+            exec(&wait, false, &mut s, ""),
+            (0, "exit\n".into(), String::new())
+        );
+
+        let mut s = Script::new(vec![Err(Failure::new("gone", "session 已經關閉"))]);
+        assert_eq!(exec(&wait, false, &mut s, "").0, 3);
+
+        let mut s = Script::new(vec![Ok(json!({ "session": null }))]);
+        assert_eq!(exec(&wait, false, &mut s, "").0, 1);
+    }
+
+    fn main_capture(
+        args: &[&str],
+        port: Option<&str>,
+        token: Option<&str>,
+    ) -> (i32, String, String) {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = main_with(
+            &args,
+            port.map(String::from),
+            token.map(String::from),
+            &mut &b""[..],
+            &mut out,
+            &mut err,
+        );
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    #[test]
+    fn main_outside_helm_exits_6() {
+        let (code, out, err) = main_capture(&["list"], None, None);
+        assert_eq!((code, out.as_str()), (6, ""));
+        assert_eq!(err, format!("{NOT_IN_HELM}\n"));
+        let (code, _, err) = main_capture(&["list", "--json"], Some("123"), None);
+        assert_eq!(code, 6);
+        let e: Value = serde_json::from_str(err.trim()).unwrap();
+        assert_eq!(e["code"], "unavailable");
+        assert_eq!(e["message"], NOT_IN_HELM);
+    }
+
+    #[test]
+    fn main_help_version_and_usage_work_outside_helm() {
+        let (code, out, _) = main_capture(&["--help"], None, None);
+        assert_eq!(code, 0);
+        for (_, line) in SYNTAX {
+            assert!(out.contains(line));
+        }
+        let (code, out, _) = main_capture(&["--version"], None, None);
+        assert_eq!((code, out), (0, format!("helm-ctl {VERSION}\n")));
+        // 用法錯誤優先於「不在 Helm 裡」。
+        let (code, out, err) = main_capture(&["wait", "abcd"], None, None);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert!(err.contains("--until"));
+        assert!(err.contains("用法：helm-ctl wait <target>"));
+        let (code, _, err) = main_capture(&[], None, None);
+        assert_eq!(code, 2);
+        assert!(err.contains("helm-ctl approve"));
+    }
+
+    #[test]
+    fn version_matches_main_app() {
+        // helm-ctl 和 Helm 一起發佈，版號必須跟主程式的 Cargo.toml 一致。
+        let manifest = include_str!("../../Cargo.toml");
+        let line = manifest
+            .lines()
+            .find(|l| l.starts_with("version = "))
+            .expect("主程式 Cargo.toml 的 version");
+        assert_eq!(line, format!("version = \"{VERSION}\""));
+    }
+}
