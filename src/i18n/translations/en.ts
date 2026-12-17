@@ -106,17 +106,21 @@ export const en: Record<string, string> = {
   "settings.updateStatus": "Update status",
   "settings.integrations": "Agent integrations",
   "settings.integrationsHint":
-    "Let CLI agents report approvals and state via official hooks (more precise than screen scanning). Installing modifies the corresponding user config file.",
+    "Connect CLI events to Helm for timely approvals and status updates.",
   "settings.integrationClaudeHooks": "Claude Code hooks (approvals/state)",
   "settings.integrationClaudeHooksHint": "Writes to ~/.claude/settings.json",
   "settings.integrationClaudeStatusline": "Claude Code statusline (cost/context)",
   "settings.integrationCodexOsc9": "Codex notifications (OSC 9)",
-  "settings.integrationCodexHint": "Paste this snippet into ~/.codex/config.toml:",
+  "settings.integrationCodexHint":
+    "Merge these settings into the [tui] section of {path}, then restart Codex. If you use a notification filter, include approval-requested, plan-mode-prompt, async-question, and agent-turn-complete.",
   "settings.integrationCodexHooks": "Codex hooks (approvals/state/resume)",
   "settings.integrationCodexHooksHint":
-    "Copied. Merge it into {path} (create the file if it does not exist):",
+    "Merge these missing events into the hooks object in {path}. Keep your other handlers and replace any older Helm handler for the same event.",
   "settings.integrationCodexHooksTrust":
-    "Codex skips new hooks until you trust them: run /hooks inside Codex once and trust the Helm entries.",
+    "Open /hooks in Codex to review and trust new or changed Helm entries.",
+  "settings.integrationCodexHooksDisabledLabel": "Disabled in Codex",
+  "settings.integrationCodexHooksDisabled":
+    "Your Codex config disables hooks under [features]. Enable hooks there if you want Codex to send events to Helm.",
   "settings.integrationInstall": "Install",
   "settings.integrationInstalled": "✓ Installed",
   "settings.integrationConfigured": "✓ Configured",
@@ -126,7 +130,7 @@ export const en: Record<string, string> = {
 
   // Integration hint (Codex OSC 9 not configured banner)
   "integrationHint.codexOsc9":
-    "Codex detected, but notification mode (OSC 9) is not enabled — Helm cannot receive approval alerts in real time.",
+    "Finish setting up Codex OSC 9 notifications for approvals, questions, and turn completion.",
   "integrationHint.openSettings": "Open Settings",
   "integrationHint.dismiss": "Don't remind me again",
 

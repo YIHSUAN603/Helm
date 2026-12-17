@@ -34,11 +34,15 @@ export interface AgentNotifyPatterns {
   /**
    * 命中 = 審批等待中（訊息本文作為提示）。前綴需夠特異（如
    * "^Approval requested"），因為它兼作未偵測 session 的 agent 辨識。
-   * 未命中時的其他通知一律視為回合結束（該 agent 只在這兩種時機發通知）。
+   * 其餘無法分類的通知視為回合結束預覽。
    */
   waiting?: string;
   /** 命中 = plan 模式正等待使用者回答；不可顯示直接核准按鈕。 */
   plan?: string;
+  /** 命中 = 等待回答其他類型的互動提示。 */
+  question?: string;
+  /** 命中 = 使用者可以回答，但 agent 仍可繼續工作。 */
+  asyncQuestion?: string;
 }
 
 /** 比對終端標題的 pattern(regex 來源字串)，獨立於 viewport states。 */

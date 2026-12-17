@@ -137,6 +137,7 @@ function normalizeHex(value: string): string {
 // Codex 開啟 OSC 9 通知所需的 config.toml 片段（Helm 不自動改寫 TOML，
 // 由使用者複製貼上；預設 auto 只對白名單終端發 OSC 9、且 focused 時不發）。
 const CODEX_OSC9_SNIPPET = `[tui]
+notifications = true
 notification_method = "osc9"
 notification_condition = "always"`;
 
@@ -146,7 +147,7 @@ function IntegrationSection() {
   const t = useT();
   const [status, setStatus] = useState<IntegrationStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"osc9" | "hooks" | null>(null);
   const [hooksSnippet, setHooksSnippet] = useState<CodexHooksSnippet | null>(null);
 
   useEffect(() => {
@@ -160,6 +161,27 @@ function IntegrationSection() {
       .then(() => integrationStatus().then(setStatus))
       .catch((e) => setError(String(e)));
   };
+
+  async function copyCodexSettings(kind: "osc9" | "hooks") {
+    setError(null);
+    setCopied(null);
+    try {
+      let text = CODEX_OSC9_SNIPPET;
+      if (kind === "hooks") {
+        const snippet = await codexHooksSnippet();
+        setHooksSnippet(snippet);
+        if (!snippet) {
+          setStatus(await integrationStatus());
+          return;
+        }
+        text = snippet.snippet;
+      }
+      await navigator.clipboard.writeText(text);
+      setCopied(kind);
+    } catch (error) {
+      setError(String(error));
+    }
+  }
 
   return (
     <>
@@ -208,18 +230,19 @@ function IntegrationSection() {
         ) : (
           <button
             className="settings-update-install"
-            onClick={() => {
-              void navigator.clipboard.writeText(CODEX_OSC9_SNIPPET);
-              setCopied(true);
-            }}
+            onClick={() => void copyCodexSettings("osc9")}
           >
-            {copied ? t("settings.integrationCopied") : t("settings.integrationCopy")}
+            {copied === "osc9" ? t("settings.integrationCopied") : t("settings.integrationCopy")}
           </button>
         )}
       </div>
       {!status.codexOsc9 && (
         <>
-          <p className="settings-hint">{t("settings.integrationCodexHint")}</p>
+          <p className="settings-hint">
+            {t("settings.integrationCodexHint", {
+              path: status.codexConfigPath ?? "~/.codex/config.toml",
+            })}
+          </p>
           <pre className="settings-snippet">{CODEX_OSC9_SNIPPET}</pre>
         </>
       )}
@@ -227,27 +250,19 @@ function IntegrationSection() {
       {/* Codex hooks：片段由 Rust 產生（Windows 要先寫轉發腳本、指令裡含它的路徑），
           產生時順便複製。Codex 另有 hook 信任審核，Helm 讀不到，只能提示。 */}
       <div className="settings-row">
-        <span title={t("settings.integrationCodexHooksTrust")}>
-          {t("settings.integrationCodexHooks")}
-        </span>
+        <span>{t("settings.integrationCodexHooks")}</span>
         {status.codexHooks ? (
-          <span title={t("settings.integrationCodexHooksTrust")}>
-            {t("settings.integrationConfigured")}
+          <span>
+            {t(status.codexHooksDisabled
+              ? "settings.integrationCodexHooksDisabledLabel"
+              : "settings.integrationConfigured")}
           </span>
         ) : (
           <button
             className="settings-update-install"
-            onClick={() => {
-              setError(null);
-              codexHooksSnippet()
-                .then((s) => {
-                  setHooksSnippet(s);
-                  void navigator.clipboard.writeText(s.snippet);
-                })
-                .catch((e) => setError(String(e)));
-            }}
+            onClick={() => void copyCodexSettings("hooks")}
           >
-            {hooksSnippet ? t("settings.integrationCopied") : t("settings.integrationCopy")}
+            {copied === "hooks" ? t("settings.integrationCopied") : t("settings.integrationCopy")}
           </button>
         )}
       </div>
@@ -257,8 +272,13 @@ function IntegrationSection() {
             {t("settings.integrationCodexHooksHint", { path: hooksSnippet.path })}
           </p>
           <pre className="settings-snippet">{hooksSnippet.snippet}</pre>
-          <p className="settings-hint">{t("settings.integrationCodexHooksTrust")}</p>
         </>
+      )}
+      {status.codexHooksDisabled && (
+        <p className="settings-hint">{t("settings.integrationCodexHooksDisabled")}</p>
+      )}
+      {(status.codexHooks || hooksSnippet) && (
+        <p className="settings-hint">{t("settings.integrationCodexHooksTrust")}</p>
       )}
 
       {error && <p className="settings-error">{error}</p>}

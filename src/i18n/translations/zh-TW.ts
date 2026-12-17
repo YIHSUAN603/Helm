@@ -104,16 +104,21 @@ export const zhTW: Record<string, string> = {
   "settings.updateStatus": "更新狀態",
   "settings.integrations": "Agent 整合",
   "settings.integrationsHint":
-    "讓 CLI agent 以官方 hooks 回報審批與狀態（比畫面掃描精確）。安裝會修改對應的使用者設定檔。",
+    "連接 CLI 事件，讓 Helm 即時顯示審批與狀態更新。",
   "settings.integrationClaudeHooks": "Claude Code hooks（審批/狀態）",
   "settings.integrationClaudeHooksHint": "寫入 ~/.claude/settings.json",
   "settings.integrationClaudeStatusline": "Claude Code statusline（成本/context）",
   "settings.integrationCodexOsc9": "Codex 通知（OSC 9）",
-  "settings.integrationCodexHint": "請把以下片段貼進 ~/.codex/config.toml：",
+  "settings.integrationCodexHint":
+    "將以下設定合併進 {path} 的 [tui] 區段，再重啟 Codex。若使用通知篩選清單，請包含 approval-requested、plan-mode-prompt、async-question 和 agent-turn-complete。",
   "settings.integrationCodexHooks": "Codex hooks（審批/狀態/接續對話）",
-  "settings.integrationCodexHooksHint": "已複製。請合併進 {path}（檔案不存在就直接建立）：",
+  "settings.integrationCodexHooksHint":
+    "將以下缺少的事件合併進 {path} 的 hooks 物件。保留其他處理程式，並替換同一事件中舊版的 Helm 項目。",
   "settings.integrationCodexHooksTrust":
-    "Codex 不會執行尚未信任的新 hook：請在 Codex 裡執行一次 /hooks，信任 Helm 的這幾項。",
+    "在 Codex 執行 /hooks，檢查並信任新增或變更的 Helm 項目。",
+  "settings.integrationCodexHooksDisabledLabel": "已在 Codex 停用",
+  "settings.integrationCodexHooksDisabled":
+    "Codex 設定的 [features] 已停用 hooks。若要讓 Codex 將事件送到 Helm，請在該區段啟用 hooks。",
   "settings.integrationInstall": "安裝",
   "settings.integrationInstalled": "✓ 已安裝",
   "settings.integrationConfigured": "✓ 已設定",
@@ -123,7 +128,7 @@ export const zhTW: Record<string, string> = {
 
   // Integration hint (Codex OSC 9 not configured banner)
   "integrationHint.codexOsc9":
-    "偵測到 Codex，但尚未開啟通知模式（OSC 9），Helm 無法即時收到審批提醒。",
+    "請完成 Codex 的 OSC 9 通知設定，以接收審批、提問和回合完成通知。",
   "integrationHint.openSettings": "開啟設定",
   "integrationHint.dismiss": "不再提示",
 

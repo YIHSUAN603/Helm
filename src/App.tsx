@@ -61,6 +61,7 @@ import { flushScrollback, startScrollbackPersistence } from "./components/Termin
 import { focusActiveTerminal } from "./focus/focusUtils";
 import { loadJournalEntries } from "./store/eventJournal";
 import { useNotificationsStore } from "./store/notifications";
+import { routeAlert } from "./store/alertRoute";
 import { customCssVars, useThemeStore } from "./store/theme";
 import { useSettingsStore } from "./store/settings";
 import { groupTreeOf, useLayoutStore } from "./store/layout";
@@ -259,10 +260,8 @@ function handleTitle(id: string, title: string) {
 }
 
 // OSC 9 桌面通知（Codex [tui] 的 notification_method = "osc9"）→ 狀態訊號。
-// 發通知的 agent 只在「要審批」與「回合結束」時發通知，waiting 前綴未命中即
-// 視為 done——所以 ConEmu / Windows Terminal 的進度子命令必須在更前面就被
-// decodeOsc9 濾掉，否則會誤報 done（見 Terminal/osc9.ts）。session 尚未偵測到
-// agent 時，只有特異的 waiting 前綴兼作辨識。
+// 問題與審批使用固定前綴；其餘訊息是回合完成的回覆預覽。終端進度子命令
+// 由 decodeOsc9 先濾掉。尚未偵測到 agent 時，只用特異的 waiting 前綴辨識。
 function handleNotify(id: string, message: string) {
   const store = useSessionStore.getState();
   const sess = store.sessions.find((x) => x.id === id);
@@ -278,7 +277,9 @@ function handleNotify(id: string, message: string) {
   if (!sig) return;
   if (sig.state === "waiting") {
     markHookWaiting(id, Date.now());
-    store.setAgentState(id, "waiting", sig.prompt, sig.kind ?? "approval");
+    store.setAgentState(id, "waiting", sig.prompt, sig.kind);
+  } else if (sig.state === "attention") {
+    routeAlert(sess, "question", { center: sig.prompt, dedupe: sig.prompt, body: sig.prompt }, store);
   } else {
     clearHookWaiting(id);
     store.setAgentState(id, "done");

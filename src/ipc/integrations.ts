@@ -7,8 +7,10 @@ export interface IntegrationStatus {
   /** "none" 未設定 / "helm" 我們裝的 / "other" 使用者自己的。 */
   claudeStatusline: "none" | "helm" | "other";
   codexOsc9: boolean;
+  codexConfigPath: string | null;
   /** hooks.json 或 config.toml 的 [hooks] 已接上 Helm（是否已在 /hooks 信任讀不到）。 */
   codexHooks: boolean;
+  codexHooksDisabled: boolean;
 }
 
 export interface CodexHooksSnippet {
@@ -35,7 +37,7 @@ export function installClaudeStatusline(): Promise<void> {
   return invoke("install_claude_statusline");
 }
 
-/** Codex 的 hooks.json 片段；Windows 上會先把轉發腳本寫到 Helm 的設定目錄。 */
-export function codexHooksSnippet(): Promise<CodexHooksSnippet> {
+/** 補齊 Codex hooks 的片段；若已齊全則回 null。Windows 上會先準備轉發腳本。 */
+export function codexHooksSnippet(): Promise<CodexHooksSnippet | null> {
   return invoke("codex_hooks_snippet");
 }

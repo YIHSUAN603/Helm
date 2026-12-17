@@ -110,12 +110,13 @@ export const BUILTIN_PROFILES: AgentProfile[] = [
       waiting: "^\\[ [!.] \\] Action Required(?:\\b|$)",
     },
     // OSC 9 訊息（需使用者在 config.toml 的 [tui] 下設 notification_method =
-    // "osc9"、notification_condition = "always"）：approval-requested /
-    // plan-mode-prompt 的固定前綴 → waiting；其餘 turn-complete 回應預覽才視為
-    // 回合結束。以下四個前綴皆為 Codex 0.146.0 binary 內的實際字串。
+    // "osc9"、notification_condition = "always"）。前綴來自 Codex 0.178.0 的
+    // tui/src/chatwidget/notifications.rs；回合完成則通常是回覆預覽。
     notify: {
       waiting: "^Approval requested|^Codex wants to edit",
       plan: "^Plan mode prompt:",
+      question: "^Approval requested by ",
+      asyncQuestion: "^Question: ",
     },
     states: {
       // Approval menu (current Codex TUI): the › selection arrow on a numbered
@@ -145,9 +146,7 @@ export const BUILTIN_PROFILES: AgentProfile[] = [
     },
     extract: {
       cost: "cost[:\\s]*\\$\\s?([0-9]+(?:\\.[0-9]+)?)",
-      // 2026-07-10：Codex TUI 僅公開顯示剩餘 context，不提供 input/output token，
-      // 故刻意不設 tokensIn/tokensOut——沒有 token 關鍵字可錨定，任何「數字 +
-      // input/prompt」的 regex 只會擷到誤讀（"3 input files"）。
+      // Helm 從 TUI 讀取 context；Codex 的其他用量欄位取決於 /statusline 設定。
       contextLeftPercent: "([0-9]+(?:\\.[0-9]+)?)%\\s*context\\s*left",
       fileChange: "\\b(Apply patch|patch|edit|create|update)\\b.*?([^\\s]+\\.[A-Za-z0-9]+)",
     },

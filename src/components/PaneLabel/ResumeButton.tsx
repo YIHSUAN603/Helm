@@ -16,9 +16,7 @@ const KIND_ICONS = { resume: "⟳", continue: "⟳", relaunch: "▷" } as const;
 
 export function ResumeButton({ session }: { session: Session }): React.ReactElement | null {
   const t = useT();
-  // 這個 agent 根本不支援接續（Codex / generic / 純 shell）→ 不出現按鈕，而不是
-  // 給一顆永遠按不動的。有支援但暫時解不出指令（跑到一半、還沒有任何 id）才
-  // disabled，那是「等一下就能按」。
+  // 只有支援接續的 profile 顯示按鈕；尚未取得可用的接續指令時先停用。
   if (!session.agentId || !getProfile(session.agentId).resume) return null;
   const plan = resumePlanForSession(session);
   const label = session.agentLabel ?? "Agent";

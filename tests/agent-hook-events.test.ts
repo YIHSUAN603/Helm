@@ -355,7 +355,7 @@ check(
   check("OSC9 exec 審批 → waiting", exec?.state === "waiting");
   check(
     "OSC9 waiting 提示 = 訊息本文",
-    exec?.prompt === "Approval requested: rm -rf node_modules",
+    exec?.state === "waiting" && exec.prompt === "Approval requested: rm -rf node_modules",
   );
   check(
     "OSC9 edit 審批 → waiting",
@@ -363,7 +363,14 @@ check(
   );
   const plan = deriveNotifySignal(codex, "Plan mode prompt: Choose an approach");
   check("OSC9 plan prompt → waiting", plan?.state === "waiting");
-  check("OSC9 plan prompt kind → plan", plan?.kind === "plan");
+  check("OSC9 plan prompt kind → plan", plan?.state === "waiting" && plan.kind === "plan");
+  const mcp = deriveNotifySignal(codex, "Approval requested by example-mcp");
+  check("OSC9 MCP 輸入請求 → 問題", mcp?.state === "waiting" && mcp.kind === "question");
+  const asyncQuestion = deriveNotifySignal(codex, "Question: Choose a target");
+  check(
+    "OSC9 非同步問題只送提醒，保留工作狀態",
+    asyncQuestion?.state === "attention" && asyncQuestion.prompt === "Question: Choose a target",
+  );
   check(
     "OSC9 turn-complete（任意回應預覽）→ done",
     deriveNotifySignal(codex, "重構完成，已更新 3 個檔案")?.state === "done",

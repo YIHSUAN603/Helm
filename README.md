@@ -193,9 +193,18 @@ them for instant, precise detection:
 - **Claude Code statusline** — a separate opt-in install that also reports
   live cost, remaining context, and plan usage. If you already have a
   custom statusline, Helm won't touch it — see below to wire it up by hand.
-- **Codex notifications** — Codex can emit desktop-notification escape
-  codes that Helm reads directly. Copy the two-line snippet shown in
-  Settings into the `[tui]` section of `~/.codex/config.toml`.
+- **Codex notifications** — Helm reads OSC 9 for command and edit approvals,
+  plan questions, MCP input requests, async questions, and turn completion.
+  Merge the snippet from Settings into `[tui]` in `$CODEX_HOME/config.toml`
+  (`~/.codex/config.toml` by default), then restart Codex. Async questions
+  appear in the notification center while Codex continues working.
+- **Codex hooks** — Settings generates a `hooks.json` snippet for the Helm
+  events missing from your user configuration. Merge it into the file shown
+  in Settings, then run `/hooks` in Codex to review and trust the entries.
+  Hooks report approval details, changed files, plan updates, your prompt,
+  and the last reply. They also let Helm resume the exact conversation by ID.
+  Without a captured ID, `codex resume --last` selects the most recent
+  interactive conversation in the pane's working directory.
 
 Screen reading stays on as a fallback, so everything keeps working if you
 skip this — approvals just take a moment longer to detect.
