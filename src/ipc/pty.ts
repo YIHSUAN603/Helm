@@ -13,6 +13,11 @@ export interface SpawnOptions {
   cwd?: string;
   /** Workspace recipe 帶來的額外環境變數；Helm 自己的變數由 pty.rs 擋下不被覆寫。 */
   env?: Record<string, string>;
+  /**
+   * 是否給這個 PTY 發 helm-ctl 的 token（並把 helm-ctl 加進 PATH）。缺省視為
+   * true（§11.1）；設定「啟用 helm-ctl」關閉時傳 false。
+   */
+  ctl?: boolean;
 }
 
 /**

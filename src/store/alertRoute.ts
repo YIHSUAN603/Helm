@@ -32,7 +32,8 @@ export function desktopNotifyContext(
   scope: AlertScope,
 ): DesktopNotifyContext {
   const st = useSettingsStore.getState();
-  const perKind = st[NOTIFY_TOGGLE_KEYS[kind]];
+  const toggle = NOTIFY_TOGGLE_KEYS[kind];
+  const perKind = toggle !== null && st[toggle]; // null = 永不發（helm-ctl 稽核）
   // 畫面上的 pane = active 的分割群組成員（zoom 時只剩 active）；未分組時只有
   // active 自己。與 done 已讀判斷共用 visibleSessionIds 這一個定義。
   const visibleIds = visibleSessionIdsNow(scope.activeId);

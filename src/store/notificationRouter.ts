@@ -6,7 +6,7 @@
 import type { AgentState, PromptKind } from "../agents/types";
 // .ts 副檔名：isWaitingKind 是執行期 import（不再是 type-only），node 的
 // strip-types 模式需要明確副檔名才解析得到。
-import { isWaitingKind, type NotifyKind } from "./notificationCenter.ts";
+import { NOTIFY_TOGGLE_KEYS, isWaitingKind, type NotifyKind } from "./notificationCenter.ts";
 
 /** done / error 只在「真的跑過」之後提醒：前一狀態必須是忙碌中。 */
 const BUSY_STATES: readonly AgentState[] = ["thinking", "tool", "waiting"];
@@ -84,6 +84,9 @@ export function shouldDesktopNotify(
   ctx: DesktopNotifyContext,
   now: number,
 ): boolean {
+  // 沒有對應開關的類型（helm-ctl 稽核 script）結構上不發桌面通知：就算呼叫端
+  // 組錯了 ctx.enabled，這一道也擋得住。
+  if (NOTIFY_TOGGLE_KEYS[kind] === null) return false;
   if (!ctx.enabled) return false;
   if (ctx.windowFocused) {
     if (kind === "done") return false;

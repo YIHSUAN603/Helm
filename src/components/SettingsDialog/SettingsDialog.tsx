@@ -8,6 +8,7 @@ import { useUiStore } from "../../store/ui";
 import { useCompanionStore } from "../../store/companion";
 import { isUnlocked } from "../../companion/progress";
 import { CompanionSection } from "./CompanionSection";
+import { ScriptControlSection } from "./ScriptControlSection";
 import {
   useThemeStore,
   THEME_NAMES,
@@ -926,7 +927,12 @@ function SettingsDialogInner() {
             </>
           )}
 
-          {tab === "integrations" && <IntegrationSection />}
+          {tab === "integrations" && (
+            <>
+              <IntegrationSection />
+              <ScriptControlSection />
+            </>
+          )}
 
           {tab === "companion" && <CompanionSection />}
 

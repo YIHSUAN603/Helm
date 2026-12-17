@@ -105,6 +105,8 @@ interface SessionState {
     workspaceId?: string,
     cwd?: string,
     startup?: { env?: Record<string, string>; command?: string },
+    // activate: false = 不搶 active（helm-ctl 預設不切走使用者正在看的畫面）。
+    options?: { activate?: boolean },
   ) => string;
   closeSession: (id: string) => void;
   /**
@@ -252,7 +254,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   sessions: [],
   activeId: null,
 
-  createSession: (launcher, workspaceId, cwd, startup) => {
+  createSession: (launcher, workspaceId, cwd, startup, options) => {
     const id = crypto.randomUUID();
     const profileId = launcher?.profileId ?? null;
     const { sessions, activeId } = get();
@@ -274,7 +276,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       launchCommand: launcher?.command || startup?.command || undefined,
     };
     initialSessionTracker.invalidateWorkspace(session.workspaceId);
-    set((s) => ({ sessions: [...s.sessions, session], activeId: id }));
+    set((s) => ({
+      sessions: [...s.sessions, session],
+      // 沒有任何 active 時（第一個 session）仍要接手，否則畫面上什麼都沒有。
+      activeId: options?.activate === false ? (s.activeId ?? id) : id,
+    }));
     return id;
   },
 

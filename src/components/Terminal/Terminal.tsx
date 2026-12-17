@@ -427,6 +427,7 @@ function TerminalImpl({
           cwd: spawnCwd,
           shell: effectiveShell,
           env: envRef.current,
+          ctl: settings.ctlEnabled,
         },
         (bytes) => {
           // The channel has no unlisten: a message can land between React

@@ -16,7 +16,10 @@ export type NotifyKind =
   | "done"
   | "error"
   | "interrupted"
-  | "stalled";
+  | "stalled"
+  // helm-ctl 稽核紀錄（腳本做了控制/審批動作）。只進通知中心與事件日記，永遠
+  // 不發桌面通知：它是「腳本做了什麼」的帳本，不是需要使用者立刻處理的事件。
+  | "script";
 
 /**
  * 需要使用者回應的事件類型。這些通知在被回答/清除前保持 unresolved，桌面
@@ -38,7 +41,7 @@ export function isWaitingKind(kind: NotifyKind): boolean {
  */
 export const NOTIFY_TOGGLE_KEYS: Record<
   NotifyKind,
-  "notifyWaiting" | "notifyDone" | "notifyError" | "notifyInterrupted" | "notifyStalled"
+  "notifyWaiting" | "notifyDone" | "notifyError" | "notifyInterrupted" | "notifyStalled" | null
 > = {
   approval: "notifyWaiting",
   question: "notifyWaiting",
@@ -47,6 +50,9 @@ export const NOTIFY_TOGGLE_KEYS: Record<
   error: "notifyError",
   interrupted: "notifyInterrupted",
   stalled: "notifyStalled",
+  // null = 沒有任何開關能打開它的桌面通知（shouldDesktopNotify 與
+  // desktopNotifyContext 都把 null 當成「不發」），而不是沿用某個既有開關。
+  script: null,
 };
 
 export interface AppNotification {
@@ -74,7 +80,9 @@ export function pushNotification(
   list: AppNotification[],
   n: AppNotification,
 ): AppNotification[] {
-  const dup = list.some(
+  // 稽核紀錄是一次次離散的動作，不是狀態抖動：同一個腳本連送兩次相同的文字就是
+  // 兩筆，收斂成一筆會讓帳本少記。
+  const dup = n.kind !== "script" && list.some(
     (x) =>
       x.sessionId === n.sessionId &&
       x.kind === n.kind &&
