@@ -133,6 +133,7 @@ interface SessionState {
   setStatus: (id: string, status: SessionStatus) => void;
   setDetectedAgent: (id: string, profileId: string, label: string) => void;
   setAgentState: (id: string, state: AgentState, prompt?: string, kind?: PromptKind) => void;
+  reportCodexTurnComplete: (id: string) => void;
   clearApproval: (id: string) => void;
   /** UserPromptSubmit hook → 這個 session 目前的目標。 */
   setGoal: (id: string, text: string, at: number) => void;
@@ -458,6 +459,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const sess = get().sessions.find((x) => x.id === id);
       if (sess) emitAgentEvent(sess, eventKind);
     }
+  },
+
+  reportCodexTurnComplete: (id) => {
+    const sess = get().sessions.find((x) => x.id === id);
+    if (sess?.agentId !== "codex") return;
+    get().setAgentState(id, "done");
+    // 快速回合可能在畫面掃到忙碌前完成。官方完成訊號仍要走通知與去重。
+    if (!isBusyState(sess.agentState)) emitAgentEvent(sess, "done");
   },
 
   clearApproval: (id) => {

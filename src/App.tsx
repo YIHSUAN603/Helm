@@ -301,10 +301,16 @@ function handleNotify(id: string, message: string) {
     markHookWaiting(id, Date.now());
     store.setAgentState(id, "waiting", sig.prompt, sig.kind);
   } else if (sig.state === "attention") {
-    routeAlert(sess, "question", { center: sig.prompt, dedupe: sig.prompt, body: sig.prompt }, store);
+    routeAlert(sess, "question", {
+      center: sig.prompt,
+      dedupe: sig.prompt,
+      body: sig.prompt,
+      resolved: true,
+    }, store);
   } else {
     clearHookWaiting(id);
-    store.setAgentState(id, "done");
+    if (profileId === "codex") store.reportCodexTurnComplete(id);
+    else store.setAgentState(id, "done");
   }
 }
 
@@ -398,7 +404,11 @@ function handleHookEvent(id: string, source: string, payload: unknown) {
       break;
     case "stop":
       clearHookWaiting(id);
-      store.setAgentState(id, "done");
+      if (profileId === "codex" && (sess.agentId === null || sess.agentId === "codex")) {
+        store.reportCodexTurnComplete(id);
+      } else {
+        store.setAgentState(id, "done");
+      }
       if (ev.lastMessage) store.setLastReply(id, ev.lastMessage, Date.now());
       break;
     case "prompt":

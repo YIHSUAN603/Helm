@@ -4,6 +4,11 @@ import assert from "node:assert";
 import { test } from "node:test";
 import { decodeOsc9 } from "../src/components/Terminal/osc9.ts";
 
+test("Windows Terminal working-directory and prompt marks are not notifications", () => {
+  assert.strictEqual(decodeOsc9('9;"C:/project"'), null);
+  assert.strictEqual(decodeOsc9("12"), null);
+});
+
 // 以下三種都是 Codex 0.146.0 binary 內實際存在的通知字串形狀。
 test("passes through a Codex approval notification", () => {
   assert.strictEqual(
