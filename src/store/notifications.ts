@@ -21,6 +21,7 @@ interface NotificationsState {
     sessionTitle: string;
     agentLabel?: string;
     text?: string;
+    resolved?: boolean;
   }) => void;
   /** 開機時把事件日記讀回來的歷史項目放到列表前面（見 store/eventJournal）。 */
   hydrate: (history: AppNotification[]) => void;
@@ -40,7 +41,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
       read: false,
       // 非 waiting 類（done / error / interrupted / stalled）是瞬時事件，無
       // 「待處理」狀態；waiting 類等回答後才 resolve。
-      resolved: !isWaitingKind(n.kind),
+      resolved: n.resolved ?? !isWaitingKind(n.kind),
     };
     const next = pushNotification(get().items, item);
     if (next === get().items) return; // 去重掉的重複事件不該寫進日記

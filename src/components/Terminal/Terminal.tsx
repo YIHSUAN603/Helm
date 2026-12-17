@@ -30,6 +30,7 @@ import { buildTermOptions } from "./termOptions";
 import { canFit } from "./fitGuard";
 import { trackTerminalInput } from "./trackInput";
 import { initialSessionTracker } from "../../store/initialSession";
+import { registerPromptScreen } from "../../store/promptNotifications";
 import { scanRows } from "./scanRows";
 import { createScanScheduler } from "./scanScheduler";
 import {
@@ -280,7 +281,7 @@ function TerminalImpl({
 
     // OSC 9（桌面通知）：Codex 設了 [tui] 的 notification_method = "osc9" 後，
     // 會以 `\x1b]9;<訊息>\x07` 通知審批/回合結束，訊息交給 onNotify 推導狀態。
-    // decodeOsc9 會先濾掉 ConEmu / Windows Terminal 的進度子命令（9;1～9;4），
+    // decodeOsc9 會先濾掉 ConEmu / Windows Terminal 的子命令，
     // 否則那些會被當成「回合結束」而誤報 done（見 osc9.ts）。
     // 忽略時仍回 true：沒有其他 OSC 9 consumer，xterm 對 OSC 9 也沒有內建行為，
     // 回 false 只會落入 unhandled 路徑產生雜訊（與下方 OSC 52 的 `?` 查詢同慣例）。
@@ -331,6 +332,14 @@ function TerminalImpl({
     // 還原重播的界線：重播內容之後第一列的絕對列號（0 = 沒有重播）。
     // 掃描要跳過它以下的列，否則第一次真實掃描會從上次的畫面撈出過期提示。
     let scanFloor = 0;
+    let writesPending = 0;
+    const unregisterPromptScreen = registerPromptScreen(id, () => {
+      if (writesPending > 0) return;
+      return {
+        text: readBufferText(term, scanFloor).trimEnd(),
+        applicationCursorKeys: term.modes.applicationCursorKeysMode,
+      };
+    });
     const scans = createScanScheduler(
       () => cbRef.current.onScan?.(readBufferText(term, scanFloor)),
       SCAN_DEBOUNCE_VISIBLE_MS,
@@ -434,7 +443,8 @@ function TerminalImpl({
           // cleanup and the Rust reader noticing pty_kill, and term.write on
           // a disposed xterm would throw.
           if (disposed) return;
-          term.write(bytes);
+          writesPending++;
+          term.write(bytes, () => { writesPending--; });
           onOutput();
           // 串流解碼供逐行擷取（stream:true 處理跨 chunk 的多位元組字元），
           // 只在需要時做：無 agent 的 session 解碼結果會被 handleStream 丟棄。
@@ -565,6 +575,7 @@ function TerminalImpl({
     resizeObserver.observe(container);
 
     return () => {
+      unregisterPromptScreen();
       disposed = true;
       if (idleTimer) clearTimeout(idleTimer);
       scans.cancel();

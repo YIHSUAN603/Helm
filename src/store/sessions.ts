@@ -14,6 +14,7 @@ import {
 } from "./notificationRouter";
 import { desktopNotifyContext, routeAlert, type AlertScope } from "./alertRoute";
 import { useNotificationsStore } from "./notifications";
+import { invalidatePromptButtons, promptButtons } from "./promptNotifications";
 import { isWaitingKind, type NotifyKind } from "./notificationCenter";
 import { appendAgentSessionId } from "./agentIdentity";
 import { clearApprovalSuppress } from "./approvalSuppress";
@@ -134,6 +135,7 @@ interface SessionState {
   setStatus: (id: string, status: SessionStatus) => void;
   setDetectedAgent: (id: string, profileId: string, label: string) => void;
   setAgentState: (id: string, state: AgentState, prompt?: string, kind?: PromptKind) => void;
+  reportCodexTurnComplete: (id: string) => void;
   clearApproval: (id: string) => void;
   /** UserPromptSubmit hook → 這個 session 目前的目標。 */
   setGoal: (id: string, text: string, at: number) => void;
@@ -217,13 +219,31 @@ function alertScope(): AlertScope {
  * a toast.
  */
 export function notifyPendingPrompt(sess: Session): void {
-  const kind: PromptKind = sess.pendingPrompt?.kind ?? "approval";
-  const text = sess.pendingPrompt?.text ?? sess.pendingApproval;
-  if (!text) return;
-  const ctx = desktopNotifyContext(sess, kind, alertScope());
-  if (!shouldDesktopNotify(sess.id, kind, text, ctx, Date.now())) return;
-  notify(sess.id, t(`notify.${kind}`, { label: sess.agentLabel ?? "Agent" }), text);
+  const id = sess.id;
+  if (!(sess.pendingPrompt?.text ?? sess.pendingApproval) || pendingPromptToasts.has(id)) return;
+  // OSC and hook events can precede the menu repaint. Let xterm render it before
+  // deciding whether this alert can include buttons.
+  pendingPromptToasts.add(id);
+  setTimeout(() => {
+    pendingPromptToasts.delete(id);
+    const current = useSessionStore.getState().sessions.find((s) => s.id === id);
+    if (current?.agentState !== "waiting" || current.status === "exited") return;
+    const kind = current.pendingPrompt?.kind ?? "approval";
+    const text = current.pendingPrompt?.text ?? current.pendingApproval;
+    if (!text) return;
+    const ctx = desktopNotifyContext(current, kind, alertScope());
+    if (!shouldDesktopNotify(id, kind, text, ctx, Date.now())) return;
+    const menu = promptButtons(id, getProfile(current.agentId));
+    notify(
+      id,
+      t(`notify.${kind}`, { label: current.agentLabel ?? "Agent" }),
+      menu?.body ?? text,
+      menu?.buttons,
+    );
+  }, 500);
 }
+
+const pendingPromptToasts = new Set<string>();
 
 /**
  * 狀態轉移邊緣判定出的提醒事件 → 兩個出口：通知中心（永遠記錄，重複入列
@@ -300,6 +320,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set({ sessions: remaining, activeId: nextActive });
     markVisibleDoneSeen();
     clearNotifyDedupe(id);
+    invalidatePromptButtons(id);
     clearApprovalSuppress(id);
     clearScanState(id);
     clearStaleBusy(id);
@@ -416,6 +437,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     ) {
       return;
     }
+    invalidatePromptButtons(id);
     set((s) => ({
       sessions: s.sessions.map((x) =>
         x.id === id
@@ -431,20 +453,30 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           : x,
       ),
     }));
-    // 離開 waiting = 提示已被回答/清除 → 通知中心對應項標為 resolved。
-    if (prev.agentState === "waiting" && state !== "waiting") {
+    // 標題可能先回報 waiting，實際問題晚一點才從通知或畫面傳來。
+    const filledPrompt = prev.agentState === "waiting" && state === "waiting" &&
+      !prev.pendingApproval && !prev.pendingPrompt && !!prompt;
+    if (prev.agentState === "waiting" && (state !== "waiting" || filledPrompt)) {
       useNotificationsStore.getState().resolveSession(id);
     }
-    // 狀態轉移邊緣 → 提醒事件（waiting 進入 / done / error），gating 與去重
-    // 在 emitAgentEvent 內，state flapping 不會重複提醒。
-    const eventKind = detectAgentEvent(prev.agentState, state, kind);
+    // 狀態轉移或提示補齊 → 提醒事件，焦點規則與去重交給 emitAgentEvent。
+    const eventKind = filledPrompt ? kind : detectAgentEvent(prev.agentState, state, kind);
     if (eventKind) {
       const sess = get().sessions.find((x) => x.id === id);
       if (sess) emitAgentEvent(sess, eventKind);
     }
   },
 
+  reportCodexTurnComplete: (id) => {
+    const sess = get().sessions.find((x) => x.id === id);
+    if (sess?.agentId !== "codex") return;
+    get().setAgentState(id, "done");
+    // 快速回合可能在畫面掃到忙碌前完成。官方完成訊號仍要走通知與去重。
+    if (!isBusyState(sess.agentState)) emitAgentEvent(sess, "done");
+  },
+
   clearApproval: (id) => {
+    invalidatePromptButtons(id);
     set((s) => ({
       sessions: s.sessions.map((x) =>
         x.id === id

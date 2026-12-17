@@ -6,7 +6,46 @@
 // UserNotifications framework（UNUserNotificationCenter）。該 API 只在已簽章的
 // .app bundle 內可用，因此未包裝（`tauri dev`）時退回 osascript（可顯示但無點擊
 // 回呼）。註冊 delegate 與請求授權在 `init`（於 lib.rs setup 呼叫）。
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptButtons {
+    prompt_id: String,
+    labels: Vec<String>,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptSelection<'a> {
+    session_id: &'a str,
+    prompt_id: &'a str,
+    index: usize,
+}
+
+fn activate(app: &AppHandle, session_id: &str, prompt_id: Option<&str>, action: Option<&str>) {
+    if let (Some(prompt_id), Some(index)) = (prompt_id, action.and_then(|id| id.parse().ok())) {
+        let _ = app.emit(
+            "notify://choose",
+            PromptSelection {
+                session_id,
+                prompt_id,
+                index,
+            },
+        );
+    } else {
+        let _ = app.emit("notify://activate", session_id);
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn escape_notification_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\'', "&apos;")
+        .replace('"', "&quot;")
+}
 
 /// 通知後端狀態，供前端（SettingsDialog）顯示與引導修復。macOS 的 osascript
 /// fallback 通知歸屬 Script Editor、點擊無法聚焦回 Helm，必須讓使用者看得到
@@ -56,18 +95,35 @@ pub fn open_notification_settings() {
 /// 送出通知，並在使用者點擊時 emit `notify://activate`（payload = session_id）。
 /// 通知本身送不出去時靜默忽略（沿用前端原本的行為）。
 #[tauri::command]
-pub fn notify_session(app: AppHandle, session_id: String, title: String, body: String) {
+pub fn notify_session(
+    app: AppHandle,
+    session_id: String,
+    title: String,
+    body: String,
+    buttons: Option<PromptButtons>,
+) {
     #[cfg(windows)]
     {
-        use tauri::Emitter;
         use tauri_winrt_notification::Toast;
         // 安裝後的 app 會有自己的 AUMID；開發階段沒有註冊，退回 PowerShell id
         // （通知會誤標來源為 PowerShell，但點擊回呼仍可運作）。
-        let _ = Toast::new(Toast::POWERSHELL_APP_ID)
+        let mut toast = Toast::new(Toast::POWERSHELL_APP_ID)
             .title(&title)
-            .text1(&body)
-            .on_activated(move |_action| {
-                let _ = app.emit("notify://activate", &session_id);
+            .text1(&body);
+        if let Some(buttons) = &buttons {
+            for (index, label) in buttons.labels.iter().take(5).enumerate() {
+                // WinRT inserts button labels into a single-quoted XML attribute.
+                toast = toast.add_button(&escape_notification_markup(label), &index.to_string());
+            }
+        }
+        let _ = toast
+            .on_activated(move |action| {
+                activate(
+                    &app,
+                    &session_id,
+                    buttons.as_ref().map(|b| b.prompt_id.as_str()),
+                    action.as_deref(),
+                );
                 Ok(())
             })
             .show();
@@ -76,19 +132,34 @@ pub fn notify_session(app: AppHandle, session_id: String, title: String, body: S
     #[cfg(target_os = "linux")]
     {
         use notify_rust::Notification;
-        use tauri::Emitter;
         // "default" = 點擊通知本體（多數桌面環境）。wait_for_action 會阻塞，
         // 必須丟到獨立執行緒。
-        if let Ok(handle) = Notification::new()
+        let mut notification = Notification::new();
+        // freedesktop notification bodies can contain markup. Show menu text literally.
+        let body = if buttons.is_some() {
+            escape_notification_markup(&body)
+        } else {
+            body
+        };
+        notification
             .summary(&title)
             .body(&body)
-            .action("default", "Open")
-            .show()
-        {
+            .action("default", "Open");
+        if let Some(buttons) = &buttons {
+            for (index, label) in buttons.labels.iter().take(5).enumerate() {
+                notification.action(&index.to_string(), label);
+            }
+        }
+        if let Ok(handle) = notification.show() {
             std::thread::spawn(move || {
                 handle.wait_for_action(|action| {
-                    if action == "default" {
-                        let _ = app.emit("notify://activate", &session_id);
+                    if action == "default" || action.parse::<usize>().is_ok() {
+                        activate(
+                            &app,
+                            &session_id,
+                            buttons.as_ref().map(|b| b.prompt_id.as_str()),
+                            Some(action),
+                        );
                     }
                 });
             });
@@ -96,12 +167,14 @@ pub fn notify_session(app: AppHandle, session_id: String, title: String, body: S
     }
 
     #[cfg(target_os = "macos")]
-    macos::send(app, session_id, title, body);
+    {
+        let _ = app.run_on_main_thread(move || macos::send(session_id, title, body, buttons));
+    }
 
     // 其他平台：無操作（避免未使用參數告警）。
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
-        let _ = (app, session_id, title, body);
+        let _ = (app, session_id, title, body, buttons);
     }
 }
 
@@ -116,6 +189,8 @@ pub fn init(app: &AppHandle) {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, OnceLock};
@@ -124,13 +199,22 @@ mod macos {
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, NSObject, ProtocolObject};
     use objc2::{define_class, msg_send, AllocAnyThread};
-    use objc2_foundation::{NSBundle, NSError, NSObjectProtocol, NSString};
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSObjectProtocol, NSSet, NSString};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction,
+        UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
         UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
         UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
-    use tauri::{AppHandle, Emitter};
+    use tauri::AppHandle;
+
+    use super::{activate, PromptButtons};
+
+    thread_local! {
+        // 註冊類別時會取代整組類別，保留近期各通知使用的類別和按鈕文字。
+        static PROMPT_CATEGORIES: RefCell<VecDeque<Retained<UNNotificationCategory>>> =
+            const { RefCell::new(VecDeque::new()) };
+    }
 
     /// 於 `init` 設定；delegate 讀取它以 emit `notify://activate`。
     static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -167,9 +251,15 @@ mod macos {
                 response: &UNNotificationResponse,
                 completion: &block2::DynBlock<dyn Fn()>,
             ) {
-                let session_id = response.notification().request().identifier().to_string();
                 if let Some(app) = APP.get() {
-                    let _ = app.emit("notify://activate", &session_id);
+                    let request = response.notification().request();
+                    let category = request.content().categoryIdentifier().to_string();
+                    activate(
+                        app,
+                        &request.identifier().to_string(),
+                        Some(&category),
+                        Some(&response.actionIdentifier().to_string()),
+                    );
                 }
                 completion.call(());
             }
@@ -246,19 +336,54 @@ mod macos {
         }
     }
 
-    pub fn send(app: AppHandle, session_id: String, title: String, body: String) {
+    fn register_prompt_category(center: &UNUserNotificationCenter, buttons: &PromptButtons) {
+        let actions: Vec<_> = buttons
+            .labels
+            .iter()
+            .take(4)
+            .enumerate()
+            .map(|(index, label)| {
+                UNNotificationAction::actionWithIdentifier_title_options(
+                    &NSString::from_str(&index.to_string()),
+                    &NSString::from_str(label),
+                    UNNotificationActionOptions::empty(),
+                )
+            })
+            .collect();
+        let category =
+            UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+                &NSString::from_str(&buttons.prompt_id),
+                &NSArray::from_retained_slice(&actions),
+                &NSArray::new(),
+                UNNotificationCategoryOptions::empty(),
+            );
+        PROMPT_CATEGORIES.with_borrow_mut(|categories| {
+            categories.push_back(category);
+            if categories.len() > 64 {
+                categories.pop_front();
+            }
+            center.setNotificationCategories(&NSSet::from_retained_slice(
+                categories.make_contiguous(),
+            ));
+        });
+    }
+
+    pub fn send(session_id: String, title: String, body: String, buttons: Option<PromptButtons>) {
         if is_bundled() && AUTH_GRANTED.load(Ordering::Relaxed) {
+            let center = UNUserNotificationCenter::currentNotificationCenter();
             let content = UNMutableNotificationContent::new();
             content.setTitle(&NSString::from_str(&title));
             content.setBody(&NSString::from_str(&body));
+            if let Some(buttons) = &buttons {
+                register_prompt_category(&center, buttons);
+                content.setCategoryIdentifier(&NSString::from_str(&buttons.prompt_id));
+            }
             let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
                 &NSString::from_str(&session_id),
                 &content,
                 None,
             );
-            UNUserNotificationCenter::currentNotificationCenter()
-                .addNotificationRequest_withCompletionHandler(&request, None);
-            let _ = app;
+            center.addNotificationRequest_withCompletionHandler(&request, None);
         } else {
             // 授權失敗但已打包：重試授權（非同步）。使用者事後才在系統設定允許
             // 通知時，下一則通知就能走原生路徑，不必重啟 app。
@@ -277,7 +402,6 @@ mod macos {
                 .arg(&title)
                 .arg(&body)
                 .spawn();
-            let _ = (app, session_id);
         }
     }
 }

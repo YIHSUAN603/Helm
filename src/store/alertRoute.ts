@@ -50,6 +50,8 @@ export function desktopNotifyContext(
 export interface AlertText {
   /** 進通知中心的內文（undefined = 只用 i18n 標題呈現）。 */
   center?: string;
+  /** 非同步問題會保留未讀狀態，但無須等 session 離開 waiting 才結案。 */
+  resolved?: boolean;
   /**
    * 去重比較用的內容。瞬時事件（done / error / interrupted / stalled）傳 ""，
    * 讓「同一類事件在冷卻期內只響一次」；提示類傳提示文字，換了內容就該再響。
@@ -75,6 +77,7 @@ export function routeAlert(
     sessionTitle: sess.title,
     agentLabel: sess.agentLabel,
     text: text.center,
+    resolved: text.resolved,
   });
   const ctx = desktopNotifyContext(sess, kind, scope);
   if (!shouldDesktopNotify(sess.id, kind, text.dedupe, ctx, Date.now())) return;

@@ -2,12 +2,20 @@
 // plugin-notification 在桌面偵測不到點擊，故各平台改用原生 crate。
 // 使用者點擊通知會由 Rust emit `notify://activate`，前端在 App.tsx 監聽。
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { PromptButtons, PromptSelection } from "../store/promptNotifications";
 
-/** 送出通知；點擊時 Rust 會 emit `notify://activate` 帶上 sessionId。 */
-export function notify(sessionId: string, title: string, body: string): void {
-  invoke("notify_session", { sessionId, title, body }).catch(() => {
+/** 點擊通知開啟 session，點擊選項則回傳提示 ID 和選項索引。 */
+export function notify(sessionId: string, title: string, body: string, buttons?: PromptButtons): void {
+  invoke("notify_session", { sessionId, title, body, buttons }).catch(() => {
     // 忽略（純瀏覽器環境或送出失敗）
   });
+}
+
+export function listenNotificationSelection(
+  callback: (selection: PromptSelection) => void,
+): Promise<UnlistenFn> {
+  return listen<PromptSelection>("notify://choose", ({ payload }) => callback(payload));
 }
 
 /** 通知後端狀態（見 notify.rs 的 NotificationStatus）。 */

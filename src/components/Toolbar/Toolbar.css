@@ -110,19 +110,6 @@
   overflow: hidden;
 }
 
-/* 每個 agent 的統計維持獨立區塊；同時使用 Claude Code 與 Codex 時，
-   Claude 的方案額度不會再取代 Codex 的 context 統計。 */
-.tb-usage-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.tb-usage-group + .tb-usage-group {
-  padding-left: 12px;
-  border-left: 1px solid var(--border);
-}
-
 /* 額度 meter：迷你進度條 + 剩餘 % 文字，data-level 決定顏色。 */
 .tb-meter {
   display: inline-flex;
@@ -236,7 +223,7 @@
 }
 
 /* 窄化：寧可依序收起次要資訊，也不讓按鈕與數字被擠成兩行或互相重疊。
-   先拿掉 agent 名稱（各組仍以分隔線區隔），再收進度條只留百分比、連同
+   先拿掉 agent 名稱，再收進度條只留百分比、連同
    session 總數（側欄就列著），最後才收起用量。.tb-usage 的 overflow: hidden
    只是保險，正常寬度下不該觸發。 */
 @container (max-width: 1100px) {
