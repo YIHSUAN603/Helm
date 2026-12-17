@@ -35,10 +35,17 @@ export const BUILTIN_PROFILES: AgentProfile[] = [
     id: "claude-code",
     label: "Claude Code",
     detectOutput: "Claude Code|anthropic|claude\\.ai\\/code",
-    // 終端標題（2.1.206 實測）：忙碌時「盲文 spinner + 任務摘要」（⠐ Create …，
-    // 字元在 U+2800–U+28FF 內輪替），靜止（閒置/審批/完成）時「✳ + 摘要」，
-    // 退出時清成空字串。標題分不出審批與閒置，waiting 仍靠畫面掃描。
-    title: { busy: "^[\\u2800-\\u28FF]", rest: "^✳" },
+    // 終端標題：忙碌時「spinner + 任務摘要」，靜止（閒置/審批/完成）時
+    // 「✳ + 摘要」，退出時清成空字串。spinner 字元隨版本不同：2.1.206 是盲文
+    // （U+2800–U+28FF），2.1.351（Windows 實測）是 ◐◑ 等圓形四分（U+25D0–
+    // U+25D3），兩種都收。標題分不出審批與閒置，waiting 仍靠畫面掃描。
+    // 終端機回覆 OSC 7501 探測後 Claude Code 就不再放 spinner，改由下方的
+    // programStatus 提供狀態；標題訊號只剩沒回覆探測時（舊版）才用得到。
+    title: { busy: "^[\\u2800-\\u28FF\\u25D0-\\u25D3]", rest: "^✳" },
+    // OSC 7501 回報（2.1.351 實測）：state=working / blocked（kind=permission
+    // 或 question，msg 是 "approve Bash: …" / "answer: …"）/ done / idle /
+    // clear，app=claude-code。
+    programStatus: { app: "claude-code" },
     states: {
     // 以下皆對照 Claude Code 2.1.x 實際 TUI 輸出校準。
       // Only match an active approval menu: the ❯ arrow pointing at a

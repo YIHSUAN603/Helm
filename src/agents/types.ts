@@ -41,6 +41,15 @@ export interface AgentNotifyPatterns {
   plan?: string;
 }
 
+/** OSC 7501 回報的辨識設定。 */
+export interface AgentProgramStatus {
+  /**
+   * 回報中 `app=` 的值（完全相等比對，例："claude-code"）。帶這個 app 的
+   * 回報兼作尚未偵測 session 的 agent 辨識；app 不同的回報一律忽略。
+   */
+  app: string;
+}
+
 /** 比對終端標題的 pattern(regex 來源字串)，獨立於 viewport states。 */
 export interface AgentTitlePatterns {
   /** 命中 = agent 執行中(spinner 字元)。 */
@@ -156,6 +165,11 @@ export interface AgentProfile {
   title?: AgentTitlePatterns;
   /** OSC 9 桌面通知的辨識 pattern，選填（目前僅 Codex 會發）。 */
   notify?: AgentNotifyPatterns;
+  /**
+   * OSC 7501（Program Status Protocol）回報，選填。有這欄的 profile 會採用
+   * 程式自己回報的 working / blocked / done 狀態（見 agents/programStatus.ts）。
+   */
+  programStatus?: AgentProgramStatus;
   /** 結構化擷取 pattern（成本/用量/檔案變更），選填。 */
   extract?: AgentExtractors;
   /** 接續既有對話的指令樣板，選填。未提供 = 不支援接續。 */

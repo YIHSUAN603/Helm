@@ -35,14 +35,17 @@ import {
   bumpEmptyScanStreak,
   bumpNonWaitingStreak,
   clearHookWaiting,
+  clearProgramStatus,
   clearScanState,
   consumeLines,
+  getProgramStatus,
   getTitleSignal,
   hasHookWaiting,
   isHookWaitingFresh,
   markHookWaiting,
   resetEmptyScanStreak,
   resetNonWaitingStreak,
+  setProgramStatus,
   setTitleSignal,
 } from "./store/scanState";
 import { clearStaleBusy, markPtyOutput } from "./store/staleBusy";
@@ -86,7 +89,20 @@ import { setMenuLanguage } from "./ipc/menu";
 import { checkForUpdate } from "./ipc/update";
 import { useUpdateStore } from "./store/update";
 import { useLanguageStore } from "./store/language";
-import { initRegistry, detectNotifyProfile, detectProfile, getProfile } from "./agents/registry";
+import {
+  initRegistry,
+  detectNotifyProfile,
+  detectProfile,
+  detectProgramStatusProfile,
+  getProfile,
+} from "./agents/registry";
+import {
+  deriveProgramSignal,
+  matchesProgram,
+  programScanSignal,
+  programScanVerdict,
+} from "./agents/programStatus";
+import type { ProgramStatus } from "./components/Terminal/osc7501";
 import { deriveNotifySignal, deriveState, deriveTitleSignal, stripAnsi } from "./agents/engine";
 import {
   extractAgentIdentity,
@@ -285,6 +301,69 @@ function handleNotify(id: string, message: string) {
   }
 }
 
+// OSC 7501 狀態回報（Claude Code 回覆探測後才會送）→ store。規則見
+// agents/programStatus.ts：回報是主導來源，blocked / done / error 直接套用，
+// working 解除 waiting，之後的畫面掃描由 handleScan 依 programScanVerdict 決定
+// 還能改什麼。帶 profile 的 app 的回報兼作尚未偵測 session 的辨識。
+function handleProgramStatus(id: string, status: ProgramStatus) {
+  const store = useSessionStore.getState();
+  const sess = store.sessions.find((x) => x.id === id);
+  if (!sess) return;
+  let profileId = sess.agentId;
+  if (!profileId) {
+    const p = detectProgramStatusProfile(status.app);
+    if (!p) return;
+    store.setDetectedAgent(id, p.id, p.label);
+    profileId = p.id;
+  }
+  const profile = getProfile(profileId);
+  if (!matchesProgram(profile, status)) return;
+  const sig = deriveProgramSignal(profile, status);
+  if (!sig) return;
+  const now = Date.now();
+  // 回報代表上一個提示已經結束（被回答、取消或回合結束）：記下來，避免畫面上
+  // 殘留的同一個選單在重繪時把它復活（與 handleScan 的清除路徑同一套規則）。
+  const settlePending = () => {
+    const pendingText = sess.pendingApproval ?? sess.pendingPrompt?.text;
+    if (pendingText) markApprovalAnswered(id, pendingText, now);
+    clearHookWaiting(id);
+    resetNonWaitingStreak(id);
+  };
+  switch (sig.action) {
+    case "clear":
+      // 程式結束：狀態交還畫面掃描（agent 退回 shell 的清除路徑照常運作）。
+      clearProgramStatus(id);
+      return;
+    case "waiting":
+      setProgramStatus(id, { state: "blocked", kind: sig.kind });
+      resetNonWaitingStreak(id);
+      // hook 已經給了同一個提示（tool_name + tool_input 更精確）就不覆蓋。
+      if (hasHookWaiting(id) && sess.agentState === "waiting") return;
+      // 有 msg 才算權威提示：沒有時讓畫面掃描補上選單上方的問題行。
+      if (sig.prompt) markHookWaiting(id, now);
+      store.setAgentState(id, "waiting", sig.prompt, sig.kind);
+      return;
+    case "busy":
+      setProgramStatus(id, { state: "working" });
+      // thinking / tool 的細分交給畫面掃描；這裡只負責把 waiting / done 等
+      // 靜止狀態立刻換掉，不必等下一次掃描。
+      if (sess.agentState !== "thinking" && sess.agentState !== "tool") {
+        settlePending();
+        store.setAgentState(id, "thinking");
+      }
+      return;
+    case "done":
+    case "error":
+      setProgramStatus(id, { state: sig.action });
+      settlePending();
+      store.setAgentState(id, sig.action);
+      return;
+    case "idle":
+      setProgramStatus(id, { state: "idle" });
+      return;
+  }
+}
+
 // Hook 事件（agent://hook，見 src-tauri/src/hookserver.rs）→ 正規化 → store。
 // 官方結構化訊號：permission/stop 直接設 waiting/done（比 viewport 掃描精確且
 // 即時），usage/toolDone 更新統計。未安裝 hooks 時本函式不會被觸發，一切照舊。
@@ -382,8 +461,26 @@ function handleScan(id: string, text: string) {
     }
     for (const f of extractFilesFromText(profile, text)) store.addChangedFile(id, f);
   }
-  const derived = deriveState(profile, text, getTitleSignal(id, Date.now()));
+  // 程式自己回報的狀態（OSC 7501）優先於標題訊號：回覆探測後 Claude Code 不再
+  // 放標題 spinner，working / idle 就由它代替。
+  const program = getProgramStatus(id);
+  const derived = deriveState(
+    profile,
+    text,
+    programScanSignal(program) ?? getTitleSignal(id, Date.now()),
+  );
   if (derived.state) resetEmptyScanStreak(id);
+  if (program) {
+    const verdict = programScanVerdict(program, derived.state);
+    if (verdict === "skip") return;
+    if (verdict === "prompt") {
+      // blocked 回報沒帶 msg：用畫面上的提示行補上，類型照回報的。
+      if (derived.prompt && !hasHookWaiting(id)) {
+        store.setAgentState(id, "waiting", derived.prompt, program.kind ?? "question");
+      }
+      return;
+    }
+  }
   if (derived.state === "waiting") {
     // Just-answered prompt still on screen (TUI mid-repaint): don't resurrect
     // the prompt the user already responded to. A different prompt passes.
@@ -500,6 +597,7 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
         onSpawned={(started) => completeFolderSession(s.id, started)}
         onTitle={(title) => handleTitle(s.id, title)}
         onNotify={(message) => handleNotify(s.id, message)}
+        onProgramStatus={(status) => handleProgramStatus(s.id, status)}
         onBusy={() => useSessionStore.getState().setStatus(s.id, "busy")}
         onIdle={() => useSessionStore.getState().setStatus(s.id, "idle")}
         onExit={() => {
@@ -509,6 +607,9 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
           // 的通知）。必須在 clearApproval 之前，它需要讀死前的 agentState。
           // 刻意掛在 onExit 而非 unmount：使用者主動關 pane 不該噴中斷通知。
           useSessionStore.getState().markInterrupted(s.id);
+          // 程式被強制結束時來不及送 OSC 7501 的 clear；殘留的 working 會讓
+          // 掃描永遠以 busy 推導，所以 PTY 一死就丟掉。
+          clearProgramStatus(s.id);
           // Clear any leftover agent state so dotClass falls through to the
           // "exited" status dot (agentState takes precedence over status).
           useSessionStore.getState().clearApproval(s.id);

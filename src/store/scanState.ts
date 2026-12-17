@@ -8,12 +8,14 @@
 
 // type-only import：維持本模組可被 node 測試直接載入（無執行期依賴）。
 import type { TitleSignal } from "../agents/types";
+import type { ActiveProgramStatus } from "../agents/programStatus";
 
 const lineBuffers = new Map<string, string>();
 const nonWaitingStreaks = new Map<string, number>();
 const emptyScanStreaks = new Map<string, number>();
 const titleSignals = new Map<string, { signal: TitleSignal; at: number }>();
 const hookWaitingAt = new Map<string, number>();
+const programStatuses = new Map<string, ActiveProgramStatus>();
 
 /** 殘餘半行長度上限：長時間無換行的輸出不能讓 buffer 無限成長。 */
 export const LINE_BUFFER_MAX = 4000;
@@ -134,6 +136,23 @@ export function isHookWaitingFresh(sessionId: string, now: number): boolean {
   return at !== undefined && now - at <= HOOK_WAITING_GRACE_MS;
 }
 
+/**
+ * 記錄程式最新的 OSC 7501 回報（見 agents/programStatus.ts）。不設 TTL：
+ * 協定的回報只在狀態改變時送一次，不像標題 spinner 會一直刷新；程式正常結束
+ * 會送 clear，PTY 死掉則由 onExit 清除。
+ */
+export function setProgramStatus(sessionId: string, status: ActiveProgramStatus): void {
+  programStatuses.set(sessionId, status);
+}
+
+export function getProgramStatus(sessionId: string): ActiveProgramStatus | undefined {
+  return programStatuses.get(sessionId);
+}
+
+export function clearProgramStatus(sessionId: string): void {
+  programStatuses.delete(sessionId);
+}
+
 /** Forget the session's buffers (session close / housekeeping). */
 export function clearScanState(sessionId: string): void {
   lineBuffers.delete(sessionId);
@@ -141,4 +160,5 @@ export function clearScanState(sessionId: string): void {
   emptyScanStreaks.delete(sessionId);
   titleSignals.delete(sessionId);
   hookWaitingAt.delete(sessionId);
+  programStatuses.delete(sessionId);
 }
