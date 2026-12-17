@@ -73,6 +73,15 @@ export function detectProfile(text: string): AgentProfile | null {
   return null;
 }
 
+/** 從 OSC 7501 回報的 `app=` 偵測 agent（完全相等比對）。 */
+export function detectProgramStatusProfile(app: string | undefined): AgentProfile | null {
+  if (!app) return null;
+  for (const p of profiles.values()) {
+    if (p.programStatus?.app === app) return p;
+  }
+  return null;
+}
+
 /**
  * 從 OSC 9 通知訊息偵測 agent：waiting 前綴（如 "Approval requested"）夠
  * 特異，可兼作尚未偵測 session 的辨識；其他通知訊息（任意文字）不做偵測。

@@ -476,6 +476,11 @@ check(
   "claude 盲文 spinner 標題 → busy",
   deriveTitleSignal(claude, "⠐ Create hello.txt file with hi content") === "busy",
 );
+// 2.1.351（Windows 實測）的 spinner 改成圓形四分字元，舊的只認盲文會漏掉。
+check("claude ◐ spinner 標題 → busy", deriveTitleSignal(claude, "◐ Claude Code") === "busy");
+check("claude ◑ spinner 標題 → busy", deriveTitleSignal(claude, "◑ Bash probe.txt write test") === "busy");
+check("claude ◓ spinner 標題 → busy", deriveTitleSignal(claude, "◓ task") === "busy");
+check("claude 實心圓 ● 不是 spinner", deriveTitleSignal(claude, "● task") === undefined);
 check("claude ✳ 標題 → rest", deriveTitleSignal(claude, "✳ Claude Code") === "rest");
 check("claude 空標題（退出）→ 無訊號", deriveTitleSignal(claude, "") === undefined);
 check(

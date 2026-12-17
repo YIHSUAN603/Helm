@@ -24,6 +24,7 @@ import { openExternalUrl } from "../../ipc/opener";
 import { resolveXtermTheme, useThemeStore } from "../../store/theme";
 import { decodeOsc52 } from "./osc52";
 import { decodeOsc9 } from "./osc9";
+import { decodeOsc7501, OSC7501_PROBE_REPLY, type ProgramStatus } from "./osc7501";
 import { attachRenderer, repaintAfterFontChange } from "./renderer";
 import { buildTermOptions } from "./termOptions";
 import { canFit } from "./fitGuard";
@@ -81,6 +82,8 @@ interface TerminalProps {
   onTitle?: (title: string) => void;
   /** OSC 9 桌面通知序列（Codex tui.notifications 等）的訊息本文。 */
   onNotify?: (message: string) => void;
+  /** OSC 7501 狀態回報（Claude Code 等程式自己回報的 working / blocked / done）。 */
+  onProgramStatus?: (status: ProgramStatus) => void;
   onBusy?: () => void;
   onIdle?: () => void;
   onExit?: () => void;
@@ -131,6 +134,7 @@ function TerminalImpl({
   streamEnabled,
   onTitle,
   onNotify,
+  onProgramStatus,
   onBusy,
   onIdle,
   onExit,
@@ -151,13 +155,15 @@ function TerminalImpl({
   const bgImageActive = useSettingsStore((s) => !!s.backgroundImage);
 
   const cbRef = useRef({
-    onTitle, onNotify, onBusy, onIdle, onExit, onSpawnError, onSpawned, onScan, onStream,
+    onTitle, onNotify, onProgramStatus, onBusy, onIdle, onExit, onSpawnError, onSpawned,
+    onScan, onStream,
   });
   // Latest-ref 模式（刻意在 render 期同步更新）：PTY 事件可能在 render 與
   // effect flush 之間到達，改在 effect 內指派會讀到過期 callback。
   // eslint-disable-next-line react-hooks/refs
   cbRef.current = {
-    onTitle, onNotify, onBusy, onIdle, onExit, onSpawnError, onSpawned, onScan, onStream,
+    onTitle, onNotify, onProgramStatus, onBusy, onIdle, onExit, onSpawnError, onSpawned,
+    onScan, onStream,
   };
 
   // Renderer: xterm 5.x + the canvas addon (DOM renderer as fallback). xterm
@@ -281,6 +287,21 @@ function TerminalImpl({
     const oscDisposable = term.parser.registerOscHandler(9, (data) => {
       const text = decodeOsc9(data);
       if (text !== null) cbRef.current.onNotify?.(text);
+      return true;
+    });
+
+    // OSC 7501（Program Status Protocol）：程式先送 `?` 探測，終端機原樣回覆才
+    // 算支援，之後程式才會回報狀態（Claude Code 2.1.351 實測不回覆就完全不送）。
+    // 探測對任何程式都回覆：Helm 本來就處理得了這個協定；要不要採用某則回報由
+    // onProgramStatus 依 profile 決定。回覆不是使用者輸入（isUserInput=false），
+    // 不該讓 session 被當成「已使用」。
+    const osc7501Disposable = term.parser.registerOscHandler(7501, (data) => {
+      const status = decodeOsc7501(data);
+      if (status === "probe") {
+        void ptyWrite(id, OSC7501_PROBE_REPLY, false);
+      } else if (status) {
+        cbRef.current.onProgramStatus?.(status);
+      }
       return true;
     });
 
@@ -554,6 +575,7 @@ function TerminalImpl({
       titleDisposable.dispose();
       oscDisposable.dispose();
       osc52Disposable.dispose();
+      osc7501Disposable.dispose();
       bufferDisposable.dispose();
       dataDisposable.dispose();
       stopTrackingInput();
