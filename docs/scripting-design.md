@@ -1,0 +1,282 @@
+# Helm 腳本控制設計稿（helm-ctl）
+
+> 狀態：草案，尚未實作 · 最後更新 2026-12-17
+
+讓在 Helm 終端機裡跑的腳本（以及 agent 本身）可以查詢 session 狀態、開 session、送指令、回應審批。介面是一支命令列程式 `helm-ctl`：
+
+```sh
+helm-ctl list --json
+id=$(helm-ctl new --workspace api --launcher claude-code)
+helm-ctl send "$id" "跑測試並修掉失敗的項目" --enter --wait done --timeout 1800
+helm-ctl approve "$id" --seq 7
+```
+
+## 0. 範圍與不可違反的界線
+
+已決定的範圍：
+
+| 項目 | 決定 |
+|---|---|
+| 用途 | 操作 session、查詢狀態、審批自動化 |
+| 誰能呼叫 | **只限 Helm 內的終端機**（外部程式拿不到 token） |
+| 介面 | `helm-ctl` 子指令（腳本不必處理 port、token、HTTP） |
+| v1 不做 | 事件訂閱串流、外部程式呼叫、讀取畫面內容（見 §9） |
+
+三條界線，全部寫成純函式並用測試鎖住，不靠呼叫端自律：
+
+1. **呼叫者身分由 token 決定，不接受自行宣稱。** 每個 PTY 有自己的 token，server 從 token 反查是哪個 session 在呼叫。
+2. **腳本不能透過 Helm 核准自己所屬 agent 的審批**：包括它直接或間接建立的 session，以及它曾送過輸入的 session（§4.4）。審批的意義在於有人類把關，agent 一旦能替自己按 Approve，這道關卡就等於不存在。
+3. **控制類與審批類指令預設關閉**，而且每一次執行都記進通知中心。唯讀指令預設開啟。
+
+## 1. 為什麼另做一支 `helm-ctl`，不沿用 `helm` 主程式
+
+直覺做法是讓 `helm ctl list` 走主程式，但有三個問題：
+
+- **release 版沒有 stdout。** `main.rs` 在 release 版設定 `windows_subsystem = "windows"`，屬於 GUI 子系統，`$(helm ctl list)` 抓不到任何輸出，cmd 也不會等它跑完。
+- **會被 single-instance 攔下。** release 版第一個註冊的 plugin 就是 single-instance，第二個行程的 argv 會被轉成 `app://open-folder`，然後行程直接結束。
+- **名稱衝突。** `helm` 已經是 Kubernetes Helm 的指令名稱，Homebrew cask 因此改叫 `helm-terminal`（見 README）。
+
+做法：
+
+- 另寫一支 console 程式 `helm-ctl`，放在獨立的 crate `src-tauri/ctl/`（設為 workspace member）。依賴只有 `std::net::TcpStream` 和 `serde_json`，不引入 tauri，執行檔維持很小。
+- 透過 Tauri 的 `bundle.externalBin` 當 sidecar 一起打包，和主程式放在同一個目錄。
+- `pty_spawn` 時，把 sidecar 所在的目錄**加到該 PTY 的 `PATH` 最前面**。所以只有 Helm 開出來的終端機找得到 `helm-ctl`：不改安裝器、不寫系統 PATH，也符合「只限 Helm 內」的範圍。
+  - Windows 的環境變數 key 不分大小寫（實際名稱是 `Path`），要用既有的 case-insensitive 邏輯處理。
+  - 順序：先套用 workspace recipe 的 env，再把目錄加到 PATH 前面。所以 recipe 改了 PATH，`helm-ctl` 仍然找得到。PATH **不列為保留 key**，使用者依然可以自己調整。
+
+## 2. 通訊與身分
+
+### 2.1 Token
+
+- 每個 PTY 在 spawn 時產生一組自己的 `HELM_CTL_TOKEN`（32 bytes 亂數，產生方式同 `hookserver::generate_token`），由 Rust 端記錄 token → session id 的對應。PTY 結束（EOF 或 `pty_kill`）時移除這筆對應。
+- **不共用 `HELM_EVENT_TOKEN`**，原因有兩個：hook token 全域只有一組，無法分辨是誰在呼叫；分開之後，其中一組外洩也不會牽連另一組。
+- 重啟後還原的 session，id 不變，但 PTY 是新開的，所以會拿到新 token，舊 token 自然失效。
+- `HELM_CTL_TOKEN` 加入 `RESERVED_ENV_KEYS`（TS 的 `workspaceGroups.ts` 和 Rust 的 `pty.rs` 兩邊都要加），recipe 不能覆寫。
+- 設定裡的「啟用 helm-ctl」總開關關閉時，新開的 PTY 不注入 token，也不加 PATH（透過 `SpawnOptions` 傳一個旗標）。
+
+### 2.2 傳輸
+
+沿用 hook server 的 listener（同一個 port，只綁 127.0.0.1），新增路徑 `/ctl`。兩者的規則刻意不同：
+
+| | `/hook` | `/ctl` |
+|---|---|---|
+| 回應 | 一律回 200 空內容（hook 程序絕不能因為 Helm 而失敗） | 回真正的狀態碼和 JSON |
+| Token header | `X-Helm-Token`（全域） | `X-Helm-Ctl-Token`（各 session 一組） |
+| 處理方式 | 在 listener 執行緒上同步處理 | 驗完 token 後交給另一條執行緒（要等前端回覆，不能卡住 hook） |
+
+驗證 token 的理由和 hook 相同：只收 POST 加自訂 header，網頁的 CORS 預檢一定失敗；先驗 token 再讀 body。
+
+請求和回應的格式：
+
+```jsonc
+// POST /ctl
+{ "v": 1, "cmd": "send", "args": { "target": "3f2a", "text": "npm test", "enter": true } }
+
+// 成功
+{ "ok": true, "result": { ... } }
+// 失敗
+{ "ok": false, "error": { "code": "not_found", "message": "沒有符合 3f2a 的 session" } }
+```
+
+### 2.3 Rust 和前端之間的橋接
+
+session 的狀態放在前端的 Zustand 裡，Rust 端並不知道。所以每個請求都要轉給前端處理：
+
+```
+helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id → 產生 reqId
+                     │  emit ctl://request { reqId, caller, cmd, args }
+                     ▼
+               前端 handleCtlRequest（src/ctl/handler.ts）
+                     │  invoke ctl_reply { reqId, response }
+                     ▼
+            ctl.rs：用 reqId 找到等待中的 channel → 回 HTTP
+```
+
+- 一般指令逾時 5 秒：前端沒有回覆（例如正在熱重載或尚未 bootstrap）就回 `unavailable`。
+- `wait` 是長輪詢，單次最多等 60 秒；CLI 會帶著上一次的 `after` 自動續等，直到符合條件或 `--timeout` 到期（§4.2）。
+- 同時等待中的請求最多 16 個，超過就回 `busy`，避免失控的腳本把執行緒耗光。
+- body 上限 64 KB，`send` 的文字上限也由此決定。
+
+## 3. 指定 session
+
+`<target>` 可以是：
+
+| 寫法 | 意義 |
+|---|---|
+| 完整 id | 也就是 `HELM_SESSION_ID` |
+| 唯一前綴（至少 4 個字元） | 同 git 的短 hash；有多個符合時回 `ambiguous` |
+| `@self` | 呼叫者自己所在的 session |
+| `@active` | 使用者目前正在看的 session |
+
+**刻意不支援用標題指定。** Claude Code 每次 spinner 轉動都會改寫標題，用標題比對結果不穩定。
+
+解析邏輯寫成純函式 `resolveTarget(sessions, ref, callerId)`，放在 `src/ctl/resolveTarget.ts`，用 node 測試。
+
+## 4. 指令
+
+### 4.1 指令一覽
+
+| 指令 | 等級 | 說明 |
+|---|---|---|
+| `list [--workspace W]` | 唯讀 | 列出 session |
+| `get <target>` | 唯讀 | 單一 session 的詳細資料 |
+| `wait <target> --until <條件> [--after N] [--timeout 秒]` | 唯讀 | 阻塞直到條件成立 |
+| `workspaces` | 唯讀 | 列出 workspace（id、名稱、資料夾） |
+| `new [--workspace W] [--cwd DIR] [--launcher ID] [--title T] [--no-recipe] [--focus]` | 控制 | 開新 session，印出 id |
+| `split <target> --right\|--down [--launcher ID] [--focus]` | 控制 | 分割 target，印出新 session 的 id |
+| `send <target> <文字\|-> [--enter] [--paste] [--wait <條件>]` | 控制 | 把文字寫進 PTY |
+| `rename <target> <標題>` | 控制 | 等同使用者改名（會鎖定標題） |
+| `focus <target>` | 控制 | 切換到該 session |
+| `close <target>` | 控制 | 關閉 session（PTY 會被結束） |
+| `approve <target> [--seq N]` / `reject <target> [--seq N]` | 審批 | 回應工具審批 |
+
+所有指令都支援 `--json`。沒加時輸出給人看的格式；加了則輸出穩定的 JSON 結構，腳本請用這個。
+
+### 4.2 查詢：`list`／`get`／`wait`
+
+公開欄位採**白名單**，由純函式 `toPublicSession(session)` 產生：
+
+```jsonc
+{
+  "id": "3f2a…", "title": "api", "active": false, "restored": false,
+  "workspace": { "id": "…", "name": "api" }, "cwd": "C:\\repo\\api",
+  "agent": { "id": "claude-code", "label": "Claude Code" },   // 沒偵測到 agent 時為 null
+  "state": "waiting", "stateSince": 1734400000000, "stateSeq": 42,
+  "stalled": false,
+  "prompt": { "kind": "approval", "text": "Bash: npm test", "seq": 7 }, // 沒有提示時為 null
+  "usage": { "cost": 0.42, "tokensIn": 1200, "tokensOut": 800, "contextLeftPercent": 61 }
+}
+```
+
+**刻意不輸出** `env`（recipe 裡可能放了密鑰）、`note`、`goal`、`lastReply` 和 `changedFiles`。理由見 §9 的「讀取畫面內容」。
+
+**`wait` 的競態問題。** 最常見的寫法是 `send` 之後接著 `wait --until done`。但送出指令的當下，session 可能還停在上一輪的 `done`，`wait` 會立刻返回。解法：
+
+- 每個 session 有一個執行期的 `stateSeq`，`agentState` 每改變一次就加 1。同時記錄 `lastEntered[state] = seq`，也就是最近一次進入各狀態時的 seq。這些資料都不持久化。
+- `wait --until done --after N` 的意思是「`lastEntered.done > N` 才算成立」。這樣比對的是有沒有發生過這個邊緣，而不是此刻的狀態，所以就算狀態一閃即逝、或是剛好落在兩次長輪詢之間，都不會漏掉。
+- `send --wait done` 是簡寫：送出前先讀 `stateSeq`，送出後自動帶著 `--after` 去等。
+- 沒給 `--after` 時，只要目前狀態已經符合就立即返回。
+
+`--until` 可用的條件：`done`、`error`、`finished`（`done`、`error` 或 PTY 結束）、`waiting`、`idle`（目前不在 busy，判斷沿用 `isBusyState`）、`exit`。條件判斷寫成純函式 `matchesWait(cond, view, after)`。
+
+### 4.3 控制：`new`／`split`／`send`／`rename`／`focus`／`close`
+
+- **預設不搶焦點。** 腳本不該把使用者正在看的畫面切走。`new`／`split` 預設不切換 active session，加 `--focus` 才切換。現有的 `newSession` 和 `splitPane` 都會順帶改變焦點，需要多加一個 `{ focus }` 選項。
+- **`new` 的 workspace 規則和 UI 的新增 session 一致**：資料夾和 recipe 一樣以快照方式寫入新 session。`new` 算是「明確的新增 session」路徑，所以 recipe 的 `command` 會執行；有給 `--launcher` 時改跑 launcher（同 UI 的規則），加 `--no-recipe` 則完全不跑。`env` 一律套用。
+- **`--cwd` 指到不存在的目錄時直接報錯**，不像還原流程那樣退回 `$HOME`。腳本應該明確失敗，而不是讓 agent 在錯的 repo 裡啟動。
+- **`send`** 和 launcher 走同一條寫入路徑（`ptyWrite`）。`-` 表示從 stdin 讀入；`--enter` 在結尾補 `\r`；`--paste` 會用 bracketed paste（`ESC[200~ … ESC[201~`）包起來，讓多行文字送進 agent TUI 時不會一碰到換行就提前送出。
+- **`close @self`** 允許執行，但呼叫者會在收到回應之前就被結束，文件要寫清楚這一點。
+
+### 4.4 審批：`approve`／`reject`
+
+直接包裝既有的 `respondApproval`，所以 `markApprovalAnswered`、`clearNotifyDedupe` 等副作用和按 ApprovalPanel 完全一樣。前置條件全部不符就回錯誤，不會「盡量試試看」：
+
+- target 必須處於 `waiting` 且 `kind = approval`。`question`／`plan` 回 `not_approval`，原因和 ApprovalPanel 不顯示 Approve 按鈕相同：一鍵回應會直接選中第一個選項。
+- `--seq N`：每出現一個新的提示，`prompt.seq` 就加 1。如果腳本看到提示之後、送出核准之前提示已經換了，就回 `stale`。這可以避免「看到 A、核准了 B」的狀況。正式腳本都應該帶上 `--seq`。
+- 被 profile 的 `states.ignore` 排除的提示（例如 Claude Code 的「trust this folder」）本來就不會變成 approval，所以 `approve` 不會碰到。
+
+**影響範圍規則（界線 2 的實作）。** 每個 session 有一個執行期的集合 `influencedBy`，不持久化，只增不減：
+
+- `new`／`split` 開出的子 session：`influencedBy(子) = {呼叫者} ∪ influencedBy(呼叫者)`
+- `send` 送進 target：`influencedBy(target) ∪= {呼叫者} ∪ influencedBy(呼叫者)`
+
+如果 `target = 呼叫者`，或 target ∈ `influencedBy(呼叫者)`，就拒絕 `approve`／`reject`；如果 target 有偵測到 agent，同樣拒絕 `send`。錯誤碼是 `self_influence`。這條規則能擋下以下繞路：
+
+| 繞路方式 | 為什麼會被擋 |
+|---|---|
+| agent 在 A 的背景程序裡執行 `helm-ctl approve @self` | target = 呼叫者 |
+| A 開出 C，再叫 C 去核准 A | `influencedBy(C) ∋ A` |
+| A 對使用者原有的 session B 送 `helm-ctl approve A` | `send` 讓 `influencedBy(B) ∋ A` |
+
+反方向是允許的：A 可以核准自己開出的 C。這是 orchestrator 管理 worker 的典型用法，而且必須由使用者自己打開審批開關（§5）才會生效。
+
+**這條規則保證不到的事**：它只管透過 Helm 的路徑。agent 如果用 Helm 以外的方式繞過（例如直接修改 CLI 自己的權限設定），不在這份設計的範圍內。
+
+### 4.5 稽核
+
+每一次控制或審批動作都會寫進通知中心和 `events.jsonl`，例如：「`api` 透過 helm-ctl 核准了 `worker-2`：Bash: npm test」。這類紀錄**不發桌面通知**。
+
+`NotifyKind` 由 `NOTIFY_TOGGLE_KEYS` 窮舉檢查，新增 `script` 這個 kind 時編譯器會強制補上對應項目。這一項要對應到「永不發桌面通知」，不能沿用其他 kind 的預設值。
+
+## 5. 設定
+
+設定對話框新增「腳本控制」區塊：
+
+| 開關 | 預設 | 效果 |
+|---|---|---|
+| 啟用 helm-ctl | 開 | 關閉後，新開的 PTY 不注入 token、不加 PATH（已在跑的 PTY 不受影響） |
+| 允許腳本控制 session | **關** | `new`／`split`／`send`／`rename`／`focus`／`close` |
+| 允許腳本回應審批 | **關** | `approve`／`reject` |
+
+後兩項在**收到請求時**由前端判斷，改了立即生效。被設定擋下時回錯誤碼 `disabled`，訊息會指出要去開哪一個開關。授權判斷寫成純函式 `authorize(cmd, caller, target, settings, influence)`。
+
+## 6. 輸出與 exit code
+
+| exit code | 意義 | 錯誤碼 |
+|---|---|---|
+| 0 | 成功；`wait` 等到條件成立 | |
+| 1 | 其他錯誤 | `bad_request` 等 |
+| 2 | 用法錯誤（參數不對） | |
+| 3 | 找不到 session，或 target 有歧義 | `not_found`、`ambiguous`、`gone` |
+| 4 | 被拒絕 | `disabled`、`self_influence`、`not_approval`、`stale` |
+| 5 | `wait` 逾時 | `timeout` |
+| 6 | 連不上 Helm：沒有 token（不在 Helm 終端機內）、Helm 已經關閉或前端沒有回應 | `unavailable`、`busy` |
+
+沒有 `HELM_CTL_TOKEN` 時印出：「helm-ctl 只能在 Helm 的終端機裡使用」，並以 6 結束。
+
+## 7. 程式結構
+
+**Rust**
+
+| 檔案 | 內容 |
+|---|---|
+| `src-tauri/src/ctl.rs`（新增） | token 對應表、等待中請求表（reqId → channel）、`ctl_reply` 指令、`/ctl` 的驗證和解析 |
+| `src-tauri/src/hookserver.rs` | 依路徑把 `/ctl` 轉給 `ctl.rs`（交給另一條執行緒處理） |
+| `src-tauri/src/pty.rs` | 產生並注入 `HELM_CTL_TOKEN`、PATH 加目錄、PTY 結束時註銷 token、保留 key |
+| `src-tauri/src/lib.rs` | 註冊 `ctl_reply`、manage 對應表 |
+| `src-tauri/ctl/`（新增 crate） | `helm-ctl`：參數解析（純函式，cargo 測試）、HTTP client、輸出格式 |
+| `tauri.conf.json` | `bundle.externalBin`；外加建置腳本產生 Tauri 要求的 `helm-ctl-<target-triple>` 檔名，`tauri dev` 也要先建好這支 sidecar |
+
+**前端**（純函式全部用 node 測試）
+
+| 檔案 | 內容 |
+|---|---|
+| `src/ipc/ctl.ts` | 監聽 `ctl://request`、包裝 `ctlReply` |
+| `src/ctl/protocol.ts` | 請求版本、指令和參數驗證 |
+| `src/ctl/resolveTarget.ts` | §3 |
+| `src/ctl/sessionView.ts` | `toPublicSession` 白名單 |
+| `src/ctl/waitFor.ts` | `matchesWait` 和 `stateSeq`／`lastEntered` 的記帳規則 |
+| `src/ctl/influence.ts` | `influencedBy` 的閉包更新 |
+| `src/ctl/authorize.ts` | 等級、設定、影響範圍的判斷 |
+| `src/ctl/handler.ts` | 副作用：呼叫 `actions.ts`、`ptyWrite`、`respondApproval`，寫稽核紀錄 |
+| `src/commands/actions.ts` | `newSession`／`splitPane` 加上 `{ focus, cwd, title, recipe }` 選項 |
+| `src/store/sessions.ts` | `setAgentState` 遞增 `stateSeq`、記錄 `lastEntered`；新提示遞增 `prompt.seq` |
+
+`stateSeq`、`prompt.seq`、`influencedBy` 都是執行期資料，不寫進快照，理由和 `agentState` 不持久化相同。
+
+**E2E**：`tests/e2e/test_ctl.py`，比照 `test_program_status.py` 用 PTY 替身，驗證「在 pane 裡執行 `helm-ctl` → 前端處理 → 回到 stdout」整條接線，以及 `self_influence` 確實擋得下來。
+
+## 8. 分階段
+
+| 階段 | 內容 | 完成時能驗證的事 |
+|---|---|---|
+| 1 | sidecar 打包和 PATH 注入、per-session token、`/ctl` 橋接、`list`／`get`／`workspaces`／`wait`、總開關 | 打包、身分辨識、長輪詢整條管線；三個平台都找得到 `helm-ctl` |
+| 2 | `new`／`split`／`send`／`rename`／`focus`／`close`、`influencedBy`、稽核、控制開關 | 腳本開 worker 並等它完成 |
+| 3 | `approve`／`reject`、`prompt.seq`、`self_influence` 審批規則、審批開關 | orchestrator 核准 worker；agent 無法核准自己 |
+
+第一階段先把風險最高的部分做掉：sidecar 打包（Windows 和 macOS ad hoc 簽章）以及橋接的執行緒模型。後兩個階段主要是在前端增加指令。
+
+## 9. v1 不做的事
+
+- **外部程式呼叫。** 之後如果要做，可以把 token 寫進 app config 目錄的檔案（只有使用者本人可讀），再加一個設定開關。協定和指令都不用改。
+- **事件訂閱串流。** `wait` 已經涵蓋「等某件事發生」這個最常見的需求。
+- **讀取畫面或 scrollback（類似 tmux 的 `capture-pane`）。** 很實用，但會讓任何 session 裡的 agent 讀到其他 session 的畫面，可能包含密鑰或其他專案的程式碼。基於同一個理由，§4.2 的白名單也排除了 `lastReply` 和 `note`。
+- **具名按鍵**（例如 `C-c`、方向鍵）。v1 的 `send` 只送原樣文字。
+- **版面調整**（resize、zoom、調整群組）。
+
+## 10. 已決定事項（2026-12-17）
+
+1. **`send` 算使用者輸入**：呼叫 `ptyWrite` 時使用 `isUserInput = true`，等同使用者打字。實作時要確認它對「剛開的空 session」判斷（`initialSessionTracker`）沒有副作用。
+2. **orchestrator 可以核准自己開出的子 session**（§4.4），不另加開關。只有在「允許腳本回應審批」打開時才會生效。子核准父、核准自己，一律禁止。
+3. **sidecar 在 macOS 的簽章**留到第一階段實作時實測：`externalBin` 會不會一起被 ad hoc 簽章，以及 cask 移除 quarantine 時能不能涵蓋到它。有問題再回報決定。
+4. **名稱定為 `helm-ctl`**。
