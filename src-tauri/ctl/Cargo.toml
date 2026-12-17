@@ -1,0 +1,25 @@
+[package]
+name = "helm-ctl"
+# 跟主程式 helm 的版號一致：helm-ctl 和 Helm 一起打包發佈，`helm-ctl --version`
+# 應該等於使用者看到的 Helm 版本。
+version = "0.25.0"
+description = "Command-line control for Helm, usable only from inside a Helm terminal"
+authors = ["Aries Chao"]
+edition = "2021"
+publish = false
+
+# lib + bin：邏輯全部放在 lib，整合測試（tests/）才能直接呼叫 client 和 wait 迴圈，
+# 不必啟動執行檔。target/debug/helm-ctl(.exe) 會被 tauri-build 的 externalBin
+# 複製覆寫（見 ../build.rs），測試若去執行那個檔案，結果會取決於建置順序。
+[lib]
+name = "helm_ctl"
+path = "src/lib.rs"
+
+[[bin]]
+name = "helm-ctl"
+path = "src/main.rs"
+
+# 刻意只依賴 serde_json：不引入 tauri／clap／HTTP client，讓這支 sidecar 維持很小，
+# 也不會跟著主程式的依賴升級一起變動。
+[dependencies]
+serde_json = "1"

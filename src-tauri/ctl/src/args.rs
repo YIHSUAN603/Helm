@@ -1,0 +1,944 @@
+//! 命令列參數解析（純函式，見 docs/scripting-design.md §11.6）。
+//!
+//! 刻意手寫而不用 clap：helm-ctl 是隨 Helm 打包的 sidecar，依賴越少越好，
+//! 而語法只有十幾個子指令，手寫的解析反而比較好用測試鎖住每一條規則。
+
+use std::fmt;
+
+/// `wait --until` 和 `send --wait` 可用的條件（§11.4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitCond {
+    Done,
+    Error,
+    Finished,
+    Waiting,
+    Idle,
+    Exit,
+}
+
+impl WaitCond {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WaitCond::Done => "done",
+            WaitCond::Error => "error",
+            WaitCond::Finished => "finished",
+            WaitCond::Waiting => "waiting",
+            WaitCond::Idle => "idle",
+            WaitCond::Exit => "exit",
+        }
+    }
+
+    fn parse(value: &str) -> Option<WaitCond> {
+        Some(match value {
+            "done" => WaitCond::Done,
+            "error" => WaitCond::Error,
+            "finished" => WaitCond::Finished,
+            "waiting" => WaitCond::Waiting,
+            "idle" => WaitCond::Idle,
+            "exit" => WaitCond::Exit,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitDir {
+    Right,
+    Down,
+}
+
+impl SplitDir {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SplitDir::Right => "right",
+            SplitDir::Down => "down",
+        }
+    }
+}
+
+/// `send` 要送的文字：命令列上的字串，或 `-`（從 stdin 讀入）。
+/// 解析階段不讀 stdin，維持純函式；真正讀取在執行階段（而且要先確認身在 Helm 裡）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendText {
+    Literal(String),
+    Stdin,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    List {
+        workspace: Option<String>,
+    },
+    Get {
+        target: String,
+    },
+    Workspaces,
+    Wait {
+        target: String,
+        until: WaitCond,
+        after: Option<u64>,
+        /// 整體逾時（毫秒）；`None` 表示不限時。
+        timeout_ms: Option<u64>,
+    },
+    New {
+        workspace: Option<String>,
+        cwd: Option<String>,
+        launcher: Option<String>,
+        title: Option<String>,
+        recipe: bool,
+        focus: bool,
+    },
+    Split {
+        target: String,
+        dir: SplitDir,
+        launcher: Option<String>,
+        focus: bool,
+    },
+    Send {
+        target: String,
+        text: SendText,
+        enter: bool,
+        paste: bool,
+        wait: Option<WaitCond>,
+        timeout_ms: Option<u64>,
+    },
+    Rename {
+        target: String,
+        title: String,
+    },
+    Focus {
+        target: String,
+    },
+    Close {
+        target: String,
+    },
+    Approve {
+        target: String,
+        seq: Option<u64>,
+    },
+    Reject {
+        target: String,
+        seq: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Invocation {
+    Help,
+    Version,
+    Run { command: Command, json: bool },
+}
+
+/// 用法錯誤（exit 2）。`command` 用來只印出那一個子指令的語法，而不是整份說明。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageError {
+    pub message: String,
+    pub command: Option<&'static str>,
+}
+
+impl fmt::Display for UsageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// 每個子指令的語法行，與 §11.6 逐字對應；用法錯誤時只印出出錯的那一行。
+pub const SYNTAX: &[(&str, &str)] = &[
+    ("list", "helm-ctl list [--workspace W] [--json]"),
+    ("get", "helm-ctl get <target> [--json]"),
+    ("workspaces", "helm-ctl workspaces [--json]"),
+    (
+        "wait",
+        "helm-ctl wait <target> --until <cond> [--after N] [--timeout SEC] [--json]",
+    ),
+    (
+        "new",
+        "helm-ctl new [--workspace W] [--cwd DIR] [--launcher ID] [--title T] [--no-recipe] [--focus] [--json]",
+    ),
+    (
+        "split",
+        "helm-ctl split <target> (--right | --down) [--launcher ID] [--focus] [--json]",
+    ),
+    (
+        "send",
+        "helm-ctl send <target> (<text> | -) [--enter] [--paste] [--wait <cond>] [--timeout SEC] [--json]",
+    ),
+    ("rename", "helm-ctl rename <target> <title>"),
+    ("focus", "helm-ctl focus <target>"),
+    ("close", "helm-ctl close <target>"),
+    ("approve", "helm-ctl approve <target> [--seq N]"),
+    ("reject", "helm-ctl reject <target> [--seq N]"),
+];
+
+pub fn syntax_of(command: &str) -> Option<&'static str> {
+    SYNTAX
+        .iter()
+        .find(|(name, _)| *name == command)
+        .map(|(_, line)| *line)
+}
+
+/// 選項的種類：旗標（不帶值）或要帶一個值。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arity {
+    Flag,
+    Value,
+}
+
+/// 每個子指令接受的選項。`--json` 所有指令都接受（§4.1「所有指令都支援 `--json`」），
+/// 所以不列在這裡、另外處理。
+fn allowed_options(command: &str) -> &'static [(&'static str, Arity)] {
+    use Arity::*;
+    match command {
+        "list" => &[("--workspace", Value)],
+        "wait" => &[("--until", Value), ("--after", Value), ("--timeout", Value)],
+        "new" => &[
+            ("--workspace", Value),
+            ("--cwd", Value),
+            ("--launcher", Value),
+            ("--title", Value),
+            ("--no-recipe", Flag),
+            ("--focus", Flag),
+        ],
+        "split" => &[
+            ("--right", Flag),
+            ("--down", Flag),
+            ("--launcher", Value),
+            ("--focus", Flag),
+        ],
+        "send" => &[
+            ("--enter", Flag),
+            ("--paste", Flag),
+            ("--wait", Value),
+            ("--timeout", Value),
+        ],
+        "approve" | "reject" => &[("--seq", Value)],
+        _ => &[],
+    }
+}
+
+/// 拆好的參數：位置參數依序保留，選項以「最後一次出現的值」為準。
+struct Parsed {
+    positionals: Vec<String>,
+    options: Vec<(&'static str, Option<String>)>,
+    json: bool,
+}
+
+impl Parsed {
+    fn flag(&self, name: &str) -> bool {
+        self.options.iter().any(|(n, _)| *n == name)
+    }
+
+    fn value(&self, name: &str) -> Option<String> {
+        self.options
+            .iter()
+            .rev()
+            .find(|(n, _)| *n == name)
+            .and_then(|(_, v)| v.clone())
+    }
+}
+
+fn usage(command: &'static str, message: impl Into<String>) -> UsageError {
+    UsageError {
+        message: message.into(),
+        command: Some(command),
+    }
+}
+
+/// 拆解子指令後面的參數。
+///
+/// - 選項可以出現在位置參數之間，也可以寫成 `--opt=value`。
+/// - `--` 之後一律視為位置參數，讓 `send` 能送出以 `-` 開頭的文字。
+/// - 單獨的 `-` 是位置參數（`send` 的「從 stdin 讀入」）。
+fn split_args(command: &'static str, rest: &[String]) -> Result<Parsed, UsageError> {
+    let allowed = allowed_options(command);
+    let mut parsed = Parsed {
+        positionals: Vec::new(),
+        options: Vec::new(),
+        json: false,
+    };
+    let mut i = 0;
+    let mut only_positionals = false;
+    while i < rest.len() {
+        let arg = &rest[i];
+        i += 1;
+        if only_positionals || arg == "-" || !arg.starts_with('-') {
+            parsed.positionals.push(arg.clone());
+            continue;
+        }
+        if arg == "--" {
+            only_positionals = true;
+            continue;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+            _ => (arg.as_str(), None),
+        };
+        if name == "--json" {
+            if inline.is_some() {
+                return Err(usage(command, "--json 不接受參數值"));
+            }
+            parsed.json = true;
+            continue;
+        }
+        let Some(&(static_name, arity)) = allowed.iter().find(|(n, _)| *n == name) else {
+            return Err(usage(command, format!("{command} 不認得選項 {name}")));
+        };
+        match arity {
+            Arity::Flag => {
+                if inline.is_some() {
+                    return Err(usage(command, format!("{static_name} 不接受參數值")));
+                }
+                parsed.options.push((static_name, None));
+            }
+            Arity::Value => {
+                let value = match inline {
+                    Some(v) => v,
+                    None => {
+                        // 值本身不能是另一個選項：`--title --focus` 多半是漏打了標題，
+                        // 默默把 "--focus" 當成標題只會讓錯誤更難發現。
+                        match rest.get(i) {
+                            Some(v) if !(v.starts_with("--") && v.len() > 2) => {
+                                i += 1;
+                                v.clone()
+                            }
+                            _ => return Err(usage(command, format!("{static_name} 需要一個值"))),
+                        }
+                    }
+                };
+                parsed.options.push((static_name, Some(value)));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+fn expect_positionals<'a>(
+    command: &'static str,
+    parsed: &'a Parsed,
+    names: &[&str],
+) -> Result<&'a [String], UsageError> {
+    let got = parsed.positionals.len();
+    if got < names.len() {
+        return Err(usage(command, format!("缺少 <{}>", names[got])));
+    }
+    if got > names.len() {
+        return Err(usage(
+            command,
+            format!(
+                "多出的參數：{}（含空白的文字請用引號包起來）",
+                parsed.positionals[names.len()]
+            ),
+        ));
+    }
+    Ok(&parsed.positionals)
+}
+
+fn parse_u64(command: &'static str, name: &str, value: &str) -> Result<u64, UsageError> {
+    value
+        .parse::<u64>()
+        .map_err(|_| usage(command, format!("{name} 必須是非負整數，收到 {value}")))
+}
+
+/// `--timeout SEC`：接受小數（例如 0.5），換算成毫秒。0 也合法，表示只檢查一次。
+fn parse_timeout(command: &'static str, value: &str) -> Result<u64, UsageError> {
+    let secs: f64 = value
+        .parse()
+        .map_err(|_| usage(command, format!("--timeout 必須是秒數，收到 {value}")))?;
+    if !secs.is_finite() || secs < 0.0 {
+        return Err(usage(
+            command,
+            format!("--timeout 必須是非負的秒數，收到 {value}"),
+        ));
+    }
+    // 上限約 3 萬年，只是避免 f64 → u64 溢位；實際上等同不限時。
+    Ok((secs * 1000.0).min(1e15).round() as u64)
+}
+
+fn parse_cond(command: &'static str, name: &str, value: &str) -> Result<WaitCond, UsageError> {
+    WaitCond::parse(value).ok_or_else(|| {
+        usage(
+            command,
+            format!(
+                "{name} 只能是 done、error、finished、waiting、idle、exit 其中之一，收到 {value}"
+            ),
+        )
+    })
+}
+
+fn non_empty(command: &'static str, what: &str, value: String) -> Result<String, UsageError> {
+    if value.is_empty() {
+        Err(usage(command, format!("{what} 不能是空字串")))
+    } else {
+        Ok(value)
+    }
+}
+
+/// 解析 `helm-ctl` 後面的所有參數（不含程式名稱）。
+pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
+    let Some(first) = args.first() else {
+        return Err(UsageError {
+            message: "缺少子指令".into(),
+            command: None,
+        });
+    };
+    match first.as_str() {
+        "-h" | "--help" | "help" => return Ok(Invocation::Help),
+        "-V" | "--version" => return Ok(Invocation::Version),
+        _ => {}
+    }
+    let Some(&(command, _)) = SYNTAX.iter().find(|(name, _)| *name == first) else {
+        return Err(UsageError {
+            message: format!("不認得的子指令：{first}"),
+            command: None,
+        });
+    };
+    let rest = &args[1..];
+    // `helm-ctl send --help`：在 `--` 之前出現 help 就印說明，不去抱怨其他參數。
+    if rest
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "-h" || a == "--help")
+    {
+        return Ok(Invocation::Help);
+    }
+    let parsed = split_args(command, rest)?;
+    let json = parsed.json;
+    let target = |p: &[String]| non_empty(command, "<target>", p[0].clone());
+
+    let cmd = match command {
+        "list" => {
+            expect_positionals(command, &parsed, &[])?;
+            Command::List {
+                workspace: parsed.value("--workspace"),
+            }
+        }
+        "get" => {
+            let p = expect_positionals(command, &parsed, &["target"])?;
+            Command::Get { target: target(p)? }
+        }
+        "workspaces" => {
+            expect_positionals(command, &parsed, &[])?;
+            Command::Workspaces
+        }
+        "wait" => {
+            let p = expect_positionals(command, &parsed, &["target"])?;
+            let until = parsed
+                .value("--until")
+                .ok_or_else(|| usage(command, "wait 必須指定 --until <cond>"))?;
+            Command::Wait {
+                target: target(p)?,
+                until: parse_cond(command, "--until", &until)?,
+                after: parsed
+                    .value("--after")
+                    .map(|v| parse_u64(command, "--after", &v))
+                    .transpose()?,
+                timeout_ms: parsed
+                    .value("--timeout")
+                    .map(|v| parse_timeout(command, &v))
+                    .transpose()?,
+            }
+        }
+        "new" => {
+            expect_positionals(command, &parsed, &[])?;
+            Command::New {
+                workspace: parsed.value("--workspace"),
+                cwd: parsed.value("--cwd"),
+                launcher: parsed.value("--launcher"),
+                title: parsed.value("--title"),
+                recipe: !parsed.flag("--no-recipe"),
+                focus: parsed.flag("--focus"),
+            }
+        }
+        "split" => {
+            let p = expect_positionals(command, &parsed, &["target"])?;
+            let dir = match (parsed.flag("--right"), parsed.flag("--down")) {
+                (true, false) => SplitDir::Right,
+                (false, true) => SplitDir::Down,
+                (true, true) => return Err(usage(command, "--right 和 --down 只能擇一")),
+                (false, false) => return Err(usage(command, "split 必須指定 --right 或 --down")),
+            };
+            Command::Split {
+                target: target(p)?,
+                dir,
+                launcher: parsed.value("--launcher"),
+                focus: parsed.flag("--focus"),
+            }
+        }
+        "send" => {
+            let p = expect_positionals(command, &parsed, &["target", "text"])?;
+            let text = if p[1] == "-" {
+                SendText::Stdin
+            } else {
+                SendText::Literal(p[1].clone())
+            };
+            let wait = parsed
+                .value("--wait")
+                .map(|v| parse_cond(command, "--wait", &v))
+                .transpose()?;
+            let timeout_ms = parsed
+                .value("--timeout")
+                .map(|v| parse_timeout(command, &v))
+                .transpose()?;
+            // --timeout 只限制 --wait 的等待；單獨出現時沒有任何作用，多半是寫錯了。
+            if timeout_ms.is_some() && wait.is_none() {
+                return Err(usage(command, "--timeout 需要搭配 --wait"));
+            }
+            Command::Send {
+                target: target(p)?,
+                text,
+                enter: parsed.flag("--enter"),
+                paste: parsed.flag("--paste"),
+                wait,
+                timeout_ms,
+            }
+        }
+        "rename" => {
+            let p = expect_positionals(command, &parsed, &["target", "title"])?;
+            Command::Rename {
+                target: target(p)?,
+                title: p[1].clone(),
+            }
+        }
+        "focus" => {
+            let p = expect_positionals(command, &parsed, &["target"])?;
+            Command::Focus { target: target(p)? }
+        }
+        "close" => {
+            let p = expect_positionals(command, &parsed, &["target"])?;
+            Command::Close { target: target(p)? }
+        }
+        "approve" | "reject" => {
+            let p = expect_positionals(command, &parsed, &["target"])?;
+            let target = target(p)?;
+            let seq = parsed
+                .value("--seq")
+                .map(|v| parse_u64(command, "--seq", &v))
+                .transpose()?;
+            if command == "approve" {
+                Command::Approve { target, seq }
+            } else {
+                Command::Reject { target, seq }
+            }
+        }
+        _ => unreachable!("SYNTAX 和 match 必須列出相同的子指令"),
+    };
+    Ok(Invocation::Run { command: cmd, json })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &[&str]) -> Result<Invocation, UsageError> {
+        let args: Vec<String> = line.iter().map(|s| s.to_string()).collect();
+        parse_args(&args)
+    }
+
+    fn run(line: &[&str]) -> (Command, bool) {
+        match parse(line) {
+            Ok(Invocation::Run { command, json }) => (command, json),
+            other => panic!("預期可執行的指令，得到 {other:?}"),
+        }
+    }
+
+    fn cmd(line: &[&str]) -> Command {
+        run(line).0
+    }
+
+    fn usage_err(line: &[&str]) -> UsageError {
+        match parse(line) {
+            Err(e) => e,
+            Ok(other) => panic!("預期用法錯誤，得到 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn help_and_version() {
+        assert_eq!(parse(&["--help"]), Ok(Invocation::Help));
+        assert_eq!(parse(&["-h"]), Ok(Invocation::Help));
+        assert_eq!(parse(&["help"]), Ok(Invocation::Help));
+        assert_eq!(parse(&["--version"]), Ok(Invocation::Version));
+        assert_eq!(parse(&["-V"]), Ok(Invocation::Version));
+        // 子指令後面的 --help 也印說明，即使其他參數不完整。
+        assert_eq!(parse(&["split", "--help"]), Ok(Invocation::Help));
+        // 但 `--` 之後的 --help 是要送出的文字。
+        assert_eq!(
+            cmd(&["send", "abcd", "--", "--help"]),
+            Command::Send {
+                target: "abcd".into(),
+                text: SendText::Literal("--help".into()),
+                enter: false,
+                paste: false,
+                wait: None,
+                timeout_ms: None,
+            }
+        );
+    }
+
+    #[test]
+    fn missing_or_unknown_subcommand() {
+        let e = usage_err(&[]);
+        assert_eq!(e.command, None);
+        let e = usage_err(&["frobnicate"]);
+        assert!(e.message.contains("frobnicate"));
+        assert_eq!(e.command, None);
+    }
+
+    #[test]
+    fn list() {
+        assert_eq!(run(&["list"]), (Command::List { workspace: None }, false));
+        assert_eq!(
+            run(&["list", "--workspace", "api", "--json"]),
+            (
+                Command::List {
+                    workspace: Some("api".into())
+                },
+                true
+            )
+        );
+        assert_eq!(
+            cmd(&["list", "--workspace=my ws"]),
+            Command::List {
+                workspace: Some("my ws".into())
+            }
+        );
+        assert_eq!(usage_err(&["list", "extra"]).command, Some("list"));
+        assert!(usage_err(&["list", "--workspace"])
+            .message
+            .contains("--workspace"));
+        assert!(usage_err(&["list", "--focus"]).message.contains("--focus"));
+    }
+
+    #[test]
+    fn get_and_workspaces() {
+        assert_eq!(
+            run(&["get", "@self", "--json"]),
+            (
+                Command::Get {
+                    target: "@self".into()
+                },
+                true
+            )
+        );
+        assert!(usage_err(&["get"]).message.contains("<target>"));
+        assert!(usage_err(&["get", ""]).message.contains("空字串"));
+        assert_eq!(cmd(&["workspaces"]), Command::Workspaces);
+        assert!(run(&["workspaces", "--json"]).1);
+        assert!(parse(&["workspaces", "x"]).is_err());
+    }
+
+    #[test]
+    fn wait() {
+        assert_eq!(
+            cmd(&["wait", "3f2a", "--until", "done"]),
+            Command::Wait {
+                target: "3f2a".into(),
+                until: WaitCond::Done,
+                after: None,
+                timeout_ms: None,
+            }
+        );
+        assert_eq!(
+            cmd(&[
+                "wait",
+                "--after",
+                "42",
+                "3f2a",
+                "--until=idle",
+                "--timeout",
+                "1.5"
+            ]),
+            Command::Wait {
+                target: "3f2a".into(),
+                until: WaitCond::Idle,
+                after: Some(42),
+                timeout_ms: Some(1500),
+            }
+        );
+        for (word, cond) in [
+            ("done", WaitCond::Done),
+            ("error", WaitCond::Error),
+            ("finished", WaitCond::Finished),
+            ("waiting", WaitCond::Waiting),
+            ("idle", WaitCond::Idle),
+            ("exit", WaitCond::Exit),
+        ] {
+            match cmd(&["wait", "x", "--until", word]) {
+                Command::Wait { until, .. } => assert_eq!(until, cond),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(cond.as_str(), word);
+        }
+        assert_eq!(
+            cmd(&["wait", "x", "--until", "done", "--timeout", "0"]),
+            Command::Wait {
+                target: "x".into(),
+                until: WaitCond::Done,
+                after: None,
+                timeout_ms: Some(0),
+            }
+        );
+        assert!(usage_err(&["wait", "x"]).message.contains("--until"));
+        assert!(usage_err(&["wait", "x", "--until", "thinking"])
+            .message
+            .contains("thinking"));
+        assert!(
+            usage_err(&["wait", "x", "--until", "done", "--after", "-1"])
+                .message
+                .contains("--after")
+        );
+        assert!(
+            usage_err(&["wait", "x", "--until", "done", "--after", "abc"])
+                .message
+                .contains("--after")
+        );
+        assert!(
+            usage_err(&["wait", "x", "--until", "done", "--timeout", "-3"])
+                .message
+                .contains("--timeout")
+        );
+        assert!(
+            usage_err(&["wait", "x", "--until", "done", "--timeout", "soon"])
+                .message
+                .contains("--timeout")
+        );
+        assert!(
+            usage_err(&["wait", "x", "--until", "done", "--timeout", "inf"])
+                .message
+                .contains("--timeout")
+        );
+        assert!(usage_err(&["wait", "--until", "done"])
+            .message
+            .contains("<target>"));
+    }
+
+    #[test]
+    fn new() {
+        assert_eq!(
+            cmd(&["new"]),
+            Command::New {
+                workspace: None,
+                cwd: None,
+                launcher: None,
+                title: None,
+                recipe: true,
+                focus: false,
+            }
+        );
+        assert_eq!(
+            run(&[
+                "new",
+                "--workspace",
+                "api",
+                "--cwd",
+                "C:\\repo\\api",
+                "--launcher",
+                "claude-code",
+                "--title",
+                "worker 1",
+                "--no-recipe",
+                "--focus",
+                "--json",
+            ]),
+            (
+                Command::New {
+                    workspace: Some("api".into()),
+                    cwd: Some("C:\\repo\\api".into()),
+                    launcher: Some("claude-code".into()),
+                    title: Some("worker 1".into()),
+                    recipe: false,
+                    focus: true,
+                },
+                true
+            )
+        );
+        // 值可以是單一個 `-` 或以 `-` 開頭的非選項字串。
+        assert_eq!(
+            cmd(&["new", "--title", "-draft-"]),
+            Command::New {
+                workspace: None,
+                cwd: None,
+                launcher: None,
+                title: Some("-draft-".into()),
+                recipe: true,
+                focus: false,
+            }
+        );
+        // 漏打值時不把下一個選項吃掉。
+        assert!(usage_err(&["new", "--title", "--focus"])
+            .message
+            .contains("--title"));
+        assert!(usage_err(&["new", "--focus=yes"])
+            .message
+            .contains("--focus"));
+        assert!(usage_err(&["new", "--json=1"]).message.contains("--json"));
+        assert!(usage_err(&["new", "positional"])
+            .message
+            .contains("positional"));
+        assert!(usage_err(&["new", "--right"]).message.contains("--right"));
+    }
+
+    #[test]
+    fn split() {
+        assert_eq!(
+            cmd(&["split", "@active", "--right"]),
+            Command::Split {
+                target: "@active".into(),
+                dir: SplitDir::Right,
+                launcher: None,
+                focus: false,
+            }
+        );
+        assert_eq!(
+            cmd(&["split", "--down", "abcd", "--launcher", "codex", "--focus"]),
+            Command::Split {
+                target: "abcd".into(),
+                dir: SplitDir::Down,
+                launcher: Some("codex".into()),
+                focus: true,
+            }
+        );
+        assert!(usage_err(&["split", "abcd"]).message.contains("--right"));
+        assert!(usage_err(&["split", "abcd", "--right", "--down"])
+            .message
+            .contains("擇一"));
+        assert!(usage_err(&["split", "--right"])
+            .message
+            .contains("<target>"));
+        assert_eq!(SplitDir::Right.as_str(), "right");
+        assert_eq!(SplitDir::Down.as_str(), "down");
+    }
+
+    #[test]
+    fn send() {
+        assert_eq!(
+            cmd(&["send", "abcd", "npm test", "--enter"]),
+            Command::Send {
+                target: "abcd".into(),
+                text: SendText::Literal("npm test".into()),
+                enter: true,
+                paste: false,
+                wait: None,
+                timeout_ms: None,
+            }
+        );
+        assert_eq!(
+            run(&[
+                "send",
+                "abcd",
+                "-",
+                "--paste",
+                "--wait",
+                "done",
+                "--timeout",
+                "1800",
+                "--json"
+            ]),
+            (
+                Command::Send {
+                    target: "abcd".into(),
+                    text: SendText::Stdin,
+                    enter: false,
+                    paste: true,
+                    wait: Some(WaitCond::Done),
+                    timeout_ms: Some(1_800_000),
+                },
+                true
+            )
+        );
+        // 空字串是合法的文字（例如只想送 --enter）。
+        assert_eq!(
+            cmd(&["send", "abcd", "", "--enter"]),
+            Command::Send {
+                target: "abcd".into(),
+                text: SendText::Literal(String::new()),
+                enter: true,
+                paste: false,
+                wait: None,
+                timeout_ms: None,
+            }
+        );
+        assert!(usage_err(&["send", "abcd"]).message.contains("<text>"));
+        assert!(usage_err(&["send", "abcd", "a", "b"])
+            .message
+            .contains("引號"));
+        assert!(usage_err(&["send", "abcd", "-n"]).message.contains("-n"));
+        assert!(usage_err(&["send", "abcd", "x", "--timeout", "5"])
+            .message
+            .contains("--wait"));
+        assert!(usage_err(&["send", "abcd", "x", "--wait", "thinking"])
+            .message
+            .contains("--wait"));
+    }
+
+    #[test]
+    fn rename_focus_close() {
+        assert_eq!(
+            cmd(&["rename", "abcd", "新標題"]),
+            Command::Rename {
+                target: "abcd".into(),
+                title: "新標題".into(),
+            }
+        );
+        // 空標題 = 解除鎖定，和 UI 清空名稱的行為一致，所以允許。
+        assert_eq!(
+            cmd(&["rename", "abcd", ""]),
+            Command::Rename {
+                target: "abcd".into(),
+                title: String::new(),
+            }
+        );
+        assert!(usage_err(&["rename", "abcd"]).message.contains("<title>"));
+        assert_eq!(
+            cmd(&["focus", "abcd"]),
+            Command::Focus {
+                target: "abcd".into()
+            }
+        );
+        assert_eq!(
+            run(&["close", "@self", "--json"]),
+            (
+                Command::Close {
+                    target: "@self".into()
+                },
+                true
+            )
+        );
+        assert!(usage_err(&["close"]).message.contains("<target>"));
+        assert!(usage_err(&["focus", "a", "b"]).message.contains("b"));
+    }
+
+    #[test]
+    fn approve_reject() {
+        assert_eq!(
+            cmd(&["approve", "abcd", "--seq", "7"]),
+            Command::Approve {
+                target: "abcd".into(),
+                seq: Some(7),
+            }
+        );
+        assert_eq!(
+            cmd(&["reject", "abcd"]),
+            Command::Reject {
+                target: "abcd".into(),
+                seq: None,
+            }
+        );
+        assert!(usage_err(&["approve", "abcd", "--seq", "x"])
+            .message
+            .contains("--seq"));
+        assert!(usage_err(&["reject", "abcd", "--seq"])
+            .message
+            .contains("--seq"));
+        assert_eq!(usage_err(&["approve"]).command, Some("approve"));
+    }
+
+    #[test]
+    fn every_command_has_syntax() {
+        for (name, line) in SYNTAX {
+            assert_eq!(syntax_of(name), Some(*line));
+            assert!(line.starts_with(&format!("helm-ctl {name}")));
+        }
+        assert_eq!(syntax_of("nope"), None);
+    }
+}

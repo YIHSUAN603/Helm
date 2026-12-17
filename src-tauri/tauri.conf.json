@@ -4,9 +4,9 @@
   "version": "0.25.0",
   "identifier": "com.arieschao.helm",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "node scripts/build-ctl.mjs --debug && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "node scripts/build-ctl.mjs && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -30,6 +30,7 @@
     "active": true,
     "targets": "all",
     "createUpdaterArtifacts": true,
+    "externalBin": ["binaries/helm-ctl"],
     "macOS": {
       "signingIdentity": "-"
     },

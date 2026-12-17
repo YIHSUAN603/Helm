@@ -100,21 +100,26 @@ jobs:
       # rustfmt/clippy are platform-independent lints — run them once on Linux
       # and leave the Windows leg to compile + test only (cargo test compiles
       # everything, which is what gives the cfg!(windows) branches coverage).
+      #
+      # --all／--workspace：src-tauri 是以主程式為 root package 的 workspace，
+      # 不加的話 cargo 只處理主程式，helm-ctl crate（src-tauri/ctl）會被默默略過。
+      # 這裡不必先跑 scripts/build-ctl.mjs：sidecar 不存在時 build.rs 會略過
+      # externalBin，不會讓編譯失敗。
       - name: rustfmt
         if: matrix.platform == 'ubuntu-latest'
-        run: cargo fmt --check
+        run: cargo fmt --all --check
         working-directory: src-tauri
 
       - name: clippy
         if: matrix.platform == 'ubuntu-latest'
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: src-tauri
 
       # default_shell_spawns_in_pty falls back to /bin/zsh on Unix, which is
       # not installed on GitHub runners — point it at bash explicitly.
       - name: cargo test (Linux)
         if: matrix.platform == 'ubuntu-latest'
-        run: cargo test
+        run: cargo test --workspace
         working-directory: src-tauri
         env:
           HELM_SHELL: /bin/bash
@@ -124,7 +129,7 @@ jobs:
       # would make the PTY test spawn a program that does not exist.
       - name: cargo test (Windows)
         if: matrix.platform == 'windows-latest'
-        run: cargo test
+        run: cargo test --workspace
         working-directory: src-tauri
 
       # Parse-only check of the forwarder scripts installed by integrations.rs.
