@@ -129,15 +129,26 @@ def main():
         r.eq("new with a relative cwd -> bad_request", code(call("new", {"cwd": "rel/dir"})), "bad_request")
 
         # 5. send：bracketed paste + Enter，寫入前的 stateSeq，算使用者輸入。
+        #    result 帶解析後的完整 id（CLI 的 send --wait 拿它去等，@active 不會被重新解析）。
         page.evaluate("window.__ptyWrites = []")
-        resp = call("send", {"target": child, "text": "line1\nline2", "paste": True, "enter": True})
+        resp = call("send", {"target": child[:8], "text": "line1\nline2", "paste": True, "enter": True})
         r.check("send ok", resp.get("ok") is True, str(resp))
+        r.eq("send result carries the resolved full id", resp["result"].get("id"), child)
         before = resp["result"]["stateSeq"]
         writes = page.evaluate("window.__ptyWrites")
         r.eq(
             "send writes the bracketed paste and a trailing CR as user input",
             writes,
             [{"id": child, "data": "\x1b[200~line1\nline2\x1b[201~\r", "isUserInput": True}],
+        )
+        audit = page.evaluate(
+            "async () => (await import('/src/store/notifications.ts')).useNotificationsStore.getState()"
+            ".items.filter(n => n.kind === 'script').map(n => n.text)"
+        )
+        r.check(
+            "send audit records only the length, never the text",
+            len(audit) == 2 and " 12 " in audit[-1] and not any("line1" in t or "line2" in t for t in audit),
+            str(audit),
         )
 
         # 6. wait --after：送出前殘留的狀態不算，之後的 done 邊緣才算。
@@ -154,6 +165,38 @@ def main():
         r.check("wait reports a newer stateSeq", resp["result"]["stateSeq"] > before, str(resp))
         resp = call("wait", {"target": child, "until": "done", "after": resp["result"]["stateSeq"], "pollMs": 200})
         r.eq("poll expiry -> matched false (not an error)", resp["result"]["matched"], False)
+
+        # 6b. split：套用 workspace recipe 的 env，但不執行 recipe 的 command
+        #     （分割不是明確的新增 session，見 actions.ts 的 startupForWorkspace）。
+        ws_id = store("return s.getState().sessions.find(z => z.id === arg).workspaceId", sid)
+        page.evaluate(
+            "async (id) => (await import('/src/store/workspaces.ts')).useWorkspaceStore.getState()"
+            ".setWorkspaceRecipe(id, { env: { HELM_E2E_RECIPE: 'on' }, command: 'echo RECIPE_RAN' })",
+            ws_id,
+        )
+        page.evaluate("window.__ptyWrites = []")
+        resp = call("split", {"target": sid, "dir": "right"})
+        r.check("split ok", resp.get("ok") is True, str(resp))
+        split_id = resp["result"]["id"]
+        page.wait_for_function(f"window.__ptySpawned.includes({split_id!r})")
+        page.wait_for_timeout(200)
+        split_opts = page.evaluate(
+            f"window.__ptySpawnOptions.find(o => o.id === {split_id!r})"
+        )
+        r.eq("split pane gets the recipe env", (split_opts.get("env") or {}).get("HELM_E2E_RECIPE"), "on")
+        r.eq("split pane has no launch command", store(
+            "return s.getState().sessions.find(z => z.id === arg).launchCommand ?? null", split_id
+        ), None)
+        r.check(
+            "split pane does not run the recipe command",
+            not any("RECIPE_RAN" in w["data"] for w in page.evaluate("window.__ptyWrites")),
+            str(page.evaluate("window.__ptyWrites")),
+        )
+        page.evaluate(
+            "async (id) => (await import('/src/store/workspaces.ts')).useWorkspaceStore.getState()"
+            ".setWorkspaceRecipe(id, undefined)",
+            ws_id,
+        )
 
         # 7. self_influence：子 session（有 agent）不能對父送話、不能核准父。
         store("s.getState().setDetectedAgent(arg, 'claude-code', 'Claude Code')", sid)

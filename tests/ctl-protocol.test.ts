@@ -16,16 +16,21 @@ function check(name: string, cond: boolean) {
   console.log(`  ok - ${name}`);
 }
 
+/** bad_request 時回訊息裡點名的欄位（訊息是固定英文 "Invalid argument: <field>"）。 */
 function badField(cmd: unknown, args: unknown): string | null {
   const v = validateRequest(cmd, args);
-  if (v.ok) return null;
-  return v.failure.code === "bad_request" ? String(v.failure.vars?.field ?? v.failure.key) : null;
+  if (v.ok || v.failure.code !== "bad_request") return null;
+  return /^Invalid argument: (\w+)$/.exec(v.failure.message)?.[1] ?? v.failure.message;
 }
 
 // 指令
 check("不認得的指令 → bad_request", (() => {
   const v = validateRequest("explode", {});
-  return !v.ok && v.failure.code === "bad_request" && v.failure.key === "ctl.error.unknownCommand";
+  return !v.ok && v.failure.code === "bad_request" && v.failure.message === "Unknown command: explode";
+})());
+check("錯誤訊息是純 ASCII（PowerShell 以 cp950 擷取 stderr 也不會亂碼）", (() => {
+  const v = validateRequest("get", {});
+  return !v.ok && /^[\x20-\x7e]+$/.test(v.failure.message);
 })());
 check("cmd 不是字串 → bad_request", !validateRequest(42, {}).ok);
 check("原型鍵不算指令", !validateRequest("toString", {}).ok);

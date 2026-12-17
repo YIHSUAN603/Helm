@@ -27,7 +27,8 @@ pub const WAIT_READ_MARGIN: Duration = Duration::from_secs(10);
 /// server 若立刻回 `matched:false`（理論上不該發生），至少間隔這麼久才再問，避免空轉。
 const MIN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-pub const NOT_IN_HELM: &str = "helm-ctl 只能在 Helm 的終端機裡使用";
+/// 不在 Helm 終端機裡時的訊息。給人看的輸出一律英文（理由見 `output::human_error_message`）。
+pub const NOT_IN_HELM: &str = "must be run inside a Helm terminal";
 
 /// 指令失敗的原因。`code` 是 server 回的錯誤碼，或 CLI 自己的
 /// （`unavailable`：連不上；`timeout`：wait 逾時；`bad_response`：回應格式不對；
@@ -88,11 +89,11 @@ pub fn interpret_response(resp: &HttpResponse) -> Result<Value, Failure> {
     let Some(Value::Object(body)) = parsed else {
         // body 不是 JSON 物件時才退回看狀態碼，例如 server 在讀 body 之前就拒絕。
         return Err(match resp.status {
-            401 => Failure::new("unauthorized", "Helm 拒絕了這個 token"),
-            503 => Failure::new("unavailable", "Helm 暫時無法處理請求"),
+            401 => Failure::new("unauthorized", "Helm rejected the token"),
+            503 => Failure::new("unavailable", "Helm cannot handle the request right now"),
             status => Failure::new(
                 "bad_response",
-                format!("Helm 的回應無法解析（HTTP {status}）"),
+                format!("cannot parse Helm's response (HTTP {status})"),
             ),
         });
     };
@@ -110,7 +111,10 @@ pub fn interpret_response(resp: &HttpResponse) -> Result<Value, Failure> {
                 .unwrap_or("");
             Err(Failure::new(code, message))
         }
-        _ => Err(Failure::new("bad_response", "Helm 的回應缺少 ok 欄位")),
+        _ => Err(Failure::new(
+            "bad_response",
+            "Helm's response has no ok field",
+        )),
     }
 }
 
@@ -120,7 +124,10 @@ impl Transport for HttpTransport {
         if body.len() > MAX_BODY_BYTES {
             return Err(Failure::new(
                 "bad_request",
-                format!("請求內容超過 {} KB 上限", MAX_BODY_BYTES / 1024),
+                format!(
+                    "request body exceeds the {} KB limit",
+                    MAX_BODY_BYTES / 1024
+                ),
             ));
         }
         let resp = post_ctl(
@@ -257,13 +264,18 @@ pub fn wait_loop(
         match result.get("matched") {
             Some(Value::Bool(true)) => return Ok(result),
             Some(Value::Bool(false)) => {}
-            _ => return Err(Failure::new("bad_response", "wait 的回應缺少 matched 欄位")),
+            _ => {
+                return Err(Failure::new(
+                    "bad_response",
+                    "wait response has no matched field",
+                ))
+            }
         }
         if let Some(d) = deadline {
             if Instant::now() >= d {
                 return Err(Failure::new(
                     "timeout",
-                    format!("等待 {} 逾時", until.as_str()),
+                    format!("timed out waiting for {}", until.as_str()),
                 ));
             }
         }
@@ -284,10 +296,10 @@ pub fn read_stdin_text(stdin: &mut dyn Read) -> Result<String, Failure> {
     let mut bytes = Vec::new();
     stdin
         .read_to_end(&mut bytes)
-        .map_err(|e| Failure::new("bad_request", format!("讀取 stdin 失敗：{e}")))?;
+        .map_err(|e| Failure::new("bad_request", format!("failed to read stdin: {e}")))?;
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     String::from_utf8(bytes.to_vec())
-        .map_err(|_| Failure::new("bad_request", "stdin 不是有效的 UTF-8 文字"))
+        .map_err(|_| Failure::new("bad_request", "stdin is not valid UTF-8 text"))
 }
 
 /// `new --cwd` 的相對路徑以呼叫者的目前目錄為基準轉成絕對路徑。
@@ -302,6 +314,20 @@ pub fn absolutize_cwd(cwd: &str, base: &Path) -> String {
     } else {
         base.join(path).to_string_lossy().into_owned()
     }
+}
+
+/// `send --wait` 要等的 session：優先用 send 回傳的 `id`（前端解析後的完整 session id）。
+///
+/// 為什麼不直接沿用 target：`@active` 之類的別名在 wait 階段會重新解析，使用者中途
+/// 切換 session，等到的就是另一個 session。舊版前端的回應沒有 `id`（或不是非空字串）
+/// 時才退回原本的 target。
+pub fn send_wait_target(send_result: &Value, target: &str) -> String {
+    send_result
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(target)
+        .to_string()
 }
 
 /// 把指令送出並取得要輸出的結果。`send --wait` 回傳的是 wait 的結果。
@@ -339,22 +365,28 @@ fn perform(
             let after = result
                 .get("stateSeq")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| Failure::new("bad_response", "send 的回應缺少 stateSeq 欄位"))?;
-            wait_loop(transport, target, *until, Some(after), *timeout_ms)
+                .ok_or_else(|| {
+                    Failure::new("bad_response", "send response has no stateSeq field")
+                })?;
+            let wait_target = send_wait_target(&result, target);
+            wait_loop(transport, &wait_target, *until, Some(after), *timeout_ms)
         }
         Command::New { cwd: Some(cwd), .. } if !Path::new(cwd).is_absolute() => {
             let base = std::env::current_dir().map_err(|e| {
-                Failure::new("bad_request", format!("無法取得目前目錄來解析 --cwd：{e}"))
+                Failure::new(
+                    "bad_request",
+                    format!("cannot read the current directory to resolve --cwd: {e}"),
+                )
             })?;
             let mut resolved = command.clone();
             if let Command::New { cwd, .. } = &mut resolved {
                 *cwd = cwd.as_deref().map(|c| absolutize_cwd(c, &base));
             }
-            let (cmd, args) = simple_request(&resolved).expect("new 一定有對應的請求");
+            let (cmd, args) = simple_request(&resolved).expect("new always maps to a request");
             transport.call(cmd, args, DEFAULT_READ_TIMEOUT)
         }
         other => {
-            let (cmd, args) = simple_request(other).expect("wait/send 已在上面處理");
+            let (cmd, args) = simple_request(other).expect("wait/send are handled above");
             transport.call(cmd, args, DEFAULT_READ_TIMEOUT)
         }
     }
@@ -415,7 +447,7 @@ pub fn execute(
 }
 
 pub fn help_text() -> String {
-    let mut s = String::from("helm-ctl：在 Helm 的終端機裡用指令控制 Helm\n\n用法：\n");
+    let mut s = String::from("helm-ctl: control Helm from inside a Helm terminal\n\nUsage:\n");
     for (_, line) in SYNTAX {
         s.push_str("  ");
         s.push_str(line);
@@ -424,14 +456,16 @@ pub fn help_text() -> String {
     s.push_str(
         "  helm-ctl --help | --version\n\
          \n\
-         <target>  完整 session id、至少 4 碼的唯一前綴、@self（自己）或 @active（目前畫面上的）\n\
+         <target>  full session id, a unique prefix of at least 4 characters,\n\
+         \x20         @self (this session) or @active (the session on screen)\n\
          <cond>    done | error | finished | waiting | idle | exit\n\
-         --json    輸出穩定的 JSON 結構，腳本請用這個（所有指令都接受）\n\
-         send -    從 stdin 讀入要送出的文字；以 - 開頭的文字請放在 -- 之後\n\
+         --json    print stable JSON output; scripts should use this (every command accepts it)\n\
+         send -    read the text to send from stdin; put text starting with - after --\n\
+         send --wait  waits on the session the text was sent to, even if @active changes\n\
          \n\
-         exit code：\n\
-         \x20 0 成功　1 其他錯誤　2 用法錯誤　3 找不到 session\n\
-         \x20 4 被拒絕　5 wait 逾時　6 連不上 Helm\n",
+         Exit codes:\n\
+         \x20 0 success   1 other error   2 usage error   3 session not found\n\
+         \x20 4 refused   5 wait timed out   6 cannot reach Helm\n",
     );
     s
 }
@@ -439,15 +473,15 @@ pub fn help_text() -> String {
 fn usage_text(error: &crate::args::UsageError) -> String {
     let mut s = format!("helm-ctl: {}\n", error.message);
     match error.command.and_then(syntax_of) {
-        Some(line) => s.push_str(&format!("用法：{line}\n")),
+        Some(line) => s.push_str(&format!("Usage: {line}\n")),
         None => {
-            s.push_str("用法：\n");
+            s.push_str("Usage:\n");
             for (_, line) in SYNTAX {
                 s.push_str(&format!("  {line}\n"));
             }
         }
     }
-    s.push_str("執行 helm-ctl --help 查看完整說明\n");
+    s.push_str("Run helm-ctl --help for full usage\n");
     s
 }
 
@@ -485,7 +519,7 @@ pub fn main_with(
         if json {
             report_failure(&failure, true, err);
         } else {
-            let _ = err.write_all(format!("{NOT_IN_HELM}\n").as_bytes());
+            let _ = err.write_all(format!("helm-ctl: {NOT_IN_HELM}\n").as_bytes());
         }
         return 6;
     };
@@ -797,12 +831,21 @@ mod tests {
         };
         let mut s = Script::new(vec![Err(Failure::new(
             "not_found",
-            "沒有符合 zzzz 的 session",
+            "no session matches zzzz",
         ))]);
         let (code, out, err) = exec(&get, false, &mut s, "");
         assert_eq!(code, 3);
         assert_eq!(out, "");
-        assert_eq!(err, "helm-ctl: 沒有符合 zzzz 的 session（not_found）\n");
+        assert_eq!(err, "helm-ctl: no session matches zzzz (not_found)\n");
+
+        // 舊版前端回中文訊息：給人看的輸出改用錯誤碼對應的英文，維持純 ASCII。
+        let mut s = Script::new(vec![Err(Failure::new(
+            "not_found",
+            "沒有符合 zzzz 的 session",
+        ))]);
+        let (code, _, err) = exec(&get, false, &mut s, "");
+        assert_eq!(code, 3);
+        assert_eq!(err, "helm-ctl: no matching session (not_found)\n");
 
         let mut s = Script::new(vec![Err(Failure::new("self_influence", "不能核准自己"))]);
         let approve = Command::Approve {
@@ -830,6 +873,7 @@ mod tests {
             timeout_ms: None,
         };
         let done = json!({ "matched": true, "session": { "state": "done" }, "stateSeq": 12 });
+        // 舊版前端的 send 回應沒有 id：wait 退回原本的 target。
         let mut s = Script::new(vec![
             Ok(json!({ "stateSeq": 10 })),
             Ok(json!({ "matched": false, "session": { "state": "thinking" }, "stateSeq": 11 })),
@@ -891,6 +935,63 @@ mod tests {
         assert_eq!(code, 1);
         assert!(s.calls.is_empty());
         assert!(String::from_utf8(err).unwrap().contains("UTF-8"));
+    }
+
+    #[test]
+    fn send_wait_target_prefers_resolved_id() {
+        assert_eq!(
+            send_wait_target(&json!({ "id": "3f2a-full-id", "stateSeq": 1 }), "@active"),
+            "3f2a-full-id"
+        );
+        // 舊版前端沒有 id，或 id 不是非空字串：退回原本的 target。
+        assert_eq!(
+            send_wait_target(&json!({ "stateSeq": 1 }), "@active"),
+            "@active"
+        );
+        assert_eq!(send_wait_target(&json!({ "id": "" }), "abcd"), "abcd");
+        assert_eq!(send_wait_target(&json!({ "id": 7 }), "abcd"), "abcd");
+        assert_eq!(send_wait_target(&json!({ "id": null }), "abcd"), "abcd");
+    }
+
+    #[test]
+    fn send_wait_locks_onto_resolved_session() {
+        // @active 在 wait 階段可能已經指向別的 session，所以 wait 要帶 send 解析出的 id。
+        let send = Command::Send {
+            target: "@active".into(),
+            text: SendText::Literal("go".into()),
+            enter: true,
+            paste: false,
+            wait: Some(WaitCond::Done),
+            timeout_ms: None,
+        };
+        let mut s = Script::new(vec![
+            Ok(json!({ "id": "3f2a9b7c-full", "stateSeq": 4 })),
+            Ok(json!({ "matched": false, "session": { "state": "thinking" }, "stateSeq": 5 })),
+            Ok(json!({ "matched": true, "session": { "state": "done" }, "stateSeq": 6 })),
+        ]);
+        let (code, out, err) = exec(&send, false, &mut s, "");
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "done\n", ""));
+        assert_eq!(s.calls[0].1["target"], "@active");
+        for call in &s.calls[1..] {
+            assert_eq!(call.0, "wait");
+            assert_eq!(call.1["target"], "3f2a9b7c-full");
+            assert_eq!(call.1["after"], 4);
+        }
+
+        // 沒有 --wait 時，--json 原樣印出 send 的 result（含 id）。
+        let plain = Command::Send {
+            target: "@active".into(),
+            text: SendText::Literal("go".into()),
+            enter: false,
+            paste: false,
+            wait: None,
+            timeout_ms: None,
+        };
+        let result = json!({ "id": "3f2a9b7c-full", "stateSeq": 4 });
+        let mut s = Script::new(vec![Ok(result.clone())]);
+        let (code, out, _) = exec(&plain, true, &mut s, "");
+        assert_eq!(code, 0);
+        assert_eq!(serde_json::from_str::<Value>(out.trim()).unwrap(), result);
     }
 
     #[test]
@@ -981,7 +1082,8 @@ mod tests {
     fn main_outside_helm_exits_6() {
         let (code, out, err) = main_capture(&["list"], None, None);
         assert_eq!((code, out.as_str()), (6, ""));
-        assert_eq!(err, format!("{NOT_IN_HELM}\n"));
+        assert_eq!(err, "helm-ctl: must be run inside a Helm terminal\n");
+        assert!(err.is_ascii());
         let (code, _, err) = main_capture(&["list", "--json"], Some("123"), None);
         assert_eq!(code, 6);
         let e: Value = serde_json::from_str(err.trim()).unwrap();
@@ -993,6 +1095,8 @@ mod tests {
     fn main_help_version_and_usage_work_outside_helm() {
         let (code, out, _) = main_capture(&["--help"], None, None);
         assert_eq!(code, 0);
+        // 給人看的輸出一律英文（PowerShell 擷取時 cp950 會把中文解碼成亂碼）。
+        assert!(out.is_ascii(), "{out}");
         for (_, line) in SYNTAX {
             assert!(out.contains(line));
         }
@@ -1002,7 +1106,8 @@ mod tests {
         let (code, out, err) = main_capture(&["wait", "abcd"], None, None);
         assert_eq!((code, out.as_str()), (2, ""));
         assert!(err.contains("--until"));
-        assert!(err.contains("用法：helm-ctl wait <target>"));
+        assert!(err.contains("Usage: helm-ctl wait <target>"));
+        assert!(err.is_ascii(), "{err}");
         let (code, _, err) = main_capture(&[], None, None);
         assert_eq!(code, 2);
         assert!(err.contains("helm-ctl approve"));

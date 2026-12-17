@@ -275,18 +275,24 @@ fn split_args(command: &'static str, rest: &[String]) -> Result<Parsed, UsageErr
         };
         if name == "--json" {
             if inline.is_some() {
-                return Err(usage(command, "--json 不接受參數值"));
+                return Err(usage(command, "--json does not take a value"));
             }
             parsed.json = true;
             continue;
         }
         let Some(&(static_name, arity)) = allowed.iter().find(|(n, _)| *n == name) else {
-            return Err(usage(command, format!("{command} 不認得選項 {name}")));
+            return Err(usage(
+                command,
+                format!("unknown option for {command}: {name}"),
+            ));
         };
         match arity {
             Arity::Flag => {
                 if inline.is_some() {
-                    return Err(usage(command, format!("{static_name} 不接受參數值")));
+                    return Err(usage(
+                        command,
+                        format!("{static_name} does not take a value"),
+                    ));
                 }
                 parsed.options.push((static_name, None));
             }
@@ -301,7 +307,12 @@ fn split_args(command: &'static str, rest: &[String]) -> Result<Parsed, UsageErr
                                 i += 1;
                                 v.clone()
                             }
-                            _ => return Err(usage(command, format!("{static_name} 需要一個值"))),
+                            _ => {
+                                return Err(usage(
+                                    command,
+                                    format!("{static_name} requires a value"),
+                                ))
+                            }
                         }
                     }
                 };
@@ -319,13 +330,13 @@ fn expect_positionals<'a>(
 ) -> Result<&'a [String], UsageError> {
     let got = parsed.positionals.len();
     if got < names.len() {
-        return Err(usage(command, format!("缺少 <{}>", names[got])));
+        return Err(usage(command, format!("missing <{}>", names[got])));
     }
     if got > names.len() {
         return Err(usage(
             command,
             format!(
-                "多出的參數：{}（含空白的文字請用引號包起來）",
+                "unexpected argument: {} (quote text that contains spaces)",
                 parsed.positionals[names.len()]
             ),
         ));
@@ -334,20 +345,26 @@ fn expect_positionals<'a>(
 }
 
 fn parse_u64(command: &'static str, name: &str, value: &str) -> Result<u64, UsageError> {
-    value
-        .parse::<u64>()
-        .map_err(|_| usage(command, format!("{name} 必須是非負整數，收到 {value}")))
+    value.parse::<u64>().map_err(|_| {
+        usage(
+            command,
+            format!("{name} must be a non-negative integer, got {value}"),
+        )
+    })
 }
 
 /// `--timeout SEC`：接受小數（例如 0.5），換算成毫秒。0 也合法，表示只檢查一次。
 fn parse_timeout(command: &'static str, value: &str) -> Result<u64, UsageError> {
-    let secs: f64 = value
-        .parse()
-        .map_err(|_| usage(command, format!("--timeout 必須是秒數，收到 {value}")))?;
+    let secs: f64 = value.parse().map_err(|_| {
+        usage(
+            command,
+            format!("--timeout must be a number of seconds, got {value}"),
+        )
+    })?;
     if !secs.is_finite() || secs < 0.0 {
         return Err(usage(
             command,
-            format!("--timeout 必須是非負的秒數，收到 {value}"),
+            format!("--timeout must be a non-negative number of seconds, got {value}"),
         ));
     }
     // 上限約 3 萬年，只是避免 f64 → u64 溢位；實際上等同不限時。
@@ -359,7 +376,7 @@ fn parse_cond(command: &'static str, name: &str, value: &str) -> Result<WaitCond
         usage(
             command,
             format!(
-                "{name} 只能是 done、error、finished、waiting、idle、exit 其中之一，收到 {value}"
+                "{name} must be one of done, error, finished, waiting, idle, exit; got {value}"
             ),
         )
     })
@@ -367,7 +384,7 @@ fn parse_cond(command: &'static str, name: &str, value: &str) -> Result<WaitCond
 
 fn non_empty(command: &'static str, what: &str, value: String) -> Result<String, UsageError> {
     if value.is_empty() {
-        Err(usage(command, format!("{what} 不能是空字串")))
+        Err(usage(command, format!("{what} must not be empty")))
     } else {
         Ok(value)
     }
@@ -377,7 +394,7 @@ fn non_empty(command: &'static str, what: &str, value: String) -> Result<String,
 pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
     let Some(first) = args.first() else {
         return Err(UsageError {
-            message: "缺少子指令".into(),
+            message: "missing subcommand".into(),
             command: None,
         });
     };
@@ -388,7 +405,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
     }
     let Some(&(command, _)) = SYNTAX.iter().find(|(name, _)| *name == first) else {
         return Err(UsageError {
-            message: format!("不認得的子指令：{first}"),
+            message: format!("unknown subcommand: {first}"),
             command: None,
         });
     };
@@ -424,7 +441,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
             let p = expect_positionals(command, &parsed, &["target"])?;
             let until = parsed
                 .value("--until")
-                .ok_or_else(|| usage(command, "wait 必須指定 --until <cond>"))?;
+                .ok_or_else(|| usage(command, "wait requires --until <cond>"))?;
             Command::Wait {
                 target: target(p)?,
                 until: parse_cond(command, "--until", &until)?,
@@ -454,8 +471,10 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
             let dir = match (parsed.flag("--right"), parsed.flag("--down")) {
                 (true, false) => SplitDir::Right,
                 (false, true) => SplitDir::Down,
-                (true, true) => return Err(usage(command, "--right 和 --down 只能擇一")),
-                (false, false) => return Err(usage(command, "split 必須指定 --right 或 --down")),
+                (true, true) => {
+                    return Err(usage(command, "--right and --down are mutually exclusive"))
+                }
+                (false, false) => return Err(usage(command, "split requires --right or --down")),
             };
             Command::Split {
                 target: target(p)?,
@@ -481,7 +500,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
                 .transpose()?;
             // --timeout 只限制 --wait 的等待；單獨出現時沒有任何作用，多半是寫錯了。
             if timeout_ms.is_some() && wait.is_none() {
-                return Err(usage(command, "--timeout 需要搭配 --wait"));
+                return Err(usage(command, "--timeout requires --wait"));
             }
             Command::Send {
                 target: target(p)?,
@@ -520,7 +539,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
                 Command::Reject { target, seq }
             }
         }
-        _ => unreachable!("SYNTAX 和 match 必須列出相同的子指令"),
+        _ => unreachable!("SYNTAX and this match must list the same subcommands"),
     };
     Ok(Invocation::Run { command: cmd, json })
 }
@@ -621,7 +640,9 @@ mod tests {
             )
         );
         assert!(usage_err(&["get"]).message.contains("<target>"));
-        assert!(usage_err(&["get", ""]).message.contains("空字串"));
+        assert!(usage_err(&["get", ""])
+            .message
+            .contains("must not be empty"));
         assert_eq!(cmd(&["workspaces"]), Command::Workspaces);
         assert!(run(&["workspaces", "--json"]).1);
         assert!(parse(&["workspaces", "x"]).is_err());
@@ -801,7 +822,7 @@ mod tests {
         assert!(usage_err(&["split", "abcd"]).message.contains("--right"));
         assert!(usage_err(&["split", "abcd", "--right", "--down"])
             .message
-            .contains("擇一"));
+            .contains("mutually exclusive"));
         assert!(usage_err(&["split", "--right"])
             .message
             .contains("<target>"));
@@ -861,7 +882,7 @@ mod tests {
         assert!(usage_err(&["send", "abcd"]).message.contains("<text>"));
         assert!(usage_err(&["send", "abcd", "a", "b"])
             .message
-            .contains("引號"));
+            .contains("quote"));
         assert!(usage_err(&["send", "abcd", "-n"]).message.contains("-n"));
         assert!(usage_err(&["send", "abcd", "x", "--timeout", "5"])
             .message

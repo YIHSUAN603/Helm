@@ -1,8 +1,10 @@
 // helm-ctl 協定：指令、參數驗證與回應的形狀（docs/scripting-design.md §11.4）。
 //
-// 純函式、沒有執行期 import，node 測試可直接載入。錯誤訊息不在這裡組字串：
-// 這裡只回 i18n key + 變數，由 handler 依使用者目前的語言翻譯 —— 讓本模組不必
-// 依賴 language store（它在載入時就會讀 localStorage）。
+// 純函式、沒有執行期 import，node 測試可直接載入。
+//
+// 錯誤訊息一律是固定英文、不經過 i18n：它是回給 CLI 的協定內容，不是 Helm 的
+// UI 文字。Windows PowerShell 用 `2>&1`／`>` 擷取 stderr 時會以 ANSI code page
+// （cp950 等）解碼，中文訊息會變成亂碼；英文在任何 code page 下都一樣。
 //
 // 驗證刻意嚴格：Rust 端只檢查 `v` 和 `cmd` 是否存在，參數形狀全靠這裡把關。
 // 任何一個欄位型別不對就整個請求回 bad_request，絕不「盡量猜」——腳本拿到明確的
@@ -91,11 +93,10 @@ export type CtlErrorCode =
   | "invalid_state"
   | "internal";
 
-/** 純函式回報的失敗：錯誤碼 + 訊息的 i18n key（handler 翻譯）。 */
+/** 純函式回報的失敗：錯誤碼 + 給人看的固定英文訊息（原樣放進回應）。 */
 export interface CtlFailure {
   code: CtlErrorCode;
-  key: string;
-  vars?: Record<string, string | number>;
+  message: string;
 }
 
 /** 回給 Rust 的整個回應物件（§11.2），Rust 原樣當 HTTP body。 */
@@ -106,7 +107,7 @@ export type CtlResponse =
 export type Validated = { ok: true; req: CtlRequest } | { ok: false; failure: CtlFailure };
 
 function badField(field: string): Validated {
-  return { ok: false, failure: { code: "bad_request", key: "ctl.error.badField", vars: { field } } };
+  return { ok: false, failure: { code: "bad_request", message: `Invalid argument: ${field}` } };
 }
 
 /** 驗證失敗時往外丟的標記；只在本模組內部使用，validateRequest 一定會接住。 */
@@ -182,8 +183,7 @@ export function validateRequest(cmd: unknown, args: unknown): Validated {
       ok: false,
       failure: {
         code: "bad_request",
-        key: "ctl.error.unknownCommand",
-        vars: { cmd: typeof cmd === "string" ? cmd.slice(0, 40) : String(cmd) },
+        message: `Unknown command: ${typeof cmd === "string" ? cmd.slice(0, 40) : String(cmd)}`,
       },
     };
   }

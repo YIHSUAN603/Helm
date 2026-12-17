@@ -51,7 +51,10 @@ check(
 check("disabled 訊息指出是哪個開關", (() => {
   const c = authorize("send", "C", agentTarget, allOff, none);
   const a = authorize("approve", "C", agentTarget, allOff, none);
-  return c?.key === "ctl.error.disabledControl" && a?.key === "ctl.error.disabledApproval";
+  return (
+    !!c?.message.includes("Allow scripts to control sessions") &&
+    !!a?.message.includes("Allow scripts to answer approvals")
+  );
 })());
 check("開關全開、沒有影響關係 → 允許", [...controls, ...approvals].every((c) => code(c) === null));
 

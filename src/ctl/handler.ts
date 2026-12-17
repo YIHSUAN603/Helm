@@ -17,15 +17,15 @@ import {
 import { ptyWrite } from "../ipc/pty";
 import { dirExists } from "../ipc/paths";
 import { ctlReply, listenCtlRequest, type CtlRequestEvent } from "../ipc/ctl";
-import { t } from "../i18n";
 import type { AgentLauncher } from "../agents/types";
 import { encodeSendData, type CtlFailure, type CtlRequest, type CtlResponse } from "./protocol";
 import { preflight } from "./preflight";
 import { checkApprovalState } from "./authorize";
 import { findLauncher, findWorkspace } from "./lookup";
+import { notFoundFailure } from "./resolveTarget";
 import { toPublicSession, type PublicSession } from "./sessionView";
 import { matchesWait } from "./waitFor";
-import { previewSentText } from "./auditFormat";
+import { sendAuditEntry } from "./auditFormat";
 import { recordCtlAudit } from "./audit";
 import {
   currentInfluence,
@@ -42,8 +42,13 @@ function ok(result: unknown): CtlResponse {
   return { ok: true, result };
 }
 
+// 訊息是固定英文（見 protocol.ts 開頭）：不依使用者的介面語言翻譯。
 function fail(failure: CtlFailure): CtlResponse {
-  return { ok: false, error: { code: failure.code, message: t(failure.key, failure.vars) } };
+  return { ok: false, error: { code: failure.code, message: failure.message } };
+}
+
+function internal(detail: string): CtlResponse {
+  return fail({ code: "internal", message: `Helm internal error: ${detail}` });
 }
 
 function findSession(id: string): Session | undefined {
@@ -101,7 +106,7 @@ async function execute(callerId: string, cmd: unknown, args: unknown): Promise<C
 
   // 以下指令都帶 target，preflight 已確認它存在。
   const target = findSession(targetId!);
-  if (!target) return fail({ code: "not_found", key: "ctl.error.notFound", vars: { target: targetId! } });
+  if (!target) return fail(notFoundFailure(targetId!));
 
   switch (req.cmd) {
     case "get":
@@ -160,7 +165,7 @@ async function execute(callerId: string, cmd: unknown, args: unknown): Promise<C
       return ok({});
     }
   }
-  return fail({ code: "internal", key: "ctl.error.internal", vars: { detail: "unhandled command" } });
+  return internal("unhandled command");
 }
 
 function runList(workspaceRef: string | undefined): CtlResponse {
@@ -189,7 +194,7 @@ async function runNew(req: Extract<CtlRequest, { cmd: "new" }>, callerId: string
   if (!launcher.ok) return fail(launcher.failure);
   if (req.cwd !== undefined && !(await dirExists(req.cwd))) {
     // 不像還原流程那樣退回 $HOME：腳本應該明確失敗，而不是讓 agent 在錯的 repo 啟動。
-    return fail({ code: "bad_request", key: "ctl.error.cwdMissing", vars: { cwd: req.cwd } });
+    return fail({ code: "bad_request", message: `Directory does not exist: ${req.cwd}` });
   }
   const id = newSession(launcher.launcher, workspaceId, {
     focus: req.focus,
@@ -214,7 +219,7 @@ function runSplit(
   const launcher = resolveLauncher(req.launcher);
   if (!launcher.ok) return fail(launcher.failure);
   const dir = req.dir === "right" ? "row" : "column";
-  const invalid: CtlFailure = { code: "invalid_state", key: "ctl.error.splitTooSmall" };
+  const invalid: CtlFailure = { code: "invalid_state", message: "The pane is too small to split" };
   if (!useLayoutStore.getState().canSplitPane(target.id, dir)) return fail(invalid);
   const id = splitPane(target.id, dir, launcher.launcher, { focus: req.focus });
   if (!id) return fail(invalid);
@@ -233,7 +238,7 @@ async function runSend(
   callerId: string,
 ): Promise<CtlResponse> {
   if (target.status === "exited") {
-    return fail({ code: "invalid_state", key: "ctl.error.exited" });
+    return fail({ code: "invalid_state", message: "This session's terminal has exited" });
   }
   // 寫入「之前」的值：`send --wait done` 拿它當 after，比對的是送出之後才發生的
   // 邊緣，送出當下殘留的上一輪 done 不會讓 wait 立刻返回。
@@ -242,13 +247,13 @@ async function runSend(
   // 被標成已使用，行為和真的打字一致。
   await ptyWrite(target.id, encodeSendData(req.text, req.paste, req.enter), true);
   recordSendInfluence(callerId, target.id);
-  recordCtlAudit({
-    action: "send",
-    callerTitle: callerTitle(callerId),
-    target: { id: target.id, title: target.title },
-    detail: previewSentText(req.enter ? `${req.text}\n` : req.text),
-  });
-  return ok({ stateSeq: before });
+  // 稽核只記長度：送出的文字可能是密碼，不能留在通知中心與 events.jsonl。
+  recordCtlAudit(
+    sendAuditEntry(req, callerTitle(callerId), { id: target.id, title: target.title }),
+  );
+  // id 是解析後的完整 session id：CLI 的 `send --wait` 拿它去等，`@active` 這類
+  // 參照才不會在送出與等待之間被重新解析成另一個 session。
+  return ok({ id: target.id, stateSeq: before });
 }
 
 /**
@@ -264,7 +269,7 @@ function runWait(
   const goneResponse = (seq: number): CtlResponse =>
     endsOnGone
       ? ok({ matched: true, session: null, stateSeq: seq })
-      : fail({ code: "gone", key: "ctl.error.gone", vars: { target: req.target } });
+      : fail({ code: "gone", message: `Session ${req.target} has been closed` });
   if (goneAtStart) return Promise.resolve(goneResponse(0));
 
   return new Promise((resolve) => {
@@ -300,7 +305,7 @@ function runWait(
           finish(ok({ matched: true, session: viewOf(sess), stateSeq: book.seq }));
         }
       } catch (e) {
-        finish(fail({ code: "internal", key: "ctl.error.internal", vars: { detail: String(e) } }));
+        finish(internal(String(e)));
       }
     };
 
@@ -325,10 +330,10 @@ export async function handleCtlRequest(event: CtlRequestEvent): Promise<void> {
     response =
       typeof event.caller === "string" && event.caller
         ? await execute(event.caller, event.cmd, event.args)
-        : fail({ code: "bad_request", key: "ctl.error.badField", vars: { field: "caller" } });
+        : fail({ code: "bad_request", message: "Invalid argument: caller" });
   } catch (e) {
     console.error("[helm-ctl] request failed:", e);
-    response = fail({ code: "internal", key: "ctl.error.internal", vars: { detail: String(e) } });
+    response = internal(String(e));
   }
   try {
     await ctlReply(event.reqId, response);

@@ -9,8 +9,13 @@ export const MIN_TARGET_PREFIX = 4;
 
 export type Resolved = { ok: true; id: string } | { ok: false; failure: CtlFailure };
 
+/** 「找不到 session」的失敗；handler 在 target 於執行前一刻消失時也用它。 */
+export function notFoundFailure(ref: string): CtlFailure {
+  return { code: "not_found", message: `No session matches ${ref}` };
+}
+
 function notFound(ref: string): Resolved {
-  return { ok: false, failure: { code: "not_found", key: "ctl.error.notFound", vars: { target: ref } } };
+  return { ok: false, failure: notFoundFailure(ref) };
 }
 
 /**
@@ -51,8 +56,7 @@ export function resolvePrefix(ids: readonly string[], ref: string): Resolved {
       ok: false,
       failure: {
         code: "ambiguous",
-        key: "ctl.error.ambiguous",
-        vars: { target: ref, count: matches.length },
+        message: `${ref} matches ${matches.length} sessions; type a few more characters`,
       },
     };
   }

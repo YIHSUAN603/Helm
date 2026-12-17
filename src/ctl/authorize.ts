@@ -51,17 +51,31 @@ export function authorize(
 ): CtlFailure | null {
   const level = COMMAND_LEVELS[cmd];
   if (level === "control" && !permissions.ctlAllowControl) {
-    return { code: "disabled", key: "ctl.error.disabledControl" };
+    return {
+      code: "disabled",
+      message:
+        'Script control is off. Turn on "Allow scripts to control sessions" in Settings > Agent integrations > Script control',
+    };
   }
   if (level === "approval" && !permissions.ctlAllowApproval) {
-    return { code: "disabled", key: "ctl.error.disabledApproval" };
+    return {
+      code: "disabled",
+      message:
+        'Script approvals are off. Turn on "Allow scripts to answer approvals" in Settings > Agent integrations > Script control',
+    };
   }
   if (!target) return null;
   if (level === "approval" && isSelfInfluenced(influence, callerId, target.id)) {
-    return { code: "self_influence", key: "ctl.error.selfInfluenceApprove" };
+    return {
+      code: "self_influence",
+      message: "Cannot answer approvals for yourself or for a session that has influenced the caller",
+    };
   }
   if (cmd === "send" && target.agentId !== null && isSelfInfluenced(influence, callerId, target.id)) {
-    return { code: "self_influence", key: "ctl.error.selfInfluenceSend" };
+    return {
+      code: "self_influence",
+      message: "Cannot send text to yourself or to a session running an agent that has influenced the caller",
+    };
   }
   return null;
 }
@@ -84,10 +98,20 @@ export function checkApprovalState(
   seq: number | undefined,
   currentSeq: number,
 ): CtlFailure | null {
-  if (s.agentState !== "waiting") return { code: "no_approval", key: "ctl.error.noApproval" };
-  if (!s.pendingApproval) return { code: "not_approval", key: "ctl.error.notApproval" };
+  if (s.agentState !== "waiting") {
+    return { code: "no_approval", message: "This session has no pending approval" };
+  }
+  if (!s.pendingApproval) {
+    return {
+      code: "not_approval",
+      message: "The current prompt is not a tool approval (question or plan); answer it in Helm",
+    };
+  }
   if (seq !== undefined && seq !== currentSeq) {
-    return { code: "stale", key: "ctl.error.stale", vars: { seq, current: currentSeq } };
+    return {
+      code: "stale",
+      message: `The prompt has changed (you saw #${seq}, current is #${currentSeq}); read it again`,
+    };
   }
   return null;
 }

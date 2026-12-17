@@ -11,7 +11,7 @@ fn main() {
         match arg.into_string() {
             Ok(s) => args.push(s),
             Err(raw) => {
-                eprintln!("helm-ctl: 參數不是有效的 Unicode 文字：{raw:?}");
+                eprintln!("helm-ctl: argument is not valid Unicode: {raw:?}");
                 std::process::exit(2);
             }
         }

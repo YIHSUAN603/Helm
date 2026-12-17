@@ -216,13 +216,49 @@ pub fn format_wait_state(result: &Value) -> String {
     }
 }
 
-/// 失敗時給人看的訊息。
-pub fn format_error_text(code: &str, message: &str) -> String {
+/// 依錯誤碼對應的英文訊息，給 `human_error_message` 在 server 訊息不能用時替補。
+/// 未列出的 code 回通用訊息，前端日後新增錯誤碼時仍有可讀的輸出（code 也會一起印出）。
+pub fn fallback_error_message(code: &str) -> &'static str {
+    match code {
+        "not_found" => "no matching session",
+        "ambiguous" => "more than one session matches",
+        "gone" => "the session is gone",
+        "disabled" => "this action is disabled in Helm settings",
+        "self_influence" => "a session cannot control itself or a session that controls it",
+        "not_approval" => "the pending prompt is not an approval",
+        "no_approval" => "the session is not waiting for approval",
+        "stale" => "the prompt changed (seq mismatch)",
+        "invalid_state" => "the session cannot do that right now",
+        "timeout" => "timed out",
+        "unauthorized" => "Helm rejected the token",
+        "busy" => "Helm is busy, try again later",
+        "unavailable" => "Helm is unavailable",
+        "bad_request" => "invalid request",
+        "bad_response" => "Helm sent an invalid response",
+        _ => "request failed",
+    }
+}
+
+/// 給人看的錯誤訊息一律是英文：Windows PowerShell 擷取外部程式的 stderr
+/// （`2>&1`、`>`）時以 `[Console]::OutputEncoding`（台灣通常是 cp950）解碼，
+/// UTF-8 的中文會變成亂碼。server 的訊息含非 ASCII 字元（例如舊版前端回中文）時，
+/// 改用依錯誤碼對應的英文訊息；空訊息維持空，交給 `format_error_text` 只印 code。
+pub fn human_error_message(code: &str, message: &str) -> String {
     let message = sanitize(message);
+    if message.is_ascii() {
+        message
+    } else {
+        fallback_error_message(code).to_string()
+    }
+}
+
+/// 失敗時給人看的訊息，格式為 `helm-ctl: <message> (<code>)`。
+pub fn format_error_text(code: &str, message: &str) -> String {
+    let message = human_error_message(code, message);
     if message.is_empty() {
         format!("helm-ctl: {code}\n")
     } else {
-        format!("helm-ctl: {message}（{code}）\n")
+        format!("helm-ctl: {message} ({code})\n")
     }
 }
 
@@ -403,10 +439,56 @@ mod tests {
     #[test]
     fn error_text() {
         assert_eq!(
-            format_error_text("not_found", "沒有符合 3f2a 的 session"),
-            "helm-ctl: 沒有符合 3f2a 的 session（not_found）\n"
+            format_error_text("not_found", "no session matches 3f2a"),
+            "helm-ctl: no session matches 3f2a (not_found)\n"
         );
+        // server 回中文訊息時改用錯誤碼對應的英文，輸出維持純 ASCII。
+        let text = format_error_text("not_found", "沒有符合 3f2a 的 session");
+        assert_eq!(text, "helm-ctl: no matching session (not_found)\n");
+        assert!(text.is_ascii());
         assert_eq!(format_error_text("busy", ""), "helm-ctl: busy\n");
         assert!(!format_error_text("x", "a\u{1b}[2Jb").contains('\u{1b}'));
+    }
+
+    #[test]
+    fn human_error_message_falls_back_on_non_ascii() {
+        assert_eq!(human_error_message("stale", "seq mismatch"), "seq mismatch");
+        assert_eq!(
+            human_error_message("self_influence", "不能核准自己"),
+            fallback_error_message("self_influence")
+        );
+        assert_eq!(
+            human_error_message("brand_new_code", "新錯誤"),
+            "request failed"
+        );
+        assert_eq!(human_error_message("busy", ""), "");
+        // 控制字元先換成空白，不會因此觸發替補。
+        assert_eq!(human_error_message("x", "a\u{7}b"), "a b");
+    }
+
+    #[test]
+    fn fallback_messages_cover_every_contract_code_in_english() {
+        for code in [
+            "not_found",
+            "ambiguous",
+            "gone",
+            "disabled",
+            "self_influence",
+            "not_approval",
+            "no_approval",
+            "stale",
+            "invalid_state",
+            "timeout",
+            "unauthorized",
+            "busy",
+            "unavailable",
+            "bad_request",
+            "bad_response",
+        ] {
+            let message = fallback_error_message(code);
+            assert!(message.is_ascii() && !message.is_empty(), "{code}");
+            assert_ne!(message, fallback_error_message("unknown"), "{code}");
+        }
+        assert_eq!(fallback_error_message(""), "request failed");
     }
 }

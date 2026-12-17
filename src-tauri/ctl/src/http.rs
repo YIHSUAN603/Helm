@@ -61,14 +61,14 @@ fn parse_chunked(data: &[u8], eof: bool) -> Result<Option<Vec<u8>>, TransportErr
     let mut pos = 0;
     loop {
         let Some(line_end) = find(data, b"\r\n", pos) else {
-            return incomplete(eof, "chunked 回應在 chunk 大小那一行中斷");
+            return incomplete(eof, "chunked response ended inside a chunk-size line");
         };
         let line = std::str::from_utf8(&data[pos..line_end])
-            .map_err(|_| err("chunk 大小不是合法的文字"))?;
+            .map_err(|_| err("chunk size is not valid text"))?;
         // chunk extension（`;` 之後）規格允許但我們用不到，直接忽略。
         let size_text = line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_text, 16)
-            .map_err(|_| err(format!("chunk 大小無法解析：{size_text:?}")))?;
+            .map_err(|_| err(format!("cannot parse chunk size: {size_text:?}")))?;
         pos = line_end + 2;
         if size == 0 {
             // 最後一個 chunk 之後還有 trailer 區段，以空行結束。Helm 不會送 trailer，
@@ -79,14 +79,14 @@ fn parse_chunked(data: &[u8], eof: bool) -> Result<Option<Vec<u8>>, TransportErr
             return Ok(None);
         }
         if body.len() + size > MAX_RESPONSE_BYTES {
-            return Err(err("回應過大"));
+            return Err(err("response too large"));
         }
         if data.len() < pos + size + 2 {
-            return incomplete(eof, "chunked 回應在 chunk 資料中斷");
+            return incomplete(eof, "chunked response ended inside chunk data");
         }
         body.extend_from_slice(&data[pos..pos + size]);
         if &data[pos + size..pos + size + 2] != b"\r\n" {
-            return Err(err("chunk 資料後面缺少 CRLF"));
+            return Err(err("missing CRLF after chunk data"));
         }
         pos += size + 2;
     }
@@ -110,21 +110,24 @@ fn incomplete<T>(eof: bool, msg: &str) -> Result<Option<T>, TransportError> {
 /// 不必等 server 關閉連線；兩者都沒有時才以 EOF 作為 body 的結尾。
 pub fn parse_response(buf: &[u8], eof: bool) -> Result<Option<HttpResponse>, TransportError> {
     let Some(head_end) = find(buf, b"\r\n\r\n", 0) else {
-        return incomplete(eof, "連線在收到完整的 HTTP header 前就結束了");
+        return incomplete(
+            eof,
+            "connection closed before the HTTP headers were complete",
+        );
     };
-    let head =
-        std::str::from_utf8(&buf[..head_end]).map_err(|_| err("HTTP header 不是合法的文字"))?;
+    let head = std::str::from_utf8(&buf[..head_end])
+        .map_err(|_| err("HTTP headers are not valid text"))?;
     let mut lines = head.split("\r\n");
     let status_line = lines.next().unwrap_or("");
     let mut parts = status_line.split(' ');
     let version = parts.next().unwrap_or("");
     if !version.starts_with("HTTP/1.") {
-        return Err(err(format!("不是 HTTP/1.x 的回應：{status_line:?}")));
+        return Err(err(format!("not an HTTP/1.x response: {status_line:?}")));
     }
     let status: u16 = parts
         .next()
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| err(format!("無法解析 HTTP 狀態碼：{status_line:?}")))?;
+        .ok_or_else(|| err(format!("cannot parse HTTP status: {status_line:?}")))?;
 
     let mut content_length: Option<usize> = None;
     let mut chunked = false;
@@ -137,7 +140,7 @@ pub fn parse_response(buf: &[u8], eof: bool) -> Result<Option<HttpResponse>, Tra
             content_length = Some(
                 value
                     .parse()
-                    .map_err(|_| err(format!("Content-Length 無法解析：{value:?}")))?,
+                    .map_err(|_| err(format!("cannot parse Content-Length: {value:?}")))?,
             );
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             chunked = value
@@ -155,10 +158,13 @@ pub fn parse_response(buf: &[u8], eof: bool) -> Result<Option<HttpResponse>, Tra
         }
     } else if let Some(len) = content_length {
         if len > MAX_RESPONSE_BYTES {
-            return Err(err("回應過大"));
+            return Err(err("response too large"));
         }
         if data.len() < len {
-            return incomplete(eof, "連線在收到完整的回應內容前就結束了");
+            return incomplete(
+                eof,
+                "connection closed before the response body was complete",
+            );
         }
         data[..len].to_vec()
     } else if eof {
@@ -179,16 +185,16 @@ pub fn post_ctl(
 ) -> Result<HttpResponse, TransportError> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-        .map_err(|e| err(format!("無法連線到 Helm（{addr}）：{e}")))?;
+        .map_err(|e| err(format!("cannot connect to Helm ({addr}): {e}")))?;
     stream
         .set_read_timeout(Some(read_timeout))
         .and_then(|_| stream.set_write_timeout(Some(CONNECT_TIMEOUT)))
-        .map_err(|e| err(format!("無法設定連線逾時：{e}")))?;
+        .map_err(|e| err(format!("cannot set connection timeouts: {e}")))?;
     // 請求很小，關掉 Nagle 讓它一次送出，不必等 ACK。
     let _ = stream.set_nodelay(true);
     stream
         .write_all(&build_request(port, token, body))
-        .map_err(|e| err(format!("送出請求失敗：{e}")))?;
+        .map_err(|e| err(format!("failed to send request: {e}")))?;
 
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 8192];
@@ -202,14 +208,14 @@ pub fn post_ctl(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                return Err(err("Helm 沒有在時限內回應"));
+                return Err(err("Helm did not respond in time"));
             }
-            Err(e) => return Err(err(format!("讀取回應失敗：{e}"))),
+            Err(e) => return Err(err(format!("failed to read response: {e}"))),
         };
         let eof = n == 0;
         buf.extend_from_slice(&chunk[..n]);
         if buf.len() > MAX_RESPONSE_BYTES + 64 * 1024 {
-            return Err(err("回應過大"));
+            return Err(err("response too large"));
         }
         if let Some(resp) = parse_response(&buf, eof)? {
             return Ok(resp);

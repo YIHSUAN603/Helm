@@ -222,12 +222,12 @@ impl CtlError {
 
     fn message(&self) -> String {
         match self {
-            CtlError::Unauthorized => "helm-ctl token 缺少或不符".to_string(),
+            CtlError::Unauthorized => "missing or invalid helm-ctl token".to_string(),
             CtlError::BadRequest(detail) => detail.clone(),
             CtlError::Busy => {
-                format!("同時等待中的 helm-ctl 請求已達上限（{MAX_PENDING} 個），請稍後再試")
+                format!("too many pending helm-ctl requests (limit {MAX_PENDING}), try again later")
             }
-            CtlError::Unavailable => "Helm 前端沒有在期限內回覆".to_string(),
+            CtlError::Unavailable => "Helm did not reply in time".to_string(),
         }
     }
 
@@ -253,24 +253,24 @@ struct CtlCommand {
 /// 視為 `{}`（`workspaces` 之類沒有參數的指令不必硬塞空物件）。指令名稱與參數
 /// 內容不在這裡檢查：那是前端 protocol.ts 的事，Rust 只保證轉過去的形狀固定。
 fn parse_ctl_body(body: &[u8]) -> Result<CtlCommand, String> {
-    let text = std::str::from_utf8(body).map_err(|_| "body 不是 UTF-8".to_string())?;
+    let text = std::str::from_utf8(body).map_err(|_| "body is not valid UTF-8".to_string())?;
     // 與 hookserver 相同，容忍 Windows PowerShell 5.1 在 pipe 時補上的 BOM。
     let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("body 不是合法的 JSON：{e}"))?;
+        .map_err(|e| format!("body is not valid JSON: {e}"))?;
     let obj = value
         .as_object()
-        .ok_or_else(|| "body 必須是 JSON 物件".to_string())?;
+        .ok_or_else(|| "body must be a JSON object".to_string())?;
     if obj.get("v").and_then(Value::as_u64) != Some(1) {
-        return Err("不支援的協定版本（v 必須為 1）".to_string());
+        return Err("unsupported protocol version (v must be 1)".to_string());
     }
     let cmd = match obj.get("cmd").and_then(Value::as_str) {
         Some(cmd) if !cmd.is_empty() => cmd.to_string(),
-        _ => return Err("缺少 cmd".to_string()),
+        _ => return Err("missing cmd".to_string()),
     };
     let args = match obj.get("args") {
         None | Some(Value::Null) => json!({}),
         Some(args @ Value::Object(_)) => args.clone(),
-        Some(_) => return Err("args 必須是 JSON 物件".to_string()),
+        Some(_) => return Err("args must be a JSON object".to_string()),
     };
     Ok(CtlCommand { cmd, args })
 }
@@ -351,7 +351,7 @@ fn process(
     let mut body_consumed = false;
     let result = (|| {
         if *request.method() != tiny_http::Method::Post {
-            return Err(CtlError::BadRequest("只接受 POST".to_string()));
+            return Err(CtlError::BadRequest("only POST is accepted".to_string()));
         }
         // Content-Length 已超過上限就不必讀了。
         if request.body_length().is_some_and(|n| n > MAX_BODY_BYTES) {
@@ -362,7 +362,7 @@ fn process(
             .as_reader()
             .take(MAX_BODY_BYTES as u64 + 1)
             .read_to_end(&mut body)
-            .map_err(|e| CtlError::BadRequest(format!("讀取 body 失敗：{e}")))?;
+            .map_err(|e| CtlError::BadRequest(format!("failed to read body: {e}")))?;
         // chunked 傳輸沒有 Content-Length，只能讀到上限 + 1 再判斷。
         if body.len() > MAX_BODY_BYTES {
             return Err(body_too_large());
@@ -390,7 +390,10 @@ fn process(
 }
 
 fn body_too_large() -> CtlError {
-    CtlError::BadRequest(format!("body 超過上限 {} KB", MAX_BODY_BYTES / 1024))
+    CtlError::BadRequest(format!(
+        "body exceeds the {} KB limit",
+        MAX_BODY_BYTES / 1024
+    ))
 }
 
 fn respond_error(request: tiny_http::Request, error: &CtlError) {
@@ -588,9 +591,10 @@ mod tests {
             let v: Value = serde_json::from_str(&err.body()).unwrap();
             assert_eq!(v["ok"], false);
             assert_eq!(v["error"]["code"], code);
+            // 給人看的訊息一律英文：Windows PowerShell 擷取 stderr 時以 cp950 解碼，中文會變亂碼。
             assert!(v["error"]["message"]
                 .as_str()
-                .is_some_and(|m| !m.is_empty()));
+                .is_some_and(|m| !m.is_empty() && m.is_ascii()));
             assert_eq!(err.status(), status);
         }
     }

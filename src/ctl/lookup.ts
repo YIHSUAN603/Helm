@@ -21,14 +21,13 @@ export function findWorkspace<W extends { id: string; name: string }>(
       ok: false,
       failure: {
         code: "ambiguous",
-        key: "ctl.error.workspaceAmbiguous",
-        vars: { workspace: ref, count: byName.length },
+        message: `${byName.length} workspaces are named ${ref}; use its id instead`,
       },
     };
   }
   return {
     ok: false,
-    failure: { code: "not_found", key: "ctl.error.workspaceNotFound", vars: { workspace: ref } },
+    failure: { code: "not_found", message: `No workspace named or with id ${ref}` },
   };
 }
 
@@ -46,6 +45,6 @@ export function findLauncher<L extends { label: string; profileId: string | null
   if (hit) return { ok: true, value: hit };
   return {
     ok: false,
-    failure: { code: "not_found", key: "ctl.error.launcherNotFound", vars: { launcher: ref } },
+    failure: { code: "not_found", message: `No launcher with id or name ${ref}` },
   };
 }

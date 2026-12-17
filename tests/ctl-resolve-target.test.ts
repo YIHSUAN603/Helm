@@ -27,7 +27,7 @@ check("前綴不分大小寫", idOf("9C0D") === "9c0d3333-cccc");
 check("3 字元不足、4 字元唯一", idOf("3f2") === "not_found" && idOf("3f2a") === "3f2a1111-aaaa");
 check("4 字元前綴撞兩個 → ambiguous", (() => {
   const r = resolveTarget([{ id: "abcd-1" }, { id: "abcd-2" }], "abcd", "x", null);
-  return !r.ok && r.failure.code === "ambiguous" && r.failure.vars?.count === 2;
+  return !r.ok && r.failure.code === "ambiguous" && r.failure.message.includes("matches 2 sessions");
 })());
 check(`短於 ${MIN_TARGET_PREFIX} 字元 → not_found`, idOf("9c0") === "not_found");
 check("沒有符合 → not_found", idOf("ffff") === "not_found");
@@ -39,7 +39,7 @@ check("@active 指向不存在的 id → not_found", idOf("@active", "x", "ghost
 check("其他 @ 寫法不當成前綴", idOf("@sel") === "not_found");
 check("not_found 帶原始 target", (() => {
   const r = resolveTarget(sessions, "zzzz", "x", null);
-  return !r.ok && r.failure.vars?.target === "zzzz";
+  return !r.ok && r.failure.message === "No session matches zzzz";
 })());
 
 // resolvePrefix（關掉的 session 清單）

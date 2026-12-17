@@ -175,13 +175,35 @@ fn list_over_each_framing() {
 fn error_response_maps_to_exit_code() {
     let (port, _rx) = spawn_server(vec![(
         200,
-        json!({ "ok": false, "error": { "code": "ambiguous", "message": "有多個 session 符合 3f2a" } }),
+        json!({ "ok": false, "error": { "code": "ambiguous", "message": "more than one session matches 3f2a" } }),
         Framing::ContentLength,
     )]);
     let (code, out, err) = run_cli(&["get", "3f2a"], port, b"");
     assert_eq!((code, out.as_str()), (3, ""));
-    assert!(err.contains("有多個 session 符合 3f2a"));
-    assert!(err.contains("ambiguous"));
+    assert_eq!(
+        err,
+        "helm-ctl: more than one session matches 3f2a (ambiguous)\n"
+    );
+}
+
+#[test]
+fn non_ascii_error_message_falls_back_to_english() {
+    // 舊版前端回中文訊息：給人看的 stderr 改用錯誤碼對應的英文（PowerShell 以 cp950
+    // 擷取時才不會變亂碼）；--json 則保留原訊息，以 \uXXXX 跳脫。
+    let body = json!({ "ok": false, "error": { "code": "ambiguous", "message": "有多個 session 符合 3f2a" } });
+    let (port, _rx) = spawn_server(vec![
+        (200, body.clone(), Framing::ContentLength),
+        (200, body, Framing::ContentLength),
+    ]);
+    let (code, _, err) = run_cli(&["get", "3f2a"], port, b"");
+    assert_eq!(code, 3);
+    assert_eq!(err, "helm-ctl: more than one session matches (ambiguous)\n");
+
+    let (code, _, err) = run_cli(&["get", "3f2a", "--json"], port, b"");
+    assert_eq!(code, 3);
+    assert!(err.is_ascii(), "{err}");
+    let e: Value = serde_json::from_str(err.trim()).unwrap();
+    assert_eq!(e["message"], "有多個 session 符合 3f2a");
 }
 
 #[test]
@@ -307,8 +329,51 @@ fn send_with_wait_uses_returned_state_seq() {
         json!({ "v": 1, "cmd": "send", "args": { "target": "@self", "text": "跑測試\n", "enter": true, "paste": false } })
     );
     let wait = rx.recv().unwrap();
+    // 舊版前端的 send 回應沒有 id：退回原本的 target。
+    assert_eq!(wait.body["args"]["target"], "@self");
     assert_eq!(wait.body["args"]["after"], 41);
     assert_eq!(wait.body["args"]["until"], "finished");
+}
+
+#[test]
+fn send_with_wait_targets_resolved_session_id() {
+    // send @active 之後使用者可能切換 session；wait 必須帶 send 回傳的完整 id，
+    // 不能再讓前端重新解析 @active。
+    let id = "3f2a9b7c-0000-0000-0000-000000000000";
+    let (port, rx) = spawn_server(vec![
+        (
+            200,
+            json!({ "ok": true, "result": { "id": id, "stateSeq": 7 } }),
+            Framing::ContentLength,
+        ),
+        (
+            200,
+            json!({ "ok": true, "result": { "matched": false, "session": session("thinking"), "stateSeq": 8 } }),
+            Framing::Chunked,
+        ),
+        (
+            200,
+            json!({ "ok": true, "result": { "matched": true, "session": session("done"), "stateSeq": 9 } }),
+            Framing::Eof,
+        ),
+    ]);
+    let (code, out, err) = run_cli(
+        &["send", "@active", "run tests", "--enter", "--wait", "done"],
+        port,
+        b"",
+    );
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "done\n", ""));
+    let send = rx.recv().unwrap();
+    assert_eq!(send.body["cmd"], "send");
+    assert_eq!(send.body["args"]["target"], "@active");
+    let waits: Vec<Received> = rx.try_iter().collect();
+    assert_eq!(waits.len(), 2);
+    for wait in &waits {
+        assert_eq!(wait.body["cmd"], "wait");
+        assert_eq!(wait.body["args"]["target"], id);
+        assert_eq!(wait.body["args"]["after"], 7);
+        assert_eq!(wait.body["args"]["until"], "done");
+    }
 }
 
 #[test]

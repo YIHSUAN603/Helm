@@ -4,37 +4,17 @@
 // 刻意直接 push 到通知 store，而不是走 routeAlert：routeAlert 的另一半是桌面通知，
 // 稽核紀錄永遠不該發。kind "script" 在 NOTIFY_TOGGLE_KEYS 裡對應 null，就算哪天
 // 有人改走 routeAlert，shouldDesktopNotify 也會擋下來。
+//
+// 記哪些欄位、怎麼組成句子在 auditFormat.ts（純函式）；這裡只負責寫進 store。
 import { useNotificationsStore } from "../store/notifications";
 import { t } from "../i18n";
+import { auditText, type AuditEntry } from "./auditFormat";
 
-export type AuditAction =
-  | "new"
-  | "split"
-  | "send"
-  | "rename"
-  | "focus"
-  | "close"
-  | "approve"
-  | "reject";
-
-export function recordCtlAudit(input: {
-  action: AuditAction;
-  /** 呼叫者的標題；呼叫者已不在（例如剛 close @self）時由呼叫端給替代文字。 */
-  callerTitle: string;
-  /** 被操作的 session：通知項點下去跳到它。 */
-  target: { id: string; title: string };
-  /** 附帶內容：send 的預覽、approve 的提示、rename 的舊名稱。 */
-  detail?: string;
-}): void {
-  const text = t(`ctl.audit.${input.action}`, {
-    caller: input.callerTitle,
-    target: input.target.title,
-    detail: input.detail ?? "",
-  });
+export function recordCtlAudit(entry: AuditEntry): void {
   useNotificationsStore.getState().push({
     kind: "script",
-    sessionId: input.target.id,
-    sessionTitle: input.target.title,
-    text,
+    sessionId: entry.target.id,
+    sessionTitle: entry.target.title,
+    text: auditText(entry, t),
   });
 }
