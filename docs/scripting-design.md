@@ -1,6 +1,6 @@
 # Helm 腳本控制設計稿（helm-ctl）
 
-> 狀態：草案，尚未實作 · 最後更新 2026-12-17
+> 狀態：已實作 · 最後更新 2026-12-17
 
 讓在 Helm 終端機裡跑的腳本（以及 agent 本身）可以查詢 session 狀態、開 session、送指令、回應審批。介面是一支命令列程式 `helm-ctl`：
 
@@ -154,7 +154,7 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 
 - 每個 session 有一個執行期的 `stateSeq`，`agentState` 每改變一次就加 1。同時記錄 `lastEntered[state] = seq`，也就是最近一次進入各狀態時的 seq。這些資料都不持久化。
 - `wait --until done --after N` 的意思是「`lastEntered.done > N` 才算成立」。這樣比對的是有沒有發生過這個邊緣，而不是此刻的狀態，所以就算狀態一閃即逝、或是剛好落在兩次長輪詢之間，都不會漏掉。
-- `send --wait done` 是簡寫：送出前先讀 `stateSeq`，送出後自動帶著 `--after` 去等。
+- `send --wait done` 是簡寫：`send` 回傳寫入前的 `stateSeq` 和解析後的完整 `id`，CLI 再以那個 `id` 帶著 `--after` 去等。用 `id` 而不是原本的 target，是為了讓 `@active` 不會在等待途中被重新解析成使用者剛切過去的另一個 session。
 - 沒給 `--after` 時，只要目前狀態已經符合就立即返回。
 
 `--until` 可用的條件：`done`、`error`、`finished`（`done`、`error` 或 PTY 結束）、`waiting`、`idle`（目前不在 busy，判斷沿用 `isBusyState`）、`exit`。條件判斷寫成純函式 `matchesWait(cond, view, after)`。
@@ -196,6 +196,8 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 
 每一次控制或審批動作都會寫進通知中心和 `events.jsonl`，例如：「`api` 透過 helm-ctl 核准了 `worker-2`：Bash: npm test」。這類紀錄**不發桌面通知**。
 
+`send` 的紀錄**只記長度、不記內容**（例如「送出 42 個字元到 `worker-2`」）：腳本可能用 `send` 送出密碼或其他密鑰，而 `events.jsonl` 會長期留存。
+
 `NotifyKind` 由 `NOTIFY_TOGGLE_KEYS` 窮舉檢查，新增 `script` 這個 kind 時編譯器會強制補上對應項目。這一項要對應到「永不發桌面通知」，不能沿用其他 kind 的預設值。
 
 ## 5. 設定
@@ -222,7 +224,9 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 | 5 | `wait` 逾時 | `timeout` |
 | 6 | 連不上 Helm：沒有 token（不在 Helm 終端機內）、Helm 已經關閉或前端沒有回應 | `unavailable`、`busy` |
 
-沒有 `HELM_CTL_TOKEN` 時印出：「helm-ctl 只能在 Helm 的終端機裡使用」，並以 6 結束。
+沒有 `HELM_CTL_TOKEN` 時印出 `helm-ctl: must be run inside a Helm terminal`，並以 6 結束。
+
+**給人看的輸出一律用英文**（用法說明、錯誤訊息、表格標題，以及 Rust 和前端回在 `error.message` 裡的文字）。Windows 的 PowerShell 擷取 stderr（`2>&1`、`>`）時會用 cp950 解碼，UTF-8 的中文會變成亂碼；實測時就是這樣壞掉的。`--json` 輸出另外把非 ASCII 字元跳脫成 `\uXXXX`，所以 title、路徑等資料仍可以是中文。
 
 ## 7. 程式結構
 
@@ -327,7 +331,7 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 | `wait` | `{ target, until, after?: number, pollMs: number }` | `{ matched: boolean, session: PublicSession \| null, stateSeq: number }` |
 | `new` | `{ workspace?: string, cwd?: string, launcher?: string, title?: string, recipe?: boolean, focus?: boolean }` | `{ id }` |
 | `split` | `{ target, dir: "right" \| "down", launcher?: string, focus?: boolean }` | `{ id }` |
-| `send` | `{ target, text, enter?: boolean, paste?: boolean }` | `{ stateSeq }`（寫入**前**的值） |
+| `send` | `{ target, text, enter?: boolean, paste?: boolean }` | `{ id, stateSeq }`（`id` 為解析後的完整 session id；`stateSeq` 為寫入**前**的值） |
 | `rename` | `{ target, title }` | `{}` |
 | `focus` | `{ target }` | `{}` |
 | `close` | `{ target }` | `{}` |
@@ -383,7 +387,7 @@ helm-ctl --help | --version
 ```
 
 - `--timeout` 缺省為不限時；CLI 每次長輪詢用 `pollMs = min(剩餘時間, 30000)`。
-- `send --wait <cond>`：用 `send` 回傳的 `stateSeq` 當 `after` 呼叫 `wait`。
+- `send --wait <cond>`：以 `send` 回傳的 `id` 為 target、`stateSeq` 為 `after` 呼叫 `wait`（result 沒有 `id` 時退回原本的 target）。
 - 錯誤訊息印到 stderr；`--json` 時成功印出 `result` 的 JSON，失敗印出 `error` 的 JSON 到 stderr。
 
 ### 11.7 設定 key（前端）
