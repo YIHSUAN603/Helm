@@ -4,6 +4,19 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.25.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.25.0) - 2026-12-17
+
+### Added
+
+- Claude Code status without hooks: Helm now answers the OSC 7501 Program Status probe, so Claude Code (2.1.351+) reports working, blocked and done directly. Approval prompts (with the exact "approve Bash: …" text) and finished turns surface without installing hooks. The startup "trust this folder" dialog is excluded so one-click approve can never pick its default "No, exit". Hooks and the statusline are still needed for changed files, cost, and plan usage.
+- Codex async questions: questions Codex asks while it keeps working appear in the notification center without interrupting the session's working state, and MCP input requests are recognized as questions waiting for an answer.
+- Codex integration setup: Settings now checks your notification filter and existing hook definitions, generates a `hooks.json` snippet only for the Helm events that are missing, and warns when hooks are disabled under `[features]` in your Codex config.
+
+### Fixed
+
+- Claude Code's status light no longer flickers between "tool" and "thinking" while a tool runs. The blinking `●` in front of the tool line used to be read as thinking on its blank frame.
+- Claude Code 2.1.351's quarter-circle title spinner (`◐◑◒◓`) is now recognized as busy.
+
 ## [0.24.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.24.1) - 2026-11-11
 
 ### Fixed
