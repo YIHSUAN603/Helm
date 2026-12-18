@@ -180,7 +180,9 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 - `new`／`split` 開出的子 session：`influencedBy(子) = {呼叫者} ∪ influencedBy(呼叫者)`
 - `send` 送進 target：`influencedBy(target) ∪= {呼叫者} ∪ influencedBy(呼叫者)`
 
-如果 `target = 呼叫者`，或 target ∈ `influencedBy(呼叫者)`，就拒絕 `approve`／`reject`；如果 target 有偵測到 agent，同樣拒絕 `send`。錯誤碼是 `self_influence`。這條規則能擋下以下繞路：
+如果 `target = 呼叫者`，或 target ∈ `influencedBy(呼叫者)`，就拒絕 `approve`／`reject`；如果 target 有偵測到 agent，同樣拒絕 `send`。錯誤碼是 `self_influence`。
+
+**`send` 進正在等回答的 session 視同審批**（2026-12-18 補上）：target 處於 `waiting` 時，送一個 Enter 就選中了選單的預設選項（Claude Code 是 Yes），等於核准。所以這時 `send` 除了控制開關，還要求「允許腳本回應審批」（否則回 `disabled`），並套用上面審批的 `self_influence` 規則（純 shell 也一樣，因為 waiting 本身就代表有 agent 在等）。殘留的競態：判斷用的是 Helm 此刻看到的狀態，選單剛畫出來、Helm 還沒偵測到 waiting 的那一瞬間送進去的 Enter 擋不到；有 OSC 7501 的 agent 狀態幾乎即時，這段空窗很短。這條規則能擋下以下繞路：
 
 | 繞路方式 | 為什麼會被擋 |
 |---|---|
@@ -208,7 +210,7 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 |---|---|---|
 | 啟用 helm-ctl | 開 | 關閉後，新開的 PTY 不注入 token、不加 PATH（已在跑的 PTY 不受影響） |
 | 允許腳本控制 session | **關** | `new`／`split`／`send`／`rename`／`focus`／`close` |
-| 允許腳本回應審批 | **關** | `approve`／`reject` |
+| 允許腳本回應審批 | **關** | `approve`／`reject`，以及對正在等回答（`waiting`）的 session `send`（§4.4） |
 
 後兩項在**收到請求時**由前端判斷，改了立即生效。被設定擋下時回錯誤碼 `disabled`，訊息會指出要去開哪一個開關。授權判斷寫成純函式 `authorize(cmd, caller, target, settings, influence)`。
 
@@ -466,7 +468,7 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
 
 - 支援 `enter`、`esc`、`tab`、`up`／`down`／`left`／`right`、`ctrl+<字母>`、單一字元；其他鍵名回 `bad_request`。
 - 權限等級與 `send` 相同（控制），同樣受 `self_influence` 規則約束。稽核只記鍵數，不記鍵名。
-- 注意：v1 的 `send` 對處於 `waiting` 的 target 送 Enter 就等於核准（Claude Code 的選單預設是 Yes），只需要控制權限，繞過了「允許腳本回應審批」開關；`keys` 加上方向鍵後這個缺口更大。做 `keys` 之前應先決定是否讓 `send`／`keys` 對 `waiting` 的 target 也要求審批權限。
+- 對 `waiting` 的 target 送鍵，比照 `send` 要求審批開關並套用審批的 `self_influence` 規則（§4.4）：方向鍵加 Enter 可以選中任何選項。
 
 **⑥ 有範圍的 `read <target> [--lines N]`**
 

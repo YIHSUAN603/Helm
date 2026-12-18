@@ -9,6 +9,11 @@
 //
 // 另外一條不受設定影響的規則 self_influence：腳本不能透過 Helm 替自己所屬的
 // agent 按 Approve（見 influence.ts）。
+//
+// send 對「正在等回答」（waiting）的 target 視同審批：對審批選單送一個 Enter 就
+// 選中了預設選項（Claude Code 是 Yes），只看控制開關的話，關掉審批開關也擋不住
+// 腳本替 agent 按 Approve。所以這時 send 同時要求審批開關，並套用審批的
+// self_influence 規則。
 import type { CtlCommand, CtlFailure } from "./protocol.ts";
 import { isSelfInfluenced, type InfluenceMap } from "./influence.ts";
 
@@ -39,7 +44,12 @@ export interface AuthTarget {
   id: string;
   /** 有偵測到 agent 才擋 send：對純 shell 送指令不會讓任何 agent 替自己按核准。 */
   agentId: string | null;
+  /** target 正在等回答（agentState === "waiting"）：此時 send 等同回應審批。 */
+  waiting: boolean;
 }
+
+const APPROVALS_OFF =
+  'Script approvals are off. Turn on "Allow scripts to answer approvals" in Settings > Agent integrations > Script control';
 
 /** 允許時回 null；拒絕時回失敗原因。 */
 export function authorize(
@@ -58,14 +68,18 @@ export function authorize(
     };
   }
   if (level === "approval" && !permissions.ctlAllowApproval) {
-    return {
-      code: "disabled",
-      message:
-        'Script approvals are off. Turn on "Allow scripts to answer approvals" in Settings > Agent integrations > Script control',
-    };
+    return { code: "disabled", message: APPROVALS_OFF };
   }
   if (!target) return null;
-  if (level === "approval" && isSelfInfluenced(influence, callerId, target.id)) {
+  // send 進一個正在等回答的 session = 回答它（見檔頭）。
+  const answers = cmd === "send" && target.waiting;
+  if (answers && !permissions.ctlAllowApproval) {
+    return {
+      code: "disabled",
+      message: `The target is waiting for an answer, and sending text would answer it. ${APPROVALS_OFF}`,
+    };
+  }
+  if ((level === "approval" || answers) && isSelfInfluenced(influence, callerId, target.id)) {
     return {
       code: "self_influence",
       message: "Cannot answer approvals for yourself or for a session that has influenced the caller",

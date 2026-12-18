@@ -499,7 +499,7 @@ export const en: Record<string, string> = {
   "settings.ctlAllowControl": "Allow scripts to control sessions",
   "settings.ctlAllowControlHint": "Open, split, send text, rename, focus and close. Sending text is the same as typing into that session, so a script can run any command in any session.",
   "settings.ctlAllowApproval": "Allow scripts to answer approvals",
-  "settings.ctlAllowApprovalHint": "A script still cannot approve itself, a session that created it, or a session that sent it input. Every action is recorded in the notification center.",
+  "settings.ctlAllowApprovalHint": "Also required to send text to a session that is waiting for an answer, since pressing Enter there answers it. A script still cannot approve itself, a session that created it, or a session that sent it input. Every action is recorded in the notification center.",
   "notify.script": "helm-ctl script action",
   "brief.alert.script": "{n} script action(s)",
   "ctl.audit.new": "{caller} opened a new session {target}",
