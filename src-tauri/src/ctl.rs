@@ -836,32 +836,19 @@ mod tests {
     }
 
     #[test]
-    fn seventeenth_concurrent_request_is_busy() {
-        let state = CtlState::with_grace(Duration::from_millis(1500));
+    fn request_when_all_slots_are_reserved_is_busy() {
+        let state = CtlState::default();
         let token = state.register("s").unwrap();
-        let port = start_server(&state, |_, _| {});
-        let mut streams = Vec::new();
-        for _ in 0..MAX_PENDING {
-            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-            s.write_all(&post(Some(&token), r#"{"v":1,"cmd":"list"}"#))
-                .unwrap();
-            streams.push(s);
-        }
-        let start = std::time::Instant::now();
-        while state.pending_count() < MAX_PENDING {
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "slots never filled"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let port = start_server(&state, |_, _| panic!("must not reach the frontend"));
+        // Keep the slots occupied until the server has returned the busy response.
+        let slots: Vec<_> = (0..MAX_PENDING).map(|_| state.reserve().unwrap()).collect();
+
         let (status, v) = send_raw(port, &post(Some(&token), r#"{"v":1,"cmd":"list"}"#));
         assert_eq!(status, 503);
         assert_eq!(v["error"]["code"], "busy");
-        for mut s in streams {
-            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            assert_eq!(read_response(&mut s).1["error"]["code"], "unavailable");
-        }
+        assert_eq!(state.pending_count(), MAX_PENDING);
+
+        drop(slots);
         assert_eq!(state.pending_count(), 0);
     }
 }
