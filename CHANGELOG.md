@@ -4,6 +4,13 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.25.2](https://github.com/YIHSUAN603/Helm/releases/tag/v0.25.2) - 2026-12-18
+
+### Fixed
+
+- Agent usage in the toolbar now follows the agent running in the session. When Codex starts in the same terminal after Claude Code exits, or the reverse, usage, the status light and approval detection switch to the new agent.
+- A plain shell is no longer identified as Claude Code when its output mentions "anthropic" or "Claude Code", for example after running `cat package.json` in a project that uses the Anthropic SDK.
+
 ## [0.25.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.25.1) - 2026-12-17
 
 ### Added
