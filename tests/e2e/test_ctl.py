@@ -257,6 +257,103 @@ def main():
         )
         r.check("every control/approval action left a resolved script entry", len(kinds) >= 4 and all(kinds), str(kinds))
 
+        # 12. v2（設計稿 §12.3）：名稱、--command、--children、close --tree。
+        #     控制開關在第 3 段已經打開。
+        def program_status(target: str, status: dict):
+            page.evaluate(
+                "async ([id, st]) => (await import('/src/store/scanState.ts')).setProgramStatus(id, st)",
+                [target, status],
+            )
+
+        page.evaluate("window.__ptyWrites = []")
+        resp = call("new", {"name": "w-a", "command": "echo hi"})
+        r.check("new with a name and a command ok", resp.get("ok") is True, str(resp))
+        wa = resp["result"]["id"]
+        r.eq("new result carries the name and no first message", [resp["result"]["name"], resp["result"]["firstMessage"]], ["w-a", None])
+        page.wait_for_function(f"window.__ptyWrites.some(w => w.id === {wa!r})")
+        r.check(
+            "--command is written into the new PTY",
+            any(w["id"] == wa and w["data"] == "echo hi\r" for w in page.evaluate("window.__ptyWrites")),
+            str(page.evaluate("window.__ptyWrites")),
+        )
+        r.eq("duplicate name -> name_taken", code(call("new", {"name": "w-a"})), "name_taken")
+        r.eq("id-like name -> bad_name", code(call("new", {"name": "beef"})), "bad_name")
+        r.eq("get by name", call("get", {"target": "w-a"})["result"]["session"]["id"], wa)
+
+        resp = call("split", {"target": "w-a", "dir": "down", "name": "w-b"})
+        r.check("split with a name ok", resp.get("ok") is True, str(resp))
+        wb = resp["result"]["id"]
+        resp = call("new", {"name": "w-a1"}, caller=wa)
+        wa1 = resp["result"]["id"]
+        r.eq("grandchild records its creator", call("get", {"target": "w-a1"})["result"]["session"]["spawnedBy"], wa)
+
+        kids = [x["id"] for x in call("list", {"children": True})["result"]["sessions"]]
+        r.check("list --children has the caller's children", wa in kids and wb in kids, str(kids))
+        r.check("list --children excludes grandchildren and the caller", wa1 not in kids and sid not in kids, str(kids))
+
+        # wait --children --any：任一個子 session 進入 done 就返回。
+        store("s.getState().setDetectedAgent(arg, 'claude-code', 'Claude Code')", wb)
+        pending = send("wait", {"children": "any", "until": "done", "pollMs": 4000})
+        page.wait_for_timeout(150)
+        r.check("wait --children is pending while no child is done", page.evaluate(f"window.__ctlReplies[{pending!r}] === undefined"))
+        store("s.getState().setAgentState(arg, 'done')", wb)
+        resp = reply(pending)
+        r.check("a child reaching done resolves --any", resp.get("ok") and resp["result"]["matched"] is True, str(resp))
+        r.eq("changed lists only the matching child", [x["id"] for x in resp["result"]["changed"]], [wb])
+        seqs = resp["result"]["stateSeqs"]
+        r.check("stateSeqs covers the snapshot", wa in seqs and wb in seqs and wa1 not in seqs, str(seqs))
+
+        # close --tree：由葉往根，呼叫者不在樹裡。
+        resp = call("close", {"target": "w-a", "tree": True})
+        r.eq("close --tree closes leaves first", resp["result"]["closed"], [wa1, wa])
+        page.wait_for_timeout(200)
+        r.check("the tree is gone from the store", store(
+            "return s.getState().sessions.filter(z => arg.includes(z.id)).length", [wa, wa1]
+        ) == 0)
+
+        # 帶回 after 表：w-a 已關閉，finished 算成立、done 則不可能。
+        resp = call("wait", {"children": "all", "until": "finished", "after": {wa: seqs[wa], wb: seqs[wb]}, "pollMs": 200})
+        r.check(
+            "--all finished counts the closed child and the done child",
+            resp.get("ok") and resp["result"]["matched"] is True and resp["result"]["gone"] == [wa],
+            str(resp),
+        )
+        r.eq(
+            "--all done with a closed child -> gone",
+            code(call("wait", {"children": "all", "until": "done", "after": {wa: seqs[wa], wb: seqs[wb]}, "pollMs": 200})),
+            "gone",
+        )
+        r.eq("no children -> not_found", code(call("wait", {"children": "any", "until": "done", "pollMs": 200}, caller=wb)), "not_found")
+
+        # 13. new --prompt：blocked 不算就緒，idle 才送；逾時變 expired。
+        page.evaluate("window.__ptyWrites = []")
+        resp = call("new", {"name": "w-p", "prompt": "do it", "promptTimeoutMs": 5000})
+        wp = resp["result"]["id"]
+        r.eq("new --prompt starts pending", resp["result"]["firstMessage"], "pending")
+        pending = send("wait", {"target": wp, "until": "prompted", "pollMs": 4000})
+        program_status(wp, {"state": "blocked", "kind": "approval"})
+        page.wait_for_timeout(600)
+        r.check("blocked (trust dialog) is not ready", page.evaluate(f"window.__ctlReplies[{pending!r}] === undefined"))
+        r.check("nothing was written while blocked", not any(w["id"] == wp for w in page.evaluate("window.__ptyWrites")))
+        program_status(wp, {"state": "idle"})
+        resp = reply(pending)
+        r.eq("idle sends the first message", resp["result"]["session"]["firstMessage"], "sent")
+        r.eq(
+            "first message is a bracketed paste plus Enter, as user input",
+            [w for w in page.evaluate("window.__ptyWrites") if w["id"] == wp],
+            [{"id": wp, "data": "\x1b[200~do it\x1b[201~\r", "isUserInput": True}],
+        )
+        audit = page.evaluate(
+            "async () => (await import('/src/store/notifications.ts')).useNotificationsStore.getState()"
+            ".items.filter(n => n.kind === 'script').map(n => n.text)"
+        )
+        r.check("first message audit has no text", not any("do it" in t for t in audit), str(audit))
+
+        resp = call("new", {"name": "w-x", "prompt": "never", "promptTimeoutMs": 500})
+        wx = resp["result"]["id"]
+        resp = call("wait", {"target": wx, "until": "prompted", "pollMs": 3000})
+        r.eq("no ready signal -> expired", resp["result"]["session"]["firstMessage"], "expired")
+
         browser.close()
     return r.report("helm-ctl frontend wiring")
 
