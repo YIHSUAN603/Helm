@@ -74,6 +74,15 @@ check(
 check("new focus 型別錯", badField("new", { focus: "yes" }) === "focus");
 check("new recipe 型別錯", badField("new", { recipe: 1 }) === "recipe");
 check("new 相對 cwd → bad_request", badField("new", { cwd: "./repo" }) === "cwd");
+check("new name 型別錯", badField("new", { name: 3 }) === "name");
+check("split name 型別錯", badField("split", { target: "a", dir: "down", name: true }) === "name");
+const named = validateRequest("new", { name: "worker-1" });
+check("new 帶 name", named.ok && named.req.cmd === "new" && named.req.name === "worker-1");
+const listDefault = validateRequest("list", undefined);
+check("list children 缺省 false", listDefault.ok && listDefault.req.cmd === "list" && !listDefault.req.children);
+const listChildren = validateRequest("list", { children: true });
+check("list children", listChildren.ok && listChildren.req.cmd === "list" && listChildren.req.children);
+check("list children 型別錯", badField("list", { children: "yes" }) === "children");
 check("new 絕對 cwd（Windows）", validateRequest("new", { cwd: "C:\\repo" }).ok);
 check("new 絕對 cwd（POSIX）", validateRequest("new", { cwd: "/home/me/repo" }).ok);
 check("new 空 title → bad_request", badField("new", { title: "" }) === "title");

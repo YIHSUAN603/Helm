@@ -27,13 +27,20 @@ import { toPublicSession, type PublicSession } from "./sessionView";
 import { matchesWait } from "./waitFor";
 import { sendAuditEntry } from "./auditFormat";
 import { recordCtlAudit } from "./audit";
+import { nameTakenFailure } from "./names";
+import { childrenOf } from "./lineage";
 import {
   currentInfluence,
+  currentNames,
+  currentSpawnedBy,
+  nameOf,
   onCtlRuntimeChange,
   promptSeqOf,
   recentlyClosedIds,
+  recentlyClosedNames,
   recordSendInfluence,
-  recordSpawnInfluence,
+  recordSpawn,
+  spawnedByOf,
   startCtlRuntime,
   stateBookOf,
 } from "./runtime";
@@ -61,6 +68,8 @@ function viewOf(s: Session): PublicSession {
     workspaces: useWorkspaceStore.getState().workspaces,
     stateSeq: stateBookOf(s.id).seq,
     promptSeq: promptSeqOf(s.id),
+    name: nameOf(s.id),
+    spawnedBy: spawnedByOf(s.id),
   });
 }
 
@@ -89,12 +98,14 @@ async function execute(callerId: string, cmd: unknown, args: unknown): Promise<C
     },
     influence: currentInfluence(),
     closedIds: recentlyClosedIds(),
+    names: currentNames(),
+    closedNames: recentlyClosedNames(),
   });
   if (!pre.ok) return fail(pre.failure);
   const { req, targetId } = pre;
 
   if (req.cmd === "wait") return runWait(req, targetId!, pre.gone);
-  if (req.cmd === "list") return runList(req.workspace);
+  if (req.cmd === "list") return runList(req.workspace, req.children, callerId);
   if (req.cmd === "workspaces") {
     return ok({
       workspaces: useWorkspaceStore
@@ -168,8 +179,12 @@ async function execute(callerId: string, cmd: unknown, args: unknown): Promise<C
   return internal("unhandled command");
 }
 
-function runList(workspaceRef: string | undefined): CtlResponse {
+function runList(workspaceRef: string | undefined, children: boolean, callerId: string): CtlResponse {
   let sessions = useSessionStore.getState().sessions;
+  if (children) {
+    const ids = new Set(childrenOf(currentSpawnedBy(), sessions.map((s) => s.id), callerId));
+    sessions = sessions.filter((s) => ids.has(s.id));
+  }
   if (workspaceRef !== undefined) {
     const ws = findWorkspace(useWorkspaceStore.getState().workspaces, workspaceRef);
     if (!ws.ok) return fail(ws.failure);
@@ -196,19 +211,24 @@ async function runNew(req: Extract<CtlRequest, { cmd: "new" }>, callerId: string
     // 不像還原流程那樣退回 $HOME：腳本應該明確失敗，而不是讓 agent 在錯的 repo 啟動。
     return fail({ code: "bad_request", message: `Directory does not exist: ${req.cwd}` });
   }
+  // preflight 查過一次，但上面的 await 期間可能有另一個請求拿走了同一個名稱。
+  // 從這裡到 recordSpawn 之間沒有 await，所以不會再被搶。
+  if (req.name !== undefined && currentNames().has(req.name)) {
+    return fail(nameTakenFailure(req.name));
+  }
   const id = newSession(launcher.launcher, workspaceId, {
     focus: req.focus,
     cwd: req.cwd,
     title: req.title,
     recipe: req.recipe,
   });
-  recordSpawnInfluence(callerId, id);
+  recordSpawn(callerId, id, req.name);
   recordCtlAudit({
     action: "new",
     callerTitle: callerTitle(callerId),
     target: { id, title: findSession(id)?.title ?? id.slice(0, 8) },
   });
-  return ok({ id });
+  return ok({ id, name: req.name ?? null });
 }
 
 function runSplit(
@@ -223,13 +243,13 @@ function runSplit(
   if (!useLayoutStore.getState().canSplitPane(target.id, dir)) return fail(invalid);
   const id = splitPane(target.id, dir, launcher.launcher, { focus: req.focus });
   if (!id) return fail(invalid);
-  recordSpawnInfluence(callerId, id);
+  recordSpawn(callerId, id, req.name);
   recordCtlAudit({
     action: "split",
     callerTitle: callerTitle(callerId),
     target: { id, title: findSession(id)?.title ?? id.slice(0, 8) },
   });
-  return ok({ id });
+  return ok({ id, name: req.name ?? null });
 }
 
 async function runSend(

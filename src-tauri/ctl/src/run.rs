@@ -158,8 +158,12 @@ fn put_opt_u64(map: &mut Map<String, Value>, key: &str, value: Option<u64>) {
 pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
     let mut m = Map::new();
     let cmd = match command {
-        Command::List { workspace } => {
+        Command::List {
+            workspace,
+            children,
+        } => {
             put_opt(&mut m, "workspace", workspace);
+            m.insert("children".into(), json!(children));
             "list"
         }
         Command::Get { target } => {
@@ -172,6 +176,7 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
             cwd,
             launcher,
             title,
+            name,
             recipe,
             focus,
         } => {
@@ -179,6 +184,7 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
             put_opt(&mut m, "cwd", cwd);
             put_opt(&mut m, "launcher", launcher);
             put_opt(&mut m, "title", title);
+            put_opt(&mut m, "name", name);
             // 布林值一律明確送出：前端的缺省值哪天改了，腳本的行為也不會跟著變。
             m.insert("recipe".into(), json!(recipe));
             m.insert("focus".into(), json!(focus));
@@ -188,11 +194,13 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
             target,
             dir,
             launcher,
+            name,
             focus,
         } => {
             m.insert("target".into(), json!(target));
             m.insert("dir".into(), json!(dir.as_str()));
             put_opt(&mut m, "launcher", launcher);
+            put_opt(&mut m, "name", name);
             m.insert("focus".into(), json!(focus));
             "split"
         }
@@ -456,8 +464,10 @@ pub fn help_text() -> String {
     s.push_str(
         "  helm-ctl --help | --version\n\
          \n\
-         <target>  full session id, a unique prefix of at least 4 characters,\n\
-         \x20         @self (this session) or @active (the session on screen)\n\
+         <target>  full session id, a name given with --name, a unique id prefix of\n\
+         \x20         at least 4 characters, @self (this session) or @active (the session on screen)\n\
+         --name    stable name for new/split: ASCII letters, digits, . _ -; unique among open sessions\n\
+         --children  list only sessions this session created with new/split\n\
          <cond>    done | error | finished | waiting | idle | exit\n\
          --json    print stable JSON output; scripts should use this (every command accepts it)\n\
          send -    read the text to send from stdin; put text starting with - after --\n\
@@ -599,12 +609,19 @@ mod tests {
     #[test]
     fn requests_match_contract() {
         let req = |c: Command| simple_request(&c).unwrap();
-        assert_eq!(req(Command::List { workspace: None }), ("list", json!({})));
         assert_eq!(
             req(Command::List {
-                workspace: Some("api".into())
+                workspace: None,
+                children: false
             }),
-            ("list", json!({ "workspace": "api" }))
+            ("list", json!({ "children": false }))
+        );
+        assert_eq!(
+            req(Command::List {
+                workspace: Some("api".into()),
+                children: true,
+            }),
+            ("list", json!({ "workspace": "api", "children": true }))
         );
         assert_eq!(req(Command::Workspaces), ("workspaces", json!({})));
         assert_eq!(
@@ -613,6 +630,7 @@ mod tests {
                 cwd: Some("/r".into()),
                 launcher: None,
                 title: Some("t".into()),
+                name: None,
                 recipe: false,
                 focus: true
             }),
@@ -626,6 +644,7 @@ mod tests {
                 target: "a".into(),
                 dir: SplitDir::Down,
                 launcher: Some("codex".into()),
+                name: None,
                 focus: false
             }),
             (
@@ -704,6 +723,7 @@ mod tests {
             cwd: Some("sub".into()),
             launcher: None,
             title: None,
+            name: None,
             recipe: true,
             focus: false,
         };
@@ -784,13 +804,37 @@ mod tests {
         let result = json!({ "sessions": [{ "id": "1234567890", "title": "t", "state": "done",
             "workspace": { "id": "w", "name": "W" }, "agent": null }] });
         let mut s = Script::new(vec![Ok(result.clone())]);
-        let (code, out, err) = exec(&Command::List { workspace: None }, false, &mut s, "");
+        let (code, out, err) = exec(
+            &Command::List {
+                workspace: None,
+                children: false,
+            },
+            false,
+            &mut s,
+            "",
+        );
         assert_eq!((code, err.as_str()), (0, ""));
-        assert!(out.lines().nth(1).unwrap().starts_with("12345678  done"));
+        assert_eq!(
+            out.lines()
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .take(3)
+                .collect::<Vec<_>>(),
+            ["12345678", "-", "done"]
+        );
         assert_eq!(s.calls[0].2, DEFAULT_READ_TIMEOUT);
 
         let mut s = Script::new(vec![Ok(result.clone())]);
-        let (code, out, _) = exec(&Command::List { workspace: None }, true, &mut s, "");
+        let (code, out, _) = exec(
+            &Command::List {
+                workspace: None,
+                children: false,
+            },
+            true,
+            &mut s,
+            "",
+        );
         assert_eq!(code, 0);
         assert_eq!(serde_json::from_str::<Value>(out.trim()).unwrap(), result);
     }
@@ -802,6 +846,7 @@ mod tests {
             cwd: None,
             launcher: None,
             title: None,
+            name: None,
             recipe: true,
             focus: false,
         };

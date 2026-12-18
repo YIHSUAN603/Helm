@@ -19,14 +19,19 @@ function notFound(ref: string): Resolved {
 }
 
 /**
- * 依序嘗試：`@self` → `@active` → 完整 id → 唯一前綴（至少 4 字元）。
- * 前綴比對不分大小寫（UUID 是小寫，使用者照著畫面抄可能打成大寫）。
+ * 依序嘗試：`@self` → `@active` → 完整 id → 名稱（完全相符，§12.3 ①）→ 唯一
+ * 前綴（至少 4 字元）。名稱排在前綴之前，而 names.ts 拒絕「像 id 前綴」的名稱，
+ * 所以兩者不會互相搶。前綴比對不分大小寫（UUID 是小寫，使用者照著畫面抄可能
+ * 打成大寫）；名稱分大小寫。
+ *
+ * `names` 是 名稱 → id，只含存活的 session。
  */
 export function resolveTarget(
   sessions: readonly { id: string }[],
   ref: string,
   callerId: string,
   activeId: string | null,
+  names: ReadonlyMap<string, string> = new Map(),
 ): Resolved {
   if (ref === "@self") {
     return sessions.some((s) => s.id === callerId) ? { ok: true, id: callerId } : notFound(ref);
@@ -37,6 +42,8 @@ export function resolveTarget(
       : notFound(ref);
   }
   if (sessions.some((s) => s.id === ref)) return { ok: true, id: ref };
+  const named = names.get(ref);
+  if (named !== undefined && sessions.some((s) => s.id === named)) return { ok: true, id: named };
   return resolvePrefix(sessions.map((s) => s.id), ref);
 }
 

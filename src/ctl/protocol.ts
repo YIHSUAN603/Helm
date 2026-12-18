@@ -59,7 +59,7 @@ export const WAIT_POLL_MAX_MS = 60_000;
 const REF_MAX = 256;
 
 export type CtlRequest =
-  | { cmd: "list"; workspace?: string }
+  | { cmd: "list"; workspace?: string; children: boolean }
   | { cmd: "get"; target: string }
   | { cmd: "workspaces" }
   | { cmd: "wait"; target: string; until: WaitUntil; after?: number; pollMs: number }
@@ -69,10 +69,19 @@ export type CtlRequest =
       cwd?: string;
       launcher?: string;
       title?: string;
+      /** 穩定名稱（§12.3 ①）；格式在 preflight 用 names.ts 檢查。 */
+      name?: string;
       recipe: boolean;
       focus: boolean;
     }
-  | { cmd: "split"; target: string; dir: "right" | "down"; launcher?: string; focus: boolean }
+  | {
+      cmd: "split";
+      target: string;
+      dir: "right" | "down";
+      launcher?: string;
+      name?: string;
+      focus: boolean;
+    }
   | { cmd: "send"; target: string; text: string; enter: boolean; paste: boolean }
   | { cmd: "rename"; target: string; title: string }
   | { cmd: "focus"; target: string }
@@ -91,6 +100,8 @@ export type CtlErrorCode =
   | "no_approval"
   | "stale"
   | "invalid_state"
+  | "bad_name"
+  | "name_taken"
   | "internal";
 
 /** 純函式回報的失敗：錯誤碼 + 給人看的固定英文訊息（原樣放進回應）。 */
@@ -202,7 +213,11 @@ export function validateRequest(cmd: unknown, args: unknown): Validated {
 function parseArgs(cmd: CtlCommand, a: Record<string, unknown>): CtlRequest {
   switch (cmd) {
     case "list":
-      return { cmd, workspace: optRefField(a, "workspace") };
+      return {
+        cmd,
+        workspace: optRefField(a, "workspace"),
+        children: optBoolField(a, "children", false),
+      };
     case "workspaces":
       return { cmd };
     case "get":
@@ -235,6 +250,7 @@ function parseArgs(cmd: CtlCommand, a: Record<string, unknown>): CtlRequest {
         cwd: cwdField(a),
         launcher: optRefField(a, "launcher"),
         title: optRefField(a, "title"),
+        name: optRefField(a, "name"),
         recipe: optBoolField(a, "recipe", true),
         focus: optBoolField(a, "focus", false),
       };
@@ -246,6 +262,7 @@ function parseArgs(cmd: CtlCommand, a: Record<string, unknown>): CtlRequest {
         target: refField(a, "target"),
         dir,
         launcher: optRefField(a, "launcher"),
+        name: optRefField(a, "name"),
         focus: optBoolField(a, "focus", false),
       };
     }

@@ -22,7 +22,9 @@ const world: PreflightWorld = {
   callerId: "aaaa1111",
   permissions: { ctlAllowControl: true, ctlAllowApproval: true },
   influence: withSpawnInfluence(new Map(), "aaaa1111", "bbbb2222"),
-  closedIds: ["dead0000-closed"],
+  closedIds: ["dead0000-closed", "eeee0000-closed"],
+  names: new Map([["worker-1", "bbbb2222"]]),
+  closedNames: new Map([["old-worker", "eeee0000-closed"]]),
 };
 
 function result(cmd: unknown, args: unknown, w: PreflightWorld = world) {
@@ -74,5 +76,19 @@ check("send @self（有 agent）→ self_influence", result("send", { target: "@
 
 // 順序：解析失敗先於授權（找不到的 target 不洩漏「開關沒開」以外的資訊也無妨，但碼要穩定）
 check("target 找不到時回 not_found，即使開關關閉", result("send", { target: "ffff", text: "x" }, off) === "not_found");
+
+// 名稱（§12.3 ①）
+check("用名稱指定 target", result("get", { target: "worker-1" }) === "ok:bbbb2222");
+check("名稱分大小寫", result("get", { target: "Worker-1" }) === "not_found");
+check(
+  "wait 用名稱續等已關掉的 session → gone",
+  result("wait", { target: "old-worker", until: "exit", pollMs: 0 }) === "ok:eeee0000-closed:gone",
+);
+check("已關掉的名稱只給 wait 用", result("get", { target: "old-worker" }) === "not_found");
+check("new 重名 → name_taken", result("new", { name: "worker-1" }) === "name_taken");
+check("已關掉的 session 的名稱可以再用", result("new", { name: "old-worker" }) === "ok:null");
+check("split 名稱格式錯 → bad_name", result("split", { target: "@self", dir: "right", name: "a b" }) === "bad_name");
+check("new 名稱像 id 前綴 → bad_name", result("new", { name: "dead" }) === "bad_name");
+check("名稱格式錯先於開關關閉", result("new", { name: "-x" }, off) === "bad_name");
 
 console.log(`ctl-preflight: ${passed} checks passed`);

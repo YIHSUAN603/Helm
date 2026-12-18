@@ -1,5 +1,5 @@
-// helm-ctl 的執行期記帳：stateSeq / lastEntered、prompt.seq、influencedBy、最近
-// 關掉的 session。
+// helm-ctl 的執行期記帳：stateSeq / lastEntered、prompt.seq、influencedBy、名稱、
+// spawnedBy、最近關掉的 session。
 //
 // 為什麼放在獨立的 module-level map（同 scanState），而不是 Session 的欄位：
 // - 這些都是「本次執行」的資料，不能寫進 sessions.json（理由同 agentState 不
@@ -22,6 +22,7 @@ import {
   type StateBook,
 } from "./waitFor";
 import { currentPrompt } from "./sessionView";
+import { nameIndex } from "./names";
 import {
   withSendInfluence,
   withSpawnInfluence,
@@ -32,8 +33,14 @@ import {
 const stateBooks = new Map<string, StateBook>();
 const promptBooks = new Map<string, PromptBook>();
 let influence: InfluenceMap = new Map();
+/** id → 名稱（§12.3 ①）。session 關閉即釋放，名稱可以給下一個 session 用。 */
+const names = new Map<string, string>();
+/** id → 直接建立者的 id（§12.3 ③）。 */
+const spawnedBy = new Map<string, string>();
 /** 最近關掉的 session（新的在尾端）。只給 wait 判斷「已結束」用，有上限。 */
 const closedIds: string[] = [];
+/** 最近關掉的 session 的名稱 → id，與 closedIds 同步裁切。 */
+const closedNames = new Map<string, string>();
 const CLOSED_IDS_CAP = 200;
 const listeners = new Set<() => void>();
 let started = false;
@@ -52,8 +59,22 @@ function sync(sessions: readonly Session[]): void {
     stateBooks.delete(id);
     promptBooks.delete(id);
     influence = withoutSession(influence, id);
+    const name = names.get(id);
+    if (name !== undefined) {
+      // 先刪再設：同一個名稱被重複使用過時，對到的是最近關掉的那一個。
+      closedNames.delete(name);
+      closedNames.set(name, id);
+      names.delete(id);
+    }
+    // 只刪它自己的那一筆；它開出來的子 session 仍記著它（id 不會重用，留著無害，
+    // 而且 close --tree 從已關閉的父 session 往下找時還用得到）。
+    spawnedBy.delete(id);
     closedIds.push(id);
-    if (closedIds.length > CLOSED_IDS_CAP) closedIds.splice(0, closedIds.length - CLOSED_IDS_CAP);
+    if (closedIds.length > CLOSED_IDS_CAP) {
+      for (const dropped of closedIds.splice(0, closedIds.length - CLOSED_IDS_CAP)) {
+        for (const [n, nid] of closedNames) if (nid === dropped) closedNames.delete(n);
+      }
+    }
   }
 }
 
@@ -106,8 +127,37 @@ export function recentlyClosedIds(): readonly string[] {
   return closedIds;
 }
 
-export function recordSpawnInfluence(caller: string, child: string): void {
+export function nameOf(id: string): string | null {
+  return names.get(id) ?? null;
+}
+
+export function spawnedByOf(id: string): string | null {
+  return spawnedBy.get(id) ?? null;
+}
+
+/** 存活 session 的名稱 → id。 */
+export function currentNames(): ReadonlyMap<string, string> {
+  return nameIndex(names);
+}
+
+export function recentlyClosedNames(): ReadonlyMap<string, string> {
+  return closedNames;
+}
+
+export function currentSpawnedBy(): ReadonlyMap<string, string> {
+  return spawnedBy;
+}
+
+/**
+ * new／split 開出子 session：記 influencedBy、spawnedBy 與名稱。
+ *
+ * 呼叫端負責在「同一個同步區段」裡先確認名稱沒被占用再建立 session —— JS 是
+ * 單執行緒，檢查與這裡之間沒有 await 就不會有兩個請求搶到同一個名稱。
+ */
+export function recordSpawn(caller: string, child: string, name: string | undefined): void {
   influence = withSpawnInfluence(influence, caller, child);
+  spawnedBy.set(child, caller);
+  if (name !== undefined) names.set(child, name);
 }
 
 export function recordSendInfluence(caller: string, target: string): void {

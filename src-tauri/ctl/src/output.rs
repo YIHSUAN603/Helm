@@ -115,7 +115,7 @@ fn render_table(header: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-/// `list` 的表格：ID 前 8 碼、STATE、TITLE、WORKSPACE、AGENT。
+/// `list` 的表格：ID 前 8 碼、NAME、STATE、TITLE、WORKSPACE、AGENT。
 pub fn format_session_table(result: &Value) -> String {
     let empty = Vec::new();
     let sessions = result
@@ -130,6 +130,7 @@ pub fn format_session_table(result: &Value) -> String {
             let agent = s.get("agent").and_then(|a| a.get("label"));
             vec![
                 sanitize(&id),
+                scalar(s.get("name")),
                 scalar(s.get("state")),
                 scalar(s.get("title")),
                 scalar(workspace),
@@ -137,7 +138,10 @@ pub fn format_session_table(result: &Value) -> String {
             ]
         })
         .collect();
-    render_table(&["ID", "STATE", "TITLE", "WORKSPACE", "AGENT"], &rows)
+    render_table(
+        &["ID", "NAME", "STATE", "TITLE", "WORKSPACE", "AGENT"],
+        &rows,
+    )
 }
 
 /// `workspaces` 的表格。workspace id 印完整值，因為 `--workspace` 只接受完整 id 或名稱。
@@ -185,6 +189,8 @@ pub fn format_session_detail(session: &Value) -> String {
     let usage_field = |key: &str| scalar(usage.and_then(|u| u.get(key)));
     let lines: Vec<(&str, String)> = vec![
         ("id", scalar(session.get("id"))),
+        ("name", scalar(session.get("name"))),
+        ("spawnedBy", scalar(session.get("spawnedBy"))),
         ("title", scalar(session.get("title"))),
         ("workspace", named(session.get("workspace"), "name")),
         ("cwd", scalar(session.get("cwd"))),
@@ -229,6 +235,8 @@ pub fn fallback_error_message(code: &str) -> &'static str {
         "no_approval" => "the session is not waiting for approval",
         "stale" => "the prompt changed (seq mismatch)",
         "invalid_state" => "the session cannot do that right now",
+        "bad_name" => "invalid session name",
+        "name_taken" => "another session already has that name",
         "timeout" => "timed out",
         "unauthorized" => "Helm rejected the token",
         "busy" => "Helm is busy, try again later",
@@ -338,7 +346,9 @@ mod tests {
         let lines: Vec<&str> = table.lines().collect();
         assert_eq!(lines.len(), 3);
         assert!(lines[0].starts_with("ID"));
-        assert!(lines[0].contains("STATE") && lines[0].ends_with("AGENT"));
+        assert!(
+            lines[0].contains("NAME") && lines[0].contains("STATE") && lines[0].ends_with("AGENT")
+        );
         assert!(lines[1].starts_with("3f2a9b7c  "));
         assert!(!lines[1].contains("3f2a9b7c-"));
         assert!(lines[1].contains("waiting") && lines[1].contains("api 服務"));
@@ -391,6 +401,8 @@ mod tests {
         let text = format_session_detail(&sample_session());
         let expect = [
             "id: 3f2a9b7c-1111-2222-3333-444455556666",
+            "name: -",
+            "spawnedBy: -",
             "title: api 服務",
             "workspace: 後端 (ws-1)",
             "cwd: C:\\repo\\api",

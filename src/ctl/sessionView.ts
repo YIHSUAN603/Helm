@@ -13,6 +13,10 @@ import type { AgentState, PromptKind } from "../agents/types";
 
 export interface PublicSession {
   id: string;
+  /** helm-ctl 建立時給的穩定名稱（§12.3 ①）；沒有時為 null。 */
+  name: string | null;
+  /** 用 new／split 建立它的 session id（§12.3 ③）；不是腳本開的為 null。 */
+  spawnedBy: string | null;
   title: string;
   active: boolean;
   restored: boolean;
@@ -55,9 +59,11 @@ export interface ViewableSession {
 export interface ViewContext {
   activeId: string | null;
   workspaces: readonly { id: string; name: string }[];
-  /** 執行期記帳（見 ctl/runtime.ts），不在 Session 上。 */
+  /** 執行期記帳（見 ctl/runtime.ts），不在 Session 上；name／spawnedBy 也是。 */
   stateSeq: number;
   promptSeq: number;
+  name: string | null;
+  spawnedBy: string | null;
 }
 
 /**
@@ -82,6 +88,8 @@ export function toPublicSession(s: ViewableSession, ctx: ViewContext): PublicSes
   const prompt = currentPrompt(s);
   return {
     id: s.id,
+    name: ctx.name,
+    spawnedBy: ctx.spawnedBy,
     title: s.title,
     active: ctx.activeId === s.id,
     restored: s.restored === true,

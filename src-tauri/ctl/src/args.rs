@@ -68,6 +68,8 @@ pub enum SendText {
 pub enum Command {
     List {
         workspace: Option<String>,
+        /// 只列呼叫者開出來的子 session（§12.3 ③）。
+        children: bool,
     },
     Get {
         target: String,
@@ -85,6 +87,8 @@ pub enum Command {
         cwd: Option<String>,
         launcher: Option<String>,
         title: Option<String>,
+        /// 穩定名稱（§12.3 ①）；格式由前端檢查（bad_name）。
+        name: Option<String>,
         recipe: bool,
         focus: bool,
     },
@@ -92,6 +96,7 @@ pub enum Command {
         target: String,
         dir: SplitDir,
         launcher: Option<String>,
+        name: Option<String>,
         focus: bool,
     },
     Send {
@@ -144,7 +149,7 @@ impl fmt::Display for UsageError {
 
 /// 每個子指令的語法行，與 §11.6 逐字對應；用法錯誤時只印出出錯的那一行。
 pub const SYNTAX: &[(&str, &str)] = &[
-    ("list", "helm-ctl list [--workspace W] [--json]"),
+    ("list", "helm-ctl list [--workspace W] [--children] [--json]"),
     ("get", "helm-ctl get <target> [--json]"),
     ("workspaces", "helm-ctl workspaces [--json]"),
     (
@@ -153,11 +158,11 @@ pub const SYNTAX: &[(&str, &str)] = &[
     ),
     (
         "new",
-        "helm-ctl new [--workspace W] [--cwd DIR] [--launcher ID] [--title T] [--no-recipe] [--focus] [--json]",
+        "helm-ctl new [--workspace W] [--cwd DIR] [--launcher ID] [--title T] [--name N] [--no-recipe] [--focus] [--json]",
     ),
     (
         "split",
-        "helm-ctl split <target> (--right | --down) [--launcher ID] [--focus] [--json]",
+        "helm-ctl split <target> (--right | --down) [--launcher ID] [--name N] [--focus] [--json]",
     ),
     (
         "send",
@@ -189,13 +194,14 @@ enum Arity {
 fn allowed_options(command: &str) -> &'static [(&'static str, Arity)] {
     use Arity::*;
     match command {
-        "list" => &[("--workspace", Value)],
+        "list" => &[("--workspace", Value), ("--children", Flag)],
         "wait" => &[("--until", Value), ("--after", Value), ("--timeout", Value)],
         "new" => &[
             ("--workspace", Value),
             ("--cwd", Value),
             ("--launcher", Value),
             ("--title", Value),
+            ("--name", Value),
             ("--no-recipe", Flag),
             ("--focus", Flag),
         ],
@@ -203,6 +209,7 @@ fn allowed_options(command: &str) -> &'static [(&'static str, Arity)] {
             ("--right", Flag),
             ("--down", Flag),
             ("--launcher", Value),
+            ("--name", Value),
             ("--focus", Flag),
         ],
         "send" => &[
@@ -427,6 +434,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
             expect_positionals(command, &parsed, &[])?;
             Command::List {
                 workspace: parsed.value("--workspace"),
+                children: parsed.flag("--children"),
             }
         }
         "get" => {
@@ -462,6 +470,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
                 cwd: parsed.value("--cwd"),
                 launcher: parsed.value("--launcher"),
                 title: parsed.value("--title"),
+                name: parsed.value("--name"),
                 recipe: !parsed.flag("--no-recipe"),
                 focus: parsed.flag("--focus"),
             }
@@ -480,6 +489,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
                 target: target(p)?,
                 dir,
                 launcher: parsed.value("--launcher"),
+                name: parsed.value("--name"),
                 focus: parsed.flag("--focus"),
             }
         }
@@ -604,13 +614,44 @@ mod tests {
     }
 
     #[test]
+    fn names_and_children() {
+        assert_eq!(
+            cmd(&["list", "--children"]),
+            Command::List {
+                workspace: None,
+                children: true,
+            }
+        );
+        match cmd(&["new", "--name", "worker-1"]) {
+            Command::New { name, .. } => assert_eq!(name.as_deref(), Some("worker-1")),
+            other => panic!("預期 new，得到 {other:?}"),
+        }
+        match cmd(&["split", "@self", "--down", "--name=review"]) {
+            Command::Split { name, .. } => assert_eq!(name.as_deref(), Some("review")),
+            other => panic!("預期 split，得到 {other:?}"),
+        }
+        assert!(parse(&["new", "--name"]).is_err());
+        assert!(parse(&["list", "--children=yes"]).is_err());
+    }
+
+    #[test]
     fn list() {
-        assert_eq!(run(&["list"]), (Command::List { workspace: None }, false));
+        assert_eq!(
+            run(&["list"]),
+            (
+                Command::List {
+                    workspace: None,
+                    children: false
+                },
+                false
+            )
+        );
         assert_eq!(
             run(&["list", "--workspace", "api", "--json"]),
             (
                 Command::List {
-                    workspace: Some("api".into())
+                    workspace: Some("api".into()),
+                    children: false,
                 },
                 true
             )
@@ -618,7 +659,8 @@ mod tests {
         assert_eq!(
             cmd(&["list", "--workspace=my ws"]),
             Command::List {
-                workspace: Some("my ws".into())
+                workspace: Some("my ws".into()),
+                children: false,
             }
         );
         assert_eq!(usage_err(&["list", "extra"]).command, Some("list"));
@@ -742,6 +784,7 @@ mod tests {
                 cwd: None,
                 launcher: None,
                 title: None,
+                name: None,
                 recipe: true,
                 focus: false,
             }
@@ -767,6 +810,7 @@ mod tests {
                     cwd: Some("C:\\repo\\api".into()),
                     launcher: Some("claude-code".into()),
                     title: Some("worker 1".into()),
+                    name: None,
                     recipe: false,
                     focus: true,
                 },
@@ -781,6 +825,7 @@ mod tests {
                 cwd: None,
                 launcher: None,
                 title: Some("-draft-".into()),
+                name: None,
                 recipe: true,
                 focus: false,
             }
@@ -807,6 +852,7 @@ mod tests {
                 target: "@active".into(),
                 dir: SplitDir::Right,
                 launcher: None,
+                name: None,
                 focus: false,
             }
         );
@@ -816,6 +862,7 @@ mod tests {
                 target: "abcd".into(),
                 dir: SplitDir::Down,
                 launcher: Some("codex".into()),
+                name: None,
                 focus: true,
             }
         );

@@ -7,6 +7,7 @@ import { authorize, type CtlPermissions } from "./authorize.ts";
 import type { InfluenceMap } from "./influence.ts";
 import { targetOf, validateRequest, type CtlFailure, type CtlRequest } from "./protocol.ts";
 import { resolvePrefix, resolveTarget } from "./resolveTarget.ts";
+import { nameTakenFailure, validateName } from "./names.ts";
 
 export interface PreflightWorld {
   sessions: readonly { id: string; agentId: string | null }[];
@@ -16,6 +17,10 @@ export interface PreflightWorld {
   influence: InfluenceMap;
   /** 最近關掉的 session id（`wait --until exit` 續等時目標已不在清單裡）。 */
   closedIds: readonly string[];
+  /** 存活 session 的名稱 → id。 */
+  names: ReadonlyMap<string, string>;
+  /** 最近關掉的 session 的名稱 → id（同 closedIds，給 wait 用名稱續等）。 */
+  closedNames: ReadonlyMap<string, string>;
 }
 
 export type Preflight =
@@ -35,16 +40,28 @@ export function preflight(cmd: unknown, args: unknown, world: PreflightWorld): P
   const req = v.req;
   const ref = targetOf(req);
 
+  // 名稱放在授權之前檢查：格式錯誤是參數問題，和權限無關，先回報比較好懂。
+  // 這裡的重名檢查只是提早失敗；handler 在真正建立前（中間可能有 await）會再查一次。
+  if ((req.cmd === "new" || req.cmd === "split") && req.name !== undefined) {
+    const bad = validateName(req.name);
+    if (bad) return { ok: false, failure: bad };
+    if (world.names.has(req.name)) return { ok: false, failure: nameTakenFailure(req.name) };
+  }
+
   let targetId: string | null = null;
   let gone = false;
   if (ref !== null) {
-    const r = resolveTarget(world.sessions, ref, world.callerId, world.activeId);
+    const r = resolveTarget(world.sessions, ref, world.callerId, world.activeId, world.names);
     if (r.ok) {
       targetId = r.id;
     } else if (req.cmd === "wait" && r.failure.code === "not_found") {
       // 長輪詢之間 session 被關掉：CLI 帶同一個 target 續等，這時要回「已結束」
       // 而不是「找不到」，否則 `wait --until exit` 永遠等不到成立的那一刻。
-      const closed = resolvePrefix(world.closedIds, ref);
+      const closedByName = world.closedNames.get(ref);
+      const closed =
+        closedByName !== undefined
+          ? { ok: true as const, id: closedByName }
+          : resolvePrefix(world.closedIds, ref);
       if (!closed.ok) return r;
       targetId = closed.id;
       gone = true;
