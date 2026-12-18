@@ -233,6 +233,16 @@ def main():
         # 9. 設定立即生效。
         settings(ctlAllowApproval=False)
         r.eq("approval toggle off takes effect at once", code(call("reject", {"target": child})), "disabled")
+        # send 進正在等回答的 session 等於回答它：審批開關關閉時一樣要擋。
+        store("s.getState().setAgentState(arg, 'waiting', 'Bash: rm -rf build')", child)
+        page.evaluate("window.__ptyWrites = []")
+        r.eq(
+            "send Enter into a waiting session with approvals off -> disabled",
+            code(call("send", {"target": child, "text": "", "enter": True})),
+            "disabled",
+        )
+        r.check("nothing reached the waiting session's PTY", page.evaluate("window.__ptyWrites").__len__() == 0)
+        store("s.getState().setAgentState(arg, 'thinking')", child)
 
         # 10. close：PTY 被結束；之後 wait --until exit 回 matched:true, session:null。
         resp = call("close", {"target": child})

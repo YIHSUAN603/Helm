@@ -491,7 +491,7 @@ export const zhTW: Record<string, string> = {
   "settings.ctlAllowControl": "允許腳本控制 session",
   "settings.ctlAllowControlHint": "開新 session、分割、送出文字、改名、切換、關閉。送出文字等同在該 session 打字，也就是可以在任何 session 執行任何指令。",
   "settings.ctlAllowApproval": "允許腳本回應審批",
-  "settings.ctlAllowApprovalHint": "腳本仍然不能核准自己、建立自己的 session，或自己送過輸入的 session 的審批。每一次動作都會記在通知中心。",
+  "settings.ctlAllowApprovalHint": "對正在等回答的 session 送出文字也需要這個開關，因為在那裡按 Enter 就等於回答。腳本仍然不能核准自己、建立自己的 session，或自己送過輸入的 session 的審批。每一次動作都會記在通知中心。",
   "notify.script": "helm-ctl 腳本操作",
   "brief.alert.script": "腳本 {n}",
   "ctl.audit.new": "{caller} 開了新的 session {target}",

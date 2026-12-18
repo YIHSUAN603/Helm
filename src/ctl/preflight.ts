@@ -10,7 +10,7 @@ import { resolvePrefix, resolveTarget } from "./resolveTarget.ts";
 import { nameTakenFailure, validateName } from "./names.ts";
 
 export interface PreflightWorld {
-  sessions: readonly { id: string; agentId: string | null }[];
+  sessions: readonly { id: string; agentId: string | null; agentState?: string }[];
   activeId: string | null;
   callerId: string;
   permissions: CtlPermissions;
@@ -70,10 +70,15 @@ export function preflight(cmd: unknown, args: unknown, world: PreflightWorld): P
     }
   }
 
+  const found = targetId === null || gone ? undefined : world.sessions.find((s) => s.id === targetId);
   const target =
     targetId === null || gone
       ? null
-      : { id: targetId, agentId: world.sessions.find((s) => s.id === targetId)?.agentId ?? null };
+      : {
+          id: targetId,
+          agentId: found?.agentId ?? null,
+          waiting: found?.agentState === "waiting",
+        };
   const denied = authorize(req.cmd, world.callerId, target, world.permissions, world.influence);
   if (denied) return { ok: false, failure: denied };
   return { ok: true, req, targetId, gone };

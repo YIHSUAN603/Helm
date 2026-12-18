@@ -91,4 +91,19 @@ check("split 名稱格式錯 → bad_name", result("split", { target: "@self", d
 check("new 名稱像 id 前綴 → bad_name", result("new", { name: "dead" }) === "bad_name");
 check("名稱格式錯先於開關關閉", result("new", { name: "-x" }, off) === "bad_name");
 
+// send 進正在等回答的 session：agentState 要從 session 一路帶到授權判斷
+const waitingWorld: PreflightWorld = {
+  ...world,
+  sessions: world.sessions.map((x) => (x.id === "bbbb2222" ? { ...x, agentState: "waiting" } : x)),
+  permissions: { ctlAllowControl: true, ctlAllowApproval: false },
+};
+check("只開控制：send 進等回答的 worker → disabled", result("send", { target: "bbbb", text: "", enter: true }, waitingWorld) === "disabled");
+check(
+  "開審批後允許",
+  result("send", { target: "bbbb", text: "", enter: true }, {
+    ...waitingWorld,
+    permissions: { ctlAllowControl: true, ctlAllowApproval: true },
+  }) === "ok:bbbb2222",
+);
+
 console.log(`ctl-preflight: ${passed} checks passed`);

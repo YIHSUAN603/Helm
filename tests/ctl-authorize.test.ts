@@ -21,11 +21,12 @@ const shellTarget = { id: "T", agentId: null };
 function code(
   cmd: CtlCommand,
   perms = allOn,
-  target: { id: string; agentId: string | null } | null = agentTarget,
+  target: { id: string; agentId: string | null; waiting?: boolean } | null = agentTarget,
   influence: InfluenceMap = none,
   caller = "C",
 ): string | null {
-  return authorize(cmd, caller, target, perms, influence)?.code ?? null;
+  const t = target ? { waiting: false, ...target } : null;
+  return authorize(cmd, caller, t, perms, influence)?.code ?? null;
 }
 
 // 等級
@@ -87,5 +88,25 @@ check("waiting 但不是 approval → not_approval", checkApprovalState({ agentS
 check("seq 不符 → stale", checkApprovalState({ agentState: "waiting", pendingApproval: "Bash: ls" }, 3, 4)?.code === "stale");
 check("seq 相符 → 通過", checkApprovalState({ agentState: "waiting", pendingApproval: "Bash: ls" }, 4, 4) === null);
 check("不帶 seq → 通過", checkApprovalState({ agentState: "waiting", pendingApproval: "Bash: ls" }, undefined, 4) === null);
+
+// send 進正在等回答的 session 視同審批（Enter 會選中選單的預設選項）
+const controlOnly = { ctlAllowControl: true, ctlAllowApproval: false };
+const waitingWorker = { id: "W", agentId: "claude-code", waiting: true };
+check("只開控制開關：對等回答的 session 送文字 → disabled", code("send", controlOnly, waitingWorker) === "disabled");
+check(
+  "訊息指出要開審批開關",
+  authorize("send", "C", waitingWorker, controlOnly, none)?.message.includes("Allow scripts to answer approvals") === true,
+);
+check("只開控制開關：對沒在等的 session 送文字 → 允許", code("send", controlOnly, { id: "W", agentId: "claude-code" }) === null);
+check(
+  "兩個開關都開：P 對自己開出、正在等回答的 C 送文字 → 允許",
+  code("send", allOn, { id: "C", agentId: "claude-code", waiting: true }, parentMade, "P") === null,
+);
+check(
+  "審批的 self_influence 也套用：子對等回答的父（純 shell 也算）送文字 → self_influence",
+  code("send", allOn, { id: "P", agentId: null, waiting: true }, parentMade) === "self_influence",
+);
+check("控制開關關閉時仍先回控制的 disabled", authorize("send", "C", waitingWorker, allOff, none)?.message.includes("Script control is off") === true);
+check("其他控制指令不受 waiting 影響（close 允許）", code("close", controlOnly, waitingWorker) === null);
 
 console.log(`ctl-authorize: ${passed} checks passed`);
