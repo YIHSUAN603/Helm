@@ -6,7 +6,7 @@ import { initialSessionTracker } from "../store/initialSession";
 import { clearNotifyDedupe, isBusyState } from "../store/notificationRouter";
 import { markApprovalAnswered } from "../store/approvalSuppress";
 import { readApprovalDetails } from "../store/promptNotifications";
-import { clearHookWaiting } from "../store/scanState";
+import { clearHookWaiting, hasHookWaiting } from "../store/scanState";
 import { useFolderStatusStore } from "../store/folderStatus";
 import { useSettingsStore } from "../store/settings";
 import {
@@ -317,7 +317,9 @@ export function respondApproval(
   const prompt = session?.pendingApproval;
   if (!prompt || session.agentState !== "waiting" || session.agentId !== agentId || session.status === "exited") return;
   const profile = getProfile(agentId);
-  if (shownDetails && readApprovalDetails(id, profile) !== shownDetails) {
+  // Same fallback as handleScan, so a card showing the hook prompt still answers.
+  const fallback = hasHookWaiting(id) ? prompt : undefined;
+  if (shownDetails && readApprovalDetails(id, profile, fallback) !== shownDetails) {
     activateSession(id);
     return;
   }

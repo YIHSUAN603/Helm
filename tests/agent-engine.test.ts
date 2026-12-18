@@ -1,7 +1,7 @@
 // Agent 狀態引擎的純函式測試（不需 GUI / Tauri）。
 // 執行：node --experimental-strip-types tests/agent-engine.test.ts
 import assert from "node:assert";
-import { deriveApprovalDetails, derivePromptMenu, deriveState, deriveTitleSignal, stripAnsi } from "../src/agents/engine.ts";
+import { approvalDetailsFor, deriveApprovalDetails, derivePromptMenu, deriveState, deriveTitleSignal, stripAnsi } from "../src/agents/engine.ts";
 import { BUILTIN_PROFILES, GENERIC_PROFILE } from "../src/agents/builtins.ts";
 import {
   TITLE_BUSY_TTL_MS,
@@ -492,6 +492,40 @@ check(
     { label: "Plain text", input: "\r" },
   ]);
   check("Claude 有選項但沒有操作提示時只顯示普通通知", !derivePromptMenu(claude, screen.split("\n").slice(0, -1).join("\n")));
+}
+// Claude 審批卡片內容：解析不到完整對話框時，退回 hook／OSC 7501 的提示，
+// 但畫面上必須仍看得到審批選單。
+{
+  const footer = " Esc to cancel · Tab to amend · ctrl+e to explain";
+  const dialog = (body: string[], options = ["   2. Yes, and don't ask again", "   3. No"]) =>
+    [" > earlier prompt", "────────────────", ...body, "", " Do you want to proceed?", " ❯ 1. Yes", ...options, "", footer].join("\n");
+  const bash = dialog([" Bash command", "", "   git status", "   Show status"]);
+  check(
+    "Claude Bash 對話框取標題到問題行",
+    deriveApprovalDetails(claude, bash) === "Bash command\n\n   git status\n   Show status\n\n Do you want to proceed?",
+  );
+  check(
+    "Claude Bash 標題帶後綴（unsandboxed）仍可解析",
+    deriveApprovalDetails(claude, bash.replace("Bash command", "Bash command (unsandboxed)"))?.startsWith("Bash command (unsandboxed)") === true,
+  );
+  const mcp = dialog([" Tool use", "", "   figma - get_screenshot(nodeId: \"1:2\") (MCP)"]);
+  check(
+    "Claude MCP 工具對話框從頂端分隔線開始取內容",
+    deriveApprovalDetails(claude, mcp) === "Tool use\n\n   figma - get_screenshot(nodeId: \"1:2\") (MCP)\n\n Do you want to proceed?",
+  );
+  check("Claude MCP 對話框也提供通知選單", derivePromptMenu(claude, mcp)?.body.startsWith("Tool use") === true);
+  const scrolled = ["   tail of a long script", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", footer].join("\n");
+  check("Claude 標題與分隔線都被捲走時不從畫面猜指令", !deriveApprovalDetails(claude, scrolled));
+  check("退回 hook 提示：畫面仍有審批選單", approvalDetailsFor(claude, scrolled, "Bash: npm test") === "Bash: npm test");
+  const noFooter = bash.split("\n").slice(0, -2).join("\n");
+  check("退回 hook 提示：footer 不在畫面上", approvalDetailsFor(claude, noFooter, "Bash: git status") === "Bash: git status");
+  check("畫面解析得到時優先於 hook 提示", approvalDetailsFor(claude, bash, "Bash: git status")?.startsWith("Bash command") === true);
+  check("對話框已消失時不退回 hook 提示", approvalDetailsFor(claude, "● Bash(git status)\n> ", "Bash: git status") === undefined);
+  check(
+    "提問選單不退回 hook 提示",
+    approvalDetailsFor(claude, "│ Which output format？ │\n│ ❯ 1. JSON │\n│   2. Plain │", "Bash: git status") === undefined,
+  );
+  check("沒有 hook 提示時維持原本的解析結果", approvalDetailsFor(claude, scrolled) === undefined);
 }
 check(
   "generic 無新 pattern 時 kind 一律 approval",
