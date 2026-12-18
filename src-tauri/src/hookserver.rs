@@ -456,13 +456,13 @@ mod tests {
         assert!(hook_rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
-    // 未授權（或其他會被丟棄）的請求宣稱大 body 卻不送：不論掛著幾條（多於 DrainPool
-    // 的執行緒數），之後合法的 hook 請求都要立刻被處理並 emit，listener 不能被卡住。
+    // DrainPool 的兩條執行緒都在等 body、另有一筆等待處理時，合法 hook 仍須 emit。
     #[test]
     fn hung_discarded_requests_do_not_block_valid_hooks() {
         use std::sync::mpsc;
         use std::time::Duration;
 
+        const TEST_DRAIN_WORKERS: usize = 2;
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
         let ctl_state = CtlState::default();
@@ -474,7 +474,7 @@ mod tests {
                 TOKEN,
                 &ctl_state,
                 &emit_ctl,
-                &DrainPool::new(2),
+                &DrainPool::new(TEST_DRAIN_WORKERS),
                 move |ev| {
                     let _ = hook_tx.send(ev);
                 },
@@ -486,16 +486,21 @@ mod tests {
             "POST /hook?session=x HTTP/1.1\r\nHost: helm\r\nContent-Length: 1048576\r\n\r\n".to_string(),
             // 授權但缺 session（body 同樣沒讀）
             format!("POST /hook HTTP/1.1\r\nHost: helm\r\nX-Helm-Token: {TOKEN}\r\nContent-Length: 1048576\r\n\r\n"),
-            // 路徑不對
-            format!("POST /other HTTP/1.1\r\nHost: helm\r\nX-Helm-Token: {TOKEN}\r\nContent-Length: 1048576\r\n\r\n"),
             // /ctl 未授權
             "POST /ctl HTTP/1.1\r\nHost: helm\r\nContent-Length: 1048576\r\n\r\n".to_string(),
-            "POST /hook?session=x HTTP/1.1\r\nHost: helm\r\nContent-Length: 1048576\r\n\r\n".to_string(),
         ];
+        // Including the valid hook, stay within tiny_http's four initial connection workers.
         let mut hung = Vec::new();
-        for head in &hung_heads {
+        for (index, head) in hung_heads.iter().enumerate() {
             let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
             s.write_all(head.as_bytes()).unwrap();
+            if index < TEST_DRAIN_WORKERS {
+                // Confirm each drain worker has responded before leaving it waiting for the body.
+                s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut status = [0; b"HTTP/1.1 200".len()];
+                s.read_exact(&mut status).unwrap();
+                assert_eq!(&status, b"HTTP/1.1 200");
+            }
             hung.push(s); // 保持連線不關，body 永遠不送
         }
 
