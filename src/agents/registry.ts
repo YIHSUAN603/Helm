@@ -17,7 +17,8 @@ function compileDetectRegexes() {
     [...profiles.values()].map((p) => {
       if (!p.detectOutput) return [p.id, null] as const;
       try {
-        return [p.id, new RegExp(p.detectOutput, "i")] as const;
+        // g：detectProfile 要找最後一次出現的位置（見下方）。
+        return [p.id, new RegExp(p.detectOutput, "gi")] as const;
       } catch {
         return [p.id, null] as const; // 無效 regex 忽略
       }
@@ -71,12 +72,35 @@ export function listLaunchers(): AgentLauncher[] {
   return launchers;
 }
 
-/** 從輸出被動偵測 agent（供在 shell 內手動啟動的情形）。 */
-export function detectProfile(text: string): AgentProfile | null {
-  for (const p of profiles.values()) {
-    if (detectRegexes.get(p.id)?.test(text)) return p;
+// 最後一次命中的位置（-1 = 沒命中）。空字串命中時手動前進，避免無窮迴圈。
+function lastMatchIndex(re: RegExp, text: string): number {
+  re.lastIndex = 0;
+  let last = -1;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    last = m.index;
+    if (m[0] === "") re.lastIndex++;
   }
-  return null;
+  return last;
+}
+
+/**
+ * 從輸出被動偵測 agent（供在 shell 內手動啟動的情形）。畫面上同時有兩個 agent
+ * 的字樣時（前一個 agent 結束後的殘留畫面 + 剛啟動的下一個），取最後出現的，
+ * 也就是最新的那個。
+ */
+export function detectProfile(text: string): AgentProfile | null {
+  let best: AgentProfile | null = null;
+  let bestIndex = -1;
+  for (const p of profiles.values()) {
+    const re = detectRegexes.get(p.id);
+    if (!re) continue;
+    const index = lastMatchIndex(re, text);
+    if (index > bestIndex) {
+      best = p;
+      bestIndex = index;
+    }
+  }
+  return best;
 }
 
 /** 從 OSC 7501 回報的 `app=` 偵測 agent（完全相等比對）。 */

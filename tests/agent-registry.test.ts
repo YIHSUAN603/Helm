@@ -18,8 +18,24 @@ check(
   detectProfile("Welcome to Claude Code v1.0")?.id === "claude-code",
 );
 check(
+  "detectProfile 偵測 Claude Code 2.1 的歡迎畫面",
+  detectProfile(" ▐▛███▜▌   Claude Code v2.1.351\n▝▜█████▛▘  Opus 5.5")?.id === "claude-code",
+);
+check(
   "detectProfile 對 detectOutput 不分大小寫",
-  detectProfile("powered by ANTHROPIC")?.id === "claude-code",
+  detectProfile("WELCOME TO CLAUDE CODE!")?.id === "claude-code",
+);
+check(
+  "detectProfile 不因 shell 印出的 anthropic / Claude Code 字樣誤判",
+  detectProfile('PS> cat package.json\n  "@anthropic-ai/sdk": "^0.60.0",') === null &&
+    detectProfile("This file provides guidance to Claude Code (claude.ai/code)") === null,
+);
+check(
+  "detectProfile 畫面同時有兩個 agent 時取最後出現的",
+  detectProfile("Claude Code v2.1.351\n> /exit\nPS> codex\n>_ OpenAI Codex (v0.146.0)")?.id ===
+    "codex" &&
+    detectProfile(">_ OpenAI Codex (v0.146.0)\nPS> claude\nClaude Code v2.1.351")?.id ===
+      "claude-code",
 );
 check(
   "detectProfile 偵測 Codex",
@@ -31,8 +47,8 @@ check(
 );
 check(
   "detectProfile 重複呼叫（快取路徑）結果一致",
-  detectProfile("claude.ai/code")?.id === "claude-code" &&
-    detectProfile("claude.ai/code")?.id === "claude-code",
+  detectProfile("Welcome to Claude Code")?.id === "claude-code" &&
+    detectProfile("Welcome to Claude Code")?.id === "claude-code",
 );
 
 // getProfile：id 查詢與 fallback

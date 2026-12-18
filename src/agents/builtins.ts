@@ -34,7 +34,11 @@ export const BUILTIN_PROFILES: AgentProfile[] = [
   {
     id: "claude-code",
     label: "Claude Code",
-    detectOutput: "Claude Code|anthropic|claude\\.ai\\/code",
+    // 只認 CLI 自己的歡迎畫面（"Claude Code v2.1.351"、舊版 "Welcome to Claude
+    // Code"）：一般文字裡的 "anthropic"、"Claude Code"、"claude.ai/code"（cat 一個
+    // 用到 SDK 的 package.json、CLAUDE.md）會讓純 shell 被誤標成 Claude Code。
+    // 2.1.351 之後的主要身分來源是 OSC 7501 的 app=claude-code，這裡只是後備。
+    detectOutput: "Claude Code v\\d|Welcome to Claude Code",
     // 終端標題：忙碌時「spinner + 任務摘要」，靜止（閒置/審批/完成）時
     // 「✳ + 摘要」，退出時清成空字串。spinner 字元隨版本不同：2.1.206 是盲文
     // （U+2800–U+28FF），2.1.351（Windows 實測）是 ◐◑ 等圓形四分（U+25D0–

@@ -34,15 +34,18 @@ import {
   STREAM_MAX_LINES_PER_CHUNK,
   bumpEmptyScanStreak,
   bumpNonWaitingStreak,
+  clearEndedAgent,
   clearHookWaiting,
   clearProgramStatus,
   clearScanState,
   consumeLines,
+  getEndedAgent,
   getProgramStatus,
   getTitleSignal,
   hasHookWaiting,
   isHookWaitingFresh,
   isToolHeld,
+  markAgentEnded,
   markHookWaiting,
   markToolSeen,
   resetEmptyScanStreak,
@@ -110,6 +113,8 @@ import {
   programScanVerdict,
 } from "./agents/programStatus";
 import type { ProgramStatus } from "./components/Terminal/osc7501";
+import { shouldAdoptAgent, type AgentSignalSource } from "./agents/agentSwitch";
+import type { AgentProfile } from "./agents/types";
 import { deriveApprovalDetails, deriveNotifySignal, deriveState, deriveTitleSignal, stripAnsi } from "./agents/engine";
 import {
   extractAgentIdentity,
@@ -282,20 +287,36 @@ function handleTitle(id: string, title: string) {
   setTitleSignal(id, signal, Date.now());
 }
 
+// 某個訊號指出 session 正在跑 `profile`：依來源決定要不要採用（尚未偵測 →
+// 補上；已是另一個 agent → 換掉，見 agents/agentSwitch.ts），回傳最新的 session。
+function adoptAgent(id: string, profile: AgentProfile, source: AgentSignalSource): Session | undefined {
+  const store = useSessionStore.getState();
+  const sess = store.sessions.find((x) => x.id === id);
+  if (!sess) return undefined;
+  const adopt = shouldAdoptAgent({
+    current: sess.agentId,
+    incoming: profile.id,
+    source,
+    programActive: getProgramStatus(id) !== undefined,
+    agentState: sess.agentState,
+    currentEnded: sess.agentId !== null && getEndedAgent(id) === sess.agentId,
+  });
+  if (!adopt) return sess;
+  store.setDetectedAgent(id, profile.id, profile.label);
+  return useSessionStore.getState().sessions.find((x) => x.id === id);
+}
+
 // OSC 9 桌面通知（Codex [tui] 的 notification_method = "osc9"）→ 狀態訊號。
 // 問題與審批使用固定前綴；其餘訊息是回合完成的回覆預覽。終端進度子命令
 // 由 decodeOsc9 先濾掉。尚未偵測到 agent 時，只用特異的 waiting 前綴辨識。
 function handleNotify(id: string, message: string) {
   const store = useSessionStore.getState();
-  const sess = store.sessions.find((x) => x.id === id);
+  let sess = store.sessions.find((x) => x.id === id);
   if (!sess) return;
-  let profileId = sess.agentId;
-  if (!profileId) {
-    const p = detectNotifyProfile(message);
-    if (!p) return;
-    store.setDetectedAgent(id, p.id, p.label);
-    profileId = p.id;
-  }
+  const detected = detectNotifyProfile(message);
+  if (detected) sess = adoptAgent(id, detected, "notify");
+  const profileId = sess?.agentId;
+  if (!sess || !profileId) return;
   const sig = deriveNotifySignal(getProfile(profileId), message);
   if (!sig) return;
   if (sig.state === "waiting") {
@@ -321,19 +342,19 @@ function handleNotify(id: string, message: string) {
 // 還能改什麼。帶 profile 的 app 的回報兼作尚未偵測 session 的辨識。
 function handleProgramStatus(id: string, status: ProgramStatus) {
   const store = useSessionStore.getState();
-  const sess = store.sessions.find((x) => x.id === id);
+  let sess = store.sessions.find((x) => x.id === id);
   if (!sess) return;
-  let profileId = sess.agentId;
-  if (!profileId) {
-    const p = detectProgramStatusProfile(status.app);
-    if (!p) return;
-    store.setDetectedAgent(id, p.id, p.label);
-    profileId = p.id;
-  }
+  // 只採用 profile 本身會接受的回報（子任務 id 等不算前景程式換了）。
+  const detected = detectProgramStatusProfile(status.app);
+  if (detected && matchesProgram(detected, status)) sess = adoptAgent(id, detected, "program");
+  const profileId = sess?.agentId;
+  if (!sess || !profileId) return;
   const profile = getProfile(profileId);
   if (!matchesProgram(profile, status)) return;
   const sig = deriveProgramSignal(profile, status);
   if (!sig) return;
+  // 又送了回報 = 程式還在（或重新啟動了），不再算已結束。
+  if (sig.action !== "clear") clearEndedAgent(id);
   const now = Date.now();
   // 回報代表上一個提示已經結束（被回答、取消或回合結束）：記下來，避免畫面上
   // 殘留的同一個選單在重繪時把它復活（與 handleScan 的清除路徑同一套規則）。
@@ -346,6 +367,10 @@ function handleProgramStatus(id: string, status: ProgramStatus) {
   switch (sig.action) {
     case "clear":
       // 程式結束：狀態交還畫面掃描（agent 退回 shell 的清除路徑照常運作）。
+      // 身分保留（退回 shell 後「接續」要用），但記下它已結束，同一個 session
+      // 接著跑別的 agent 時畫面偵測才能換掉它。clear 不帶 app：只有先前確實
+      // 收過這個程式的回報，才代表結束的是它。
+      if (getProgramStatus(id)) markAgentEnded(id, profileId);
       clearProgramStatus(id);
       return;
     case "waiting":
@@ -383,14 +408,13 @@ function handleProgramStatus(id: string, status: ProgramStatus) {
 // 即時），usage/toolDone 更新統計。未安裝 hooks 時本函式不會被觸發，一切照舊。
 function handleHookEvent(id: string, source: string, payload: unknown) {
   const store = useSessionStore.getState();
-  const sess = store.sessions.find((x) => x.id === id);
+  let sess = store.sessions.find((x) => x.id === id);
   if (!sess) return;
-  // source 直接確定 profile（比 detectOutput 被動偵測可靠）。
+  // source 直接確定 profile（比 detectOutput 被動偵測可靠），但子行程也會
+  // 送 hook，所以只補上尚未偵測的身分（見 agents/agentSwitch.ts）。
   const profileId = profileIdForSource(source);
-  if (profileId && !sess.agentId) {
-    const p = getProfile(profileId);
-    store.setDetectedAgent(id, p.id, p.label);
-  }
+  if (profileId) sess = adoptAgent(id, getProfile(profileId), "hook");
+  if (!sess) return;
   // Agent 身分（session_id / transcript_path）在每個 hook payload 裡都有，包括
   // 本函式其他分支會丟棄的事件（SessionStart 等），所以在 normalize 的早退之前
   // 就收下來。這是「重啟後 claude --resume」唯一的原料來源。
@@ -442,8 +466,8 @@ function handleScan(id: string, text: string) {
   // 停滯偵測的心跳：有掃描就代表有輸出（極廉價，一次 Map.set + 一次早退檢查）。
   markPtyOutput(id, Date.now());
   store.clearStalled(id);
-  const sess = store.sessions.find((x) => x.id === id);
-  if (!sess) {
+  const scanned = store.sessions.find((x) => x.id === id);
+  if (!scanned) {
     clearScanState(id);
     clearApprovalSuppress(id);
     clearStaleBusy(id);
@@ -452,16 +476,19 @@ function handleScan(id: string, text: string) {
   }
   // 剛送出的 resume 失敗了（"No conversation found"）→ 記錄並早退：失敗訊息
   // 不是一個待回應的提示，不該被推導成 waiting。
-  if (consumeResumeFailure(sess, text, { sessions: store.sessions, activeId: store.activeId })) {
+  if (consumeResumeFailure(scanned, text, { sessions: store.sessions, activeId: store.activeId })) {
     return;
   }
-  let profileId = sess.agentId;
-  if (!profileId) {
+  // 尚未偵測，或目前的 agent 已經沒有活動跡象（可能退回 shell 後換了另一個
+  // agent）才比對畫面；agent 執行中不必每次掃描都跑偵測 regex。
+  let sess = scanned;
+  const quiet = sess.agentState === undefined || getEndedAgent(id) === sess.agentId;
+  if (!sess.agentId || (quiet && !getProgramStatus(id))) {
     const p = detectProfile(text);
-    if (!p) return;
-    store.setDetectedAgent(id, p.id, p.label);
-    profileId = p.id;
+    if (p) sess = adoptAgent(id, p, "screen") ?? sess;
   }
+  const profileId = sess.agentId;
+  if (!profileId) return;
   const profile = getProfile(profileId);
   // 用量統計（cost/tokens）與檔案變更從已渲染的 viewport 擷取：Claude Code 的
   // TUI（2.1+ 為 alt-screen）以游標移動原地重繪、幾乎沒有換行，stream 的逐行
