@@ -53,4 +53,15 @@ check("resolvePrefix 前綴", (() => {
 })());
 check("resolvePrefix 不接受 @self", !resolvePrefix(["@self"], "@self").ok);
 
+// 名稱（§12.3 ①）：完整 id → 名稱 → 前綴
+const names = new Map([["review", "3f2b2222-bbbb"], ["ghost", "gone-id"]]);
+function idByName(ref: string) {
+  const r = resolveTarget(sessions, ref, "9c0d3333-cccc", null, names);
+  return r.ok ? r.id : r.failure.code;
+}
+check("名稱完全相符", idByName("review") === "3f2b2222-bbbb");
+check("名稱不做前綴比對", idByName("rev") === "not_found");
+check("名稱對到已不存在的 session → not_found", idByName("ghost") === "not_found");
+check("前綴仍可用", idByName("9c0d") === "9c0d3333-cccc");
+
 console.log(`ctl-resolve-target: ${passed} checks passed`);

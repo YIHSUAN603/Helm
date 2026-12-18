@@ -1,6 +1,6 @@
 # Helm 腳本控制設計稿（helm-ctl）
 
-> 狀態：§0–§11 已實作；§12 為 v2 草稿（未實作）· 最後更新 2026-12-18
+> 狀態：§0–§11 已實作；§12 P0（①②③）已實作，P1（④⑤⑥）未實作 · 最後更新 2026-12-18
 
 讓在 Helm 終端機裡跑的腳本（以及 agent 本身）可以查詢 session 狀態、開 session、送指令、回應審批。介面是一支命令列程式 `helm-ctl`：
 
@@ -394,9 +394,9 @@ helm-ctl --help | --version
 
 `ctlEnabled`（預設 `true`，傳給 `SpawnOptions.ctl`）、`ctlAllowControl`（預設 `false`）、`ctlAllowApproval`（預設 `false`）。
 
-## 12. v2 草稿：管理背景 worker（未實作）
+## 12. v2：管理背景 worker
 
-> 狀態：草稿，待決定事項見 §12.6。本節不改變 §0 的三條界線。
+> 狀態：P0（§12.3）已實作；P1（§12.4）未實作。本節不改變 §0 的三條界線。
 
 ### 12.1 動機
 
@@ -427,23 +427,32 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
 **① 穩定名稱 `--name`**
 
 - `new`／`split` 可帶 `--name <名稱>`；名稱在存活的 session 中唯一，建立後不變，與標題無關（§3 不用標題指定的理由不受影響）。
-- `<target>` 解析順序：完整 id → 名稱完全相符 → id 唯一前綴。為了不和 id 前綴混淆，**由 4 個以上十六進位字元組成的名稱在建立時拒絕**（`bad_name`）。
+- `<target>` 解析順序：完整 id → 名稱完全相符（分大小寫）→ id 唯一前綴。為了不和 id 前綴混淆，**只由十六進位字元與 `-` 組成、長度 4 以上的名稱在建立時拒絕**（`bad_name`）；UUID 含 `-`，所以 `3f2a-01` 這類名稱也要擋。
+- 字元限 ASCII 英數與 `.`／`_`／`-`，以英數開頭，最長 64：名稱會出現在命令列與錯誤訊息裡，而給人看的錯誤訊息遇到非 ASCII 會被 CLI 換成通用訊息（§6）。
 - 重名回 `name_taken`。名稱放進 `PublicSession.name`（沒有時為 `null`）。
+- 名稱與 `spawnedBy` 一樣是執行期資料、不持久化（§12.6）。session 關閉即釋放名稱；`wait` 仍可用已關閉 session 的名稱續等（同 §4.2 用 id 續等的規則）。
 
 **② `new` 帶指令與第一句任務**
 
 - `--command <指令>`：等同臨時的 launcher，走同一條寫入路徑，與 `--launcher` 互斥。
 - `--prompt <文字>`／`--prompt-file <檔案>`：Helm 偵測到 agent 進入 `idle` 後，以 bracketed paste 送出並按 Enter。這比 hc 把任務放在命令列參數更可靠：不受 shell 引號與長度限制，也不會在 agent 啟動中途送出而遺失。Claude Code 透過 OSC 7501 在啟動時回報 idle；Codex 的就緒訊號（SessionStart hook 或畫面掃描是否足以判定 idle）待實作時確認。
-- 回傳 `{ id, name, firstMessageSent }`。在 `--timeout` 內沒等到 idle（例如卡在「trust this folder」對話框，該提示被 `states.ignore` 排除，不會變成審批）時，回傳 `firstMessageSent: false`，由腳本決定要不要通知使用者。
+- **`new` 請求不等 agent 就緒**（2026-12-18 決定）：Rust 給一般指令的回覆期限只有 5 秒（§11.2），agent 啟動常常更久；改成讓請求長時間占著等待名額也不划算。所以 `new` 立刻回傳，前端另外掛一個「送第一句」的工作，狀態放在 `PublicSession.firstMessage`（`pending` → `sent` 或 `expired`）。CLI 接著用 `wait <id> --until prompted` 長輪詢，最後輸出 `{ id, name, firstMessageSent }`。
+- 就緒只認 OSC 7501 的 `state=idle`（`firstMessage.ts` 的 `isReadyForFirstMessage`）：畫面掃描判斷不出輸入框已經能打字；`blocked`（例如「trust this folder」對話框，被 `states.ignore` 排除、不會變成審批）不算就緒，否則送出的 Enter 會替使用者選掉對話框的預設選項。沒有 7501 的 agent（Codex）目前一律等到逾時；Codex worker 可以先沿用 hc 的做法，把任務放進 `--command` 的參數。
+- 在 `--timeout`（缺省 120 秒，上限 30 分鐘）內沒等到就緒、或 PTY 先結束時為 `expired`，`firstMessageSent: false`。exit code 仍是 0（session 確實開好了），沒有 `--json` 時另在 stderr 印出提醒，由腳本決定要不要通知使用者。
 - `send` 的稽核規則同樣適用：只記長度，不記內容。
 
 **③ 父子關係**
 
 - 每個 session 新增執行期欄位 `spawnedBy`（直接建立者的 id，不持久化）。`new`／`split` 一律記錄呼叫者，不必另帶參數。主 agent 本身就在 Helm session 裡，所以**不需要 hc 那種空殼 hub**。
-- 與 `influencedBy` 的差別：`influencedBy` 包含 `send` 過的對象，是審批界線用的；`spawnedBy` 只記建立關係，是管理與讀取權限用的（§12.4 ③）。
-- `wait --children [--any | --all] --until <cond> [--after N]`：等呼叫者的子 session。`--any` 在任一個符合時返回，並回傳 `changed: PublicSession[]`。`--after` 沿用 §4.2 的 `stateSeq` 邊緣比對，但每個子 session 各自比對，所以 `after` 改成 `{ [id]: seq }`，CLI 從上一次的結果帶入。
+- 與 `influencedBy` 的差別：`influencedBy` 包含 `send` 過的對象，是審批界線用的；`spawnedBy` 只記建立關係，是管理與讀取權限用的（§12.4 ⑥）。
+- `wait --children (--any | --all) --until <cond>`：等呼叫者的子 session（`waitFor.ts` 的 `evaluateChildren`）。
+  - **範圍是第一次輪詢時的快照**：第一次輪詢不帶 `after`，前端以呼叫者此刻的子 session 為範圍，回傳各自的 `stateSeqs`；CLI 之後每次原樣帶回（`after: { [id]: seq }`），等待途中才開出來的子 session 不算。前端只採用 after 表裡確實是呼叫者開出來的 id。
+  - 每個子 session「此刻符合，或在自己的基準 seq 之後進入過該狀態」就算符合：後者讓一閃即逝的狀態不會漏，前者讓第一次輪詢時已經 done 的子 session 在之後仍然算數（`--all` 才等得完）。
+  - `--any`：任一個符合；`--all`：全部符合。回傳 `changed`（符合的存活子 session）與 `gone`（快照中已關閉的 id）。
+  - 已關閉的子 session 只滿足 `finished`／`exit`。其他條件下，`--all` 有任一個關了、`--any` 全部都關了，就回 `gone`（再等也不可能成立）。
+  - 呼叫者沒有子 session 時回 `not_found`（exit 3），而不是立刻成立或等到逾時。
 - `list --children`：只列呼叫者的子 session。
-- `close <target> --tree`：連同子孫一起關閉，由葉往根關。
+- `close <target> --tree`：連同子孫一起關閉，由葉往根關，呼叫者若在其中則最後關。走訪會穿過已關閉的中間節點（A 開 B、B 開 C、B 先關掉，C 仍屬於 A），所以已關閉 session 自己的 `spawnedBy` 那一筆會保留到本次執行結束。回傳 `{ closed: string[] }`。
 
 ### 12.4 P1：取代開發環境（選做）
 
@@ -451,12 +460,13 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
 
 - 從呼叫當下之後的輸出比對（不含既有的 scrollback），符合就回 `matched: true`。**只回傳是否符合，不回傳內容**。
 - 比對要在 Rust 端的 PTY 讀取迴圈做（前端拿到的已是 xterm 解析後的畫面），先去除 ANSI 控制序列再比對。
-- 權限同 ③ 的 `read`：只能對自己的子孫使用。否則可以用 regex 二分法逐字元「問」出其他 session 的畫面內容，等於繞過 §9。
+- 權限同 ⑥ 的 `read`：只能對自己的子孫使用。否則可以用 regex 二分法逐字元「問」出其他 session 的畫面內容，等於繞過 §9。
 
 **⑤ 具名按鍵 `keys <target> <鍵...>`**
 
 - 支援 `enter`、`esc`、`tab`、`up`／`down`／`left`／`right`、`ctrl+<字母>`、單一字元；其他鍵名回 `bad_request`。
 - 權限等級與 `send` 相同（控制），同樣受 `self_influence` 規則約束。稽核只記鍵數，不記鍵名。
+- 注意：v1 的 `send` 對處於 `waiting` 的 target 送 Enter 就等於核准（Claude Code 的選單預設是 Yes），只需要控制權限，繞過了「允許腳本回應審批」開關；`keys` 加上方向鍵後這個缺口更大。做 `keys` 之前應先決定是否讓 `send`／`keys` 對 `waiting` 的 target 也要求審批權限。
 
 **⑥ 有範圍的 `read <target> [--lines N]`**
 
@@ -464,39 +474,53 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
 - 另加設定 `ctlAllowRead`（預設 `false`），與控制、審批開關一樣每次執行都記進稽核（只記行數）。
 - `--lines` 上限 2000，去除 ANSI 控制序列後回傳純文字。
 
-### 12.5 介面契約增補（草稿）
+### 12.5 介面契約增補
+
+P0（已實作）：
+
+| cmd | 新增 args | result |
+|---|---|---|
+| `new` | `name?`、`command?`（與 `launcher` 互斥）、`prompt?`、`promptTimeoutMs?`（只在有 `prompt` 時允許，上限 1800000） | `{ id, name: string \| null, firstMessage: "pending" \| null }` |
+| `split` | `name?` | `{ id, name: string \| null }` |
+| `list` | `children?: boolean`（缺省 `false`） | 不變 |
+| `wait`（子 session） | `{ children: "any" \| "all", until, after?: Record<string, number>, pollMs }`，不帶 `target` | `{ matched, changed: PublicSession[], gone: string[], stateSeqs: Record<string, number> }` |
+| `close` | `tree?: boolean`（缺省 `false`） | `{ closed: string[] }` |
+
+- `until` 新增 `prompted`：`firstMessage` 不是 `pending`（沒有第一句工作的 session 立即成立）。
+- `PublicSession` 加 `name: string | null`、`spawnedBy: string | null`、`firstMessage: "pending" | "sent" | "expired" | null`。
+- 新錯誤碼：`name_taken`、`bad_name`（exit 1）。
+- CLI 的 `new --prompt` 最後輸出 `{ id, name, firstMessageSent: boolean }`（沒給 prompt 時就是 `new` 的原始 result）。
+
+P1（未實作）：
 
 | cmd | 新增 args | result 變更 |
 |---|---|---|
-| `new` | `name?`、`command?`、`prompt?`、`promptTimeoutMs?` | `{ id, name: string \| null, firstMessageSent: boolean \| null }`（沒給 prompt 時為 `null`） |
-| `split` | `name?` | `{ id, name }` |
-| `list` | `children?: boolean` | 不變 |
-| `wait` | `children?: "any" \| "all"`、`after?: number \| Record<string, number>`、`output?: string` | 加 `changed?: PublicSession[]` |
-| `close` | `tree?: boolean` | `{ closed: string[] }` |
+| `wait` | `output?: string` | 待定（需帶輸出游標，見下） |
 | `keys`（新） | `{ target, keys: string[] }` | `{ id, stateSeq }` |
 | `read`（新） | `{ target, lines?: number }` | `{ id, text }` |
 
-- `PublicSession` 加 `name: string | null`、`spawnedBy: string | null`。
-- 新錯誤碼：`name_taken`、`bad_name`（exit 1）；`not_descendant`（exit 4，`read`／`wait --output` 的 target 不在子孫中）。
+- 新錯誤碼：`not_descendant`（exit 4，`read`／`wait --output` 的 target 不在子孫中）。
 - 新設定 key：`ctlAllowRead`（預設 `false`）。
+- `wait --output` 的長輪詢之間會有空窗：上一輪結束到下一輪開始之間的輸出會漏掉。實作時 Rust 端要為每個 PTY 記累計位元組數與一段去除 ANSI 後的近期輸出，result 回傳 `outputCursor`，CLI 下一輪帶回。
 
 CLI 語法：
 
 ```
-helm-ctl new [...] [--name N] [--command CMD] [--prompt TEXT | --prompt-file F] [--timeout SEC]
+helm-ctl new [...] [--launcher ID | --command CMD] [--name N] [--prompt TEXT | --prompt-file F] [--timeout SEC]
 helm-ctl split <target> (--right | --down) [...] [--name N]
 helm-ctl list [--workspace W] [--children] [--json]
 helm-ctl wait <target> --until <cond> [--after N] [--timeout SEC]
 helm-ctl wait --children (--any | --all) --until <cond> [--timeout SEC]
-helm-ctl wait <target> --output <regex> [--timeout SEC]
 helm-ctl close <target> [--tree]
+# P1
+helm-ctl wait <target> --output <regex> [--timeout SEC]
 helm-ctl keys <target> <key>...
 helm-ctl read <target> [--lines N]
 ```
 
-### 12.6 待決定事項
+### 12.6 決定事項與待決定事項
 
-1. **名稱要不要持久化**：重開 Helm 還原 session 時保留名稱，腳本較好接手；但還原後 agent 不會自動重跑（`lastLaunchCommand` 的規則），保留名稱可能讓腳本誤以為 worker 還在工作。草稿傾向**不持久化**，與 `spawnedBy` 一致。
-2. **`spawnedBy` 跨重啟**：同上，傾向不持久化；重啟後所有子 session 變成沒有父 session。
+1. **名稱不持久化**（已決定）：還原後 agent 不會自動重跑（`lastLaunchCommand` 的規則），保留名稱可能讓腳本誤以為 worker 還在工作。
+2. **`spawnedBy` 不持久化**（已決定）：重啟後所有子 session 變成沒有父 session。
 3. **審批開關的建議值**：§4.4 允許 orchestrator 核准自己開出的子 session。若使用者的流程規定「agent 不得替使用者按審批」，`ctlAllowApproval` 應維持關閉；文件要寫明這是使用者的選擇，不是 Helm 的限制。
 4. **P1 要不要做**：若開發環境繼續交給 hc，④⑤⑥ 可以延後；其中 ⑥ 會鬆動 §9 的界線，即使範圍收窄，也建議等 P0 上線、確定真的需要時再做。

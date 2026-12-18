@@ -166,7 +166,7 @@ fn list_over_each_framing() {
         assert_eq!(req.header("Connection"), Some("close"));
         assert_eq!(
             req.body,
-            json!({ "v": 1, "cmd": "list", "args": { "workspace": "工作區" } })
+            json!({ "v": 1, "cmd": "list", "args": { "workspace": "工作區", "children": false } })
         );
     }
 }

@@ -6,11 +6,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
-use crate::args::{parse_args, syntax_of, Command, Invocation, SendText, WaitCond, SYNTAX};
+use crate::args::{
+    parse_args, syntax_of, ChildrenMode, Command, Invocation, PromptSource, SendText, WaitCond,
+    SYNTAX,
+};
 use crate::http::{post_ctl, HttpResponse};
 use crate::output::{
-    exit_code_for, format_error_text, format_session_detail, format_session_table,
-    format_wait_state, format_workspace_table, to_ascii_json,
+    exit_code_for, format_children_state, format_error_text, format_session_detail,
+    format_session_table, format_wait_state, format_workspace_table, to_ascii_json,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -24,8 +27,16 @@ pub const MAX_POLL_MS: u64 = 30_000;
 pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(15);
 /// `wait` 的讀取期限 = pollMs + 這段餘裕（server 自己是 pollMs + 5 秒）。
 pub const WAIT_READ_MARGIN: Duration = Duration::from_secs(10);
+/// `new --prompt` 沒給 `--timeout` 時，前端等 agent 就緒的期限（與前端缺省值一致）。
+pub const DEFAULT_PROMPT_TIMEOUT_MS: u64 = 120_000;
+/// 等第一句送出時，CLI 的整體期限比前端的期限多這麼多：前端到期會自己回報
+/// expired，CLI 不該比它先放棄。
+const PROMPT_WAIT_MARGIN_MS: u64 = 10_000;
 /// server 若立刻回 `matched:false`（理論上不該發生），至少間隔這麼久才再問，避免空轉。
 const MIN_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// `new --prompt` 開好 session、但第一句沒送出時印到 stderr 的提醒。
+pub const FIRST_MESSAGE_NOT_SENT: &str = "helm-ctl: warning: the first message was not sent; the agent did not report ready in time (only agents that send OSC 7501 status, such as Claude Code, are supported)\n";
 
 /// 不在 Helm 終端機裡時的訊息。給人看的輸出一律英文（理由見 `output::human_error_message`）。
 pub const NOT_IN_HELM: &str = "must be run inside a Helm terminal";
@@ -158,8 +169,12 @@ fn put_opt_u64(map: &mut Map<String, Value>, key: &str, value: Option<u64>) {
 pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
     let mut m = Map::new();
     let cmd = match command {
-        Command::List { workspace } => {
+        Command::List {
+            workspace,
+            children,
+        } => {
             put_opt(&mut m, "workspace", workspace);
+            m.insert("children".into(), json!(children));
             "list"
         }
         Command::Get { target } => {
@@ -172,6 +187,10 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
             cwd,
             launcher,
             title,
+            name,
+            command,
+            prompt,
+            timeout_ms,
             recipe,
             focus,
         } => {
@@ -179,6 +198,16 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
             put_opt(&mut m, "cwd", cwd);
             put_opt(&mut m, "launcher", launcher);
             put_opt(&mut m, "title", title);
+            put_opt(&mut m, "name", name);
+            put_opt(&mut m, "command", command);
+            // prompt 是檔案時這裡還沒讀：perform 會先把它換成 Literal 再呼叫。
+            if let Some(PromptSource::Literal(text)) = prompt {
+                m.insert("prompt".into(), json!(text));
+                m.insert(
+                    "promptTimeoutMs".into(),
+                    json!(timeout_ms.unwrap_or(DEFAULT_PROMPT_TIMEOUT_MS)),
+                );
+            }
             // 布林值一律明確送出：前端的缺省值哪天改了，腳本的行為也不會跟著變。
             m.insert("recipe".into(), json!(recipe));
             m.insert("focus".into(), json!(focus));
@@ -188,11 +217,13 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
             target,
             dir,
             launcher,
+            name,
             focus,
         } => {
             m.insert("target".into(), json!(target));
             m.insert("dir".into(), json!(dir.as_str()));
             put_opt(&mut m, "launcher", launcher);
+            put_opt(&mut m, "name", name);
             m.insert("focus".into(), json!(focus));
             "split"
         }
@@ -205,8 +236,9 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
             m.insert("target".into(), json!(target));
             "focus"
         }
-        Command::Close { target } => {
+        Command::Close { target, tree } => {
             m.insert("target".into(), json!(target));
+            m.insert("tree".into(), json!(tree));
             "close"
         }
         Command::Approve { target, seq } | Command::Reject { target, seq } => {
@@ -218,7 +250,7 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
                 "reject"
             }
         }
-        Command::Wait { .. } | Command::Send { .. } => return None,
+        Command::Wait { .. } | Command::WaitChildren { .. } | Command::Send { .. } => return None,
     };
     Some((cmd, Value::Object(m)))
 }
@@ -252,18 +284,65 @@ pub fn wait_loop(
     after: Option<u64>,
     timeout_ms: Option<u64>,
 ) -> Result<Value, Failure> {
+    long_poll(transport, until, timeout_ms, |poll_ms, _| {
+        wait_args(target, until, after, poll_ms)
+    })
+}
+
+/// `wait --children` 單次長輪詢的 args。`after` 是上一次回應的 `stateSeqs`。
+pub fn wait_children_args(
+    mode: ChildrenMode,
+    until: WaitCond,
+    after: Option<&Value>,
+    poll_ms: u64,
+) -> Value {
+    let mut m = Map::new();
+    m.insert("children".into(), json!(mode.as_str()));
+    m.insert("until".into(), json!(until.as_str()));
+    if let Some(after) = after {
+        m.insert("after".into(), after.clone());
+    }
+    m.insert("pollMs".into(), json!(poll_ms));
+    Value::Object(m)
+}
+
+/// `wait --children` 的長輪詢（§12.3 ③）。第一次不帶 after，前端以呼叫者此刻的
+/// 子 session 為範圍並回傳各自的 `stateSeqs`；之後每次都把它原樣帶回，範圍與
+/// 基準就固定在第一次輪詢的那一刻。
+pub fn wait_children_loop(
+    transport: &mut dyn Transport,
+    mode: ChildrenMode,
+    until: WaitCond,
+    timeout_ms: Option<u64>,
+) -> Result<Value, Failure> {
+    long_poll(transport, until, timeout_ms, |poll_ms, previous| {
+        let after = previous
+            .and_then(|r| r.get("stateSeqs"))
+            .filter(|v| v.is_object());
+        wait_children_args(mode, until, after, poll_ms)
+    })
+}
+
+/// 長輪詢骨架：`args_for(pollMs, 上一次的回應)` 產生每一輪的 args。
+fn long_poll(
+    transport: &mut dyn Transport,
+    until: WaitCond,
+    timeout_ms: Option<u64>,
+    mut args_for: impl FnMut(u64, Option<&Value>) -> Value,
+) -> Result<Value, Failure> {
     let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
+    let mut previous: Option<Value> = None;
     loop {
         let started = Instant::now();
         let poll_ms = next_poll_ms(deadline.map(|d| d.saturating_duration_since(started)));
         let result = transport.call(
             "wait",
-            wait_args(target, until, after, poll_ms),
+            args_for(poll_ms, previous.as_ref()),
             Duration::from_millis(poll_ms) + WAIT_READ_MARGIN,
         )?;
         match result.get("matched") {
             Some(Value::Bool(true)) => return Ok(result),
-            Some(Value::Bool(false)) => {}
+            Some(Value::Bool(false)) => previous = Some(result),
             _ => {
                 return Err(Failure::new(
                     "bad_response",
@@ -300,6 +379,72 @@ pub fn read_stdin_text(stdin: &mut dyn Read) -> Result<String, Failure> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     String::from_utf8(bytes.to_vec())
         .map_err(|_| Failure::new("bad_request", "stdin is not valid UTF-8 text"))
+}
+
+/// `--prompt-file` 的內容：UTF-8、去掉開頭的 BOM（Windows 記事本會加）。
+fn read_prompt_file(path: &str) -> Result<String, Failure> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        Failure::new(
+            "bad_request",
+            format!("cannot read --prompt-file {path}: {e}"),
+        )
+    })?;
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let text = String::from_utf8(bytes.to_vec())
+        .map_err(|_| Failure::new("bad_request", format!("{path} is not valid UTF-8 text")))?;
+    if text.is_empty() {
+        return Err(Failure::new("bad_request", format!("{path} is empty")));
+    }
+    Ok(text)
+}
+
+/// `new`：補成絕對路徑的 cwd、讀進來的 prompt 檔，送出後若有第一句就等它塵埃落定，
+/// 回傳 `{ id, name, firstMessageSent }`（沒有 prompt 時 firstMessageSent 為 null）。
+fn perform_new(
+    command: &Command,
+    transport: &mut dyn Transport,
+    base: impl FnOnce() -> Result<std::path::PathBuf, Failure>,
+) -> Result<Value, Failure> {
+    let mut resolved = command.clone();
+    let Command::New {
+        cwd,
+        prompt,
+        timeout_ms,
+        ..
+    } = &mut resolved
+    else {
+        unreachable!("perform_new only handles new");
+    };
+    if let Some(c) = cwd.as_deref().filter(|c| !Path::new(c).is_absolute()) {
+        *cwd = Some(absolutize_cwd(c, &base()?));
+    }
+    if let Some(PromptSource::File(path)) = prompt {
+        *prompt = Some(PromptSource::Literal(read_prompt_file(path)?));
+    }
+    let has_prompt = prompt.is_some();
+    let wait_ms = timeout_ms.unwrap_or(DEFAULT_PROMPT_TIMEOUT_MS) + PROMPT_WAIT_MARGIN_MS;
+    let (cmd, args) = simple_request(&resolved).expect("new always maps to a request");
+    let mut result = transport.call(cmd, args, DEFAULT_READ_TIMEOUT)?;
+    if !has_prompt {
+        return Ok(result);
+    }
+    let id = result
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| Failure::new("bad_response", "new response has no id field"))?
+        .to_string();
+    let waited = wait_loop(transport, &id, WaitCond::Prompted, None, Some(wait_ms))?;
+    let sent = waited
+        .get("session")
+        .and_then(|s| s.get("firstMessage"))
+        .and_then(Value::as_str)
+        == Some("sent");
+    if let Value::Object(m) = &mut result {
+        m.remove("firstMessage");
+        m.insert("firstMessageSent".into(), json!(sent));
+    }
+    Ok(result)
 }
 
 /// `new --cwd` 的相對路徑以呼叫者的目前目錄為基準轉成絕對路徑。
@@ -343,6 +488,11 @@ fn perform(
             after,
             timeout_ms,
         } => wait_loop(transport, target, *until, *after, *timeout_ms),
+        Command::WaitChildren {
+            mode,
+            until,
+            timeout_ms,
+        } => wait_children_loop(transport, *mode, *until, *timeout_ms),
         Command::Send {
             target,
             text,
@@ -371,20 +521,14 @@ fn perform(
             let wait_target = send_wait_target(&result, target);
             wait_loop(transport, &wait_target, *until, Some(after), *timeout_ms)
         }
-        Command::New { cwd: Some(cwd), .. } if !Path::new(cwd).is_absolute() => {
-            let base = std::env::current_dir().map_err(|e| {
+        Command::New { .. } => perform_new(command, transport, || {
+            std::env::current_dir().map_err(|e| {
                 Failure::new(
                     "bad_request",
                     format!("cannot read the current directory to resolve --cwd: {e}"),
                 )
-            })?;
-            let mut resolved = command.clone();
-            if let Command::New { cwd, .. } = &mut resolved {
-                *cwd = cwd.as_deref().map(|c| absolutize_cwd(c, &base));
-            }
-            let (cmd, args) = simple_request(&resolved).expect("new always maps to a request");
-            transport.call(cmd, args, DEFAULT_READ_TIMEOUT)
-        }
+            })
+        }),
         other => {
             let (cmd, args) = simple_request(other).expect("wait/send are handled above");
             transport.call(cmd, args, DEFAULT_READ_TIMEOUT)
@@ -405,6 +549,7 @@ pub fn format_success_text(command: &Command, result: &Value) -> String {
             }
         }
         Command::Wait { .. } => format_wait_state(result),
+        Command::WaitChildren { .. } => format_children_state(result),
         Command::Send { wait: Some(_), .. } => format_wait_state(result),
         _ => String::new(),
     }
@@ -437,6 +582,12 @@ pub fn execute(
             };
             let _ = out.write_all(text.as_bytes());
             let _ = out.flush();
+            // stdout 只放 id（腳本會 `id=$(helm-ctl new ...)`），沒送出的提醒放 stderr。
+            // --json 時腳本自己看 firstMessageSent。exit code 仍是 0：session 確實開好了，
+            // 要不要當成失敗由腳本決定（§12.3 ②）。
+            if !json && result.get("firstMessageSent") == Some(&Value::Bool(false)) {
+                let _ = err.write_all(FIRST_MESSAGE_NOT_SENT.as_bytes());
+            }
             0
         }
         Err(failure) => {
@@ -456,9 +607,17 @@ pub fn help_text() -> String {
     s.push_str(
         "  helm-ctl --help | --version\n\
          \n\
-         <target>  full session id, a unique prefix of at least 4 characters,\n\
-         \x20         @self (this session) or @active (the session on screen)\n\
-         <cond>    done | error | finished | waiting | idle | exit\n\
+         <target>  full session id, a name given with --name, a unique id prefix of\n\
+         \x20         at least 4 characters, @self (this session) or @active (the session on screen)\n\
+         --name    stable name for new/split: ASCII letters, digits, . _ -; unique among open sessions\n\
+         --children  list/wait: only sessions this session created with new/split;\n\
+         \x20           wait --children snapshots them at the first poll (--any: one matches,\n\
+         \x20           --all: every one has matched; a closed child counts only for finished/exit)\n\
+         --tree    close the session and everything it created, leaves first, the caller last\n\
+         --command run CMD instead of a launcher\n\
+         --prompt  send TEXT (bracketed paste + Enter) once the agent reports ready via\n\
+         \x20         OSC 7501 (Claude Code); new --json then reports firstMessageSent\n\
+         <cond>    done | error | finished | waiting | idle | exit | prompted\n\
          --json    print stable JSON output; scripts should use this (every command accepts it)\n\
          send -    read the text to send from stdin; put text starting with - after --\n\
          send --wait  waits on the session the text was sent to, even if @active changes\n\
@@ -555,6 +714,125 @@ mod tests {
         }
     }
 
+    fn new_cmd() -> Command {
+        Command::New {
+            workspace: None,
+            cwd: None,
+            launcher: None,
+            title: None,
+            name: Some("w1".into()),
+            command: Some("claude".into()),
+            prompt: Some(PromptSource::Literal("fix the tests".into())),
+            timeout_ms: Some(5_000),
+            recipe: true,
+            focus: false,
+        }
+    }
+
+    #[test]
+    fn new_with_prompt_waits_until_prompted() {
+        let mut s = Script::new(vec![
+            Ok(json!({ "id": "abcd-1", "name": "w1", "firstMessage": "pending" })),
+            Ok(json!({ "matched": true, "stateSeq": 1,
+                "session": { "id": "abcd-1", "firstMessage": "sent" } })),
+        ]);
+        let (code, out, err) = exec(&new_cmd(), true, &mut s, "");
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(
+            serde_json::from_str::<Value>(out.trim()).unwrap(),
+            json!({ "id": "abcd-1", "name": "w1", "firstMessageSent": true })
+        );
+        assert_eq!(s.calls[0].0, "new");
+        assert_eq!(
+            s.calls[0].1,
+            json!({ "name": "w1", "command": "claude", "prompt": "fix the tests",
+                "promptTimeoutMs": 5000, "recipe": true, "focus": false })
+        );
+        // 以 new 回的 id 等 prompted，不帶 after。
+        assert_eq!(s.calls[1].0, "wait");
+        assert_eq!(s.calls[1].1["target"], "abcd-1");
+        assert_eq!(s.calls[1].1["until"], "prompted");
+        assert!(s.calls[1].1.get("after").is_none());
+    }
+
+    #[test]
+    fn new_with_expired_prompt_warns_on_stderr() {
+        let mut s = Script::new(vec![
+            Ok(json!({ "id": "abcd-1", "name": null, "firstMessage": "pending" })),
+            Ok(json!({ "matched": true, "stateSeq": 0,
+                "session": { "id": "abcd-1", "firstMessage": "expired" } })),
+        ]);
+        let (code, out, err) = exec(&new_cmd(), false, &mut s, "");
+        assert_eq!(code, 0);
+        assert_eq!(out, "abcd-1\n");
+        assert_eq!(err, FIRST_MESSAGE_NOT_SENT);
+    }
+
+    #[test]
+    fn new_without_prompt_does_not_wait() {
+        let plain = Command::New {
+            workspace: None,
+            cwd: None,
+            launcher: None,
+            title: None,
+            name: None,
+            command: None,
+            prompt: None,
+            timeout_ms: None,
+            recipe: true,
+            focus: false,
+        };
+        let mut s = Script::new(vec![Ok(
+            json!({ "id": "x", "name": null, "firstMessage": null }),
+        )]);
+        let (code, out, _) = exec(&plain, false, &mut s, "");
+        assert_eq!((code, out.as_str()), (0, "x\n"));
+        assert_eq!(s.calls.len(), 1);
+        assert!(s.calls[0].1.get("prompt").is_none());
+    }
+
+    #[test]
+    fn wait_children_carries_first_state_seqs() {
+        let seqs = json!({ "c1": 3, "c2": 5 });
+        let mut s = Script::new(vec![
+            Ok(json!({ "matched": false, "changed": [], "gone": [], "stateSeqs": seqs })),
+            Ok(json!({ "matched": false, "changed": [], "gone": [], "stateSeqs": seqs })),
+            Ok(json!({ "matched": true, "gone": ["c2"], "stateSeqs": seqs,
+                "changed": [{ "id": "c1", "name": "w1", "state": "done" }] })),
+        ]);
+        let cmd = Command::WaitChildren {
+            mode: ChildrenMode::All,
+            until: WaitCond::Finished,
+            timeout_ms: None,
+        };
+        let (code, out, err) = exec(&cmd, false, &mut s, "");
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(out, "c1 w1 done\nc2 - exit\n");
+        assert_eq!(
+            s.calls[0].1,
+            json!({ "children": "all", "until": "finished", "pollMs": 30000 })
+        );
+        assert_eq!(s.calls[1].1["after"], seqs);
+        assert_eq!(s.calls[2].1["after"], seqs);
+        assert!(s.calls[1].1.get("target").is_none());
+    }
+
+    #[test]
+    fn wait_children_times_out() {
+        let mut s = Script::new(vec![Ok(
+            json!({ "matched": false, "changed": [], "gone": [],
+            "stateSeqs": { "c1": 0 } }),
+        )]);
+        let cmd = Command::WaitChildren {
+            mode: ChildrenMode::Any,
+            until: WaitCond::Done,
+            timeout_ms: Some(0),
+        };
+        let (code, _, err) = exec(&cmd, false, &mut s, "");
+        assert_eq!(code, 5);
+        assert!(err.contains("timeout"));
+    }
+
     fn exec(
         command: &Command,
         json: bool,
@@ -599,12 +877,19 @@ mod tests {
     #[test]
     fn requests_match_contract() {
         let req = |c: Command| simple_request(&c).unwrap();
-        assert_eq!(req(Command::List { workspace: None }), ("list", json!({})));
         assert_eq!(
             req(Command::List {
-                workspace: Some("api".into())
+                workspace: None,
+                children: false
             }),
-            ("list", json!({ "workspace": "api" }))
+            ("list", json!({ "children": false }))
+        );
+        assert_eq!(
+            req(Command::List {
+                workspace: Some("api".into()),
+                children: true,
+            }),
+            ("list", json!({ "workspace": "api", "children": true }))
         );
         assert_eq!(req(Command::Workspaces), ("workspaces", json!({})));
         assert_eq!(
@@ -613,6 +898,10 @@ mod tests {
                 cwd: Some("/r".into()),
                 launcher: None,
                 title: Some("t".into()),
+                name: None,
+                command: None,
+                prompt: None,
+                timeout_ms: None,
                 recipe: false,
                 focus: true
             }),
@@ -626,6 +915,7 @@ mod tests {
                 target: "a".into(),
                 dir: SplitDir::Down,
                 launcher: Some("codex".into()),
+                name: None,
                 focus: false
             }),
             (
@@ -645,8 +935,11 @@ mod tests {
             ("focus", json!({ "target": "a" }))
         );
         assert_eq!(
-            req(Command::Close { target: "a".into() }),
-            ("close", json!({ "target": "a" }))
+            req(Command::Close {
+                target: "a".into(),
+                tree: true,
+            }),
+            ("close", json!({ "target": "a", "tree": true }))
         );
         assert_eq!(
             req(Command::Approve {
@@ -704,6 +997,10 @@ mod tests {
             cwd: Some("sub".into()),
             launcher: None,
             title: None,
+            name: None,
+            command: None,
+            prompt: None,
+            timeout_ms: None,
             recipe: true,
             focus: false,
         };
@@ -784,13 +1081,37 @@ mod tests {
         let result = json!({ "sessions": [{ "id": "1234567890", "title": "t", "state": "done",
             "workspace": { "id": "w", "name": "W" }, "agent": null }] });
         let mut s = Script::new(vec![Ok(result.clone())]);
-        let (code, out, err) = exec(&Command::List { workspace: None }, false, &mut s, "");
+        let (code, out, err) = exec(
+            &Command::List {
+                workspace: None,
+                children: false,
+            },
+            false,
+            &mut s,
+            "",
+        );
         assert_eq!((code, err.as_str()), (0, ""));
-        assert!(out.lines().nth(1).unwrap().starts_with("12345678  done"));
+        assert_eq!(
+            out.lines()
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .take(3)
+                .collect::<Vec<_>>(),
+            ["12345678", "-", "done"]
+        );
         assert_eq!(s.calls[0].2, DEFAULT_READ_TIMEOUT);
 
         let mut s = Script::new(vec![Ok(result.clone())]);
-        let (code, out, _) = exec(&Command::List { workspace: None }, true, &mut s, "");
+        let (code, out, _) = exec(
+            &Command::List {
+                workspace: None,
+                children: false,
+            },
+            true,
+            &mut s,
+            "",
+        );
         assert_eq!(code, 0);
         assert_eq!(serde_json::from_str::<Value>(out.trim()).unwrap(), result);
     }
@@ -802,6 +1123,10 @@ mod tests {
             cwd: None,
             launcher: None,
             title: None,
+            name: None,
+            command: None,
+            prompt: None,
+            timeout_ms: None,
             recipe: true,
             focus: false,
         };

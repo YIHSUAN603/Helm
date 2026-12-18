@@ -12,7 +12,8 @@
 // 這些全是執行期資料，不寫進快照，理由同 agentState 不持久化。
 import type { AgentState, PromptKind } from "../agents/types";
 import { isBusyState } from "../store/notificationRouter.ts";
-import type { WaitUntil } from "./protocol.ts";
+import type { ChildrenMode, WaitUntil } from "./protocol.ts";
+import type { FirstMessageState } from "./firstMessage.ts";
 
 export interface StateBook {
   seq: number;
@@ -69,6 +70,8 @@ export interface WaitView {
   lastEntered: Partial<Record<AgentState, number>>;
   /** PTY 是否已結束（Session.status === "exited"，一旦結束就不會回頭）。 */
   exited: boolean;
+  /** `new --prompt` 的第一句狀態；沒有這個工作時為 null。 */
+  firstMessage?: FirstMessageState | null;
 }
 
 function enteredAfter(view: WaitView, state: AgentState, after: number): boolean {
@@ -87,6 +90,8 @@ function enteredAfter(view: WaitView, state: AgentState, after: number): boolean
  *   還沒開始想之前就返回。代價：沒有 agent 的純 shell 狀態永遠不變，帶 after 的
  *   idle 只會等到 CLI 的 --timeout。
  * - exit：PTY 已結束。結束是終態，與 after 無關。
+ * - prompted：`new --prompt` 的第一句不再是 pending（已送出或已放棄）；沒有這個
+ *   工作的 session 立即成立。與 after 無關。
  */
 export function matchesWait(until: WaitUntil, view: WaitView, after?: number): boolean {
   const edge = after !== undefined;
@@ -105,5 +110,64 @@ export function matchesWait(until: WaitUntil, view: WaitView, after?: number): b
     case "idle":
       if (isBusyState(view.state)) return false;
       return edge ? view.exited || view.stateSeq > after : true;
+    case "prompted":
+      return view.firstMessage !== "pending";
   }
+}
+
+/** 已關閉的 session 是否滿足條件：只有「結束」本身算數。 */
+function goneMatches(until: WaitUntil): boolean {
+  return until === "exit" || until === "finished";
+}
+
+export interface ChildrenVerdict {
+  matched: boolean;
+  /** 快照裡符合條件的存活子 session（依快照順序）。 */
+  matchedIds: string[];
+  /** 快照裡已經關閉的子 session。 */
+  goneIds: string[];
+  /** 再等也不可能成立（需要的子 session 已經關掉）→ handler 回 gone。 */
+  impossible: boolean;
+}
+
+/**
+ * `wait --children --any|--all` 是否成立（§12.3 ③）。
+ *
+ * - 子 session 的範圍是第一次輪詢時的快照（CLI 之後帶回的 after 表的鍵），等待
+ *   途中才開出來的子 session 不算。
+ * - 每個子 session：此刻符合，或在它自己的基準 seq 之後進入過該狀態。後者讓狀態
+ *   一閃即逝、或落在兩次長輪詢之間都不會漏；前者讓第一次輪詢時已經 done 的子
+ *   session 在之後的輪詢裡仍然算數（--all 才等得完）。
+ * - 已關閉的子 session 只滿足 exit / finished；其他條件下，--all 有任一個關了、
+ *   --any 全部都關了，就不可能成立。
+ */
+export function evaluateChildren(
+  until: WaitUntil,
+  mode: ChildrenMode,
+  snapshot: readonly string[],
+  views: ReadonlyMap<string, WaitView>,
+  after: Readonly<Record<string, number>> | undefined,
+): ChildrenVerdict {
+  const matchedIds: string[] = [];
+  const goneIds: string[] = [];
+  for (const id of snapshot) {
+    const view = views.get(id);
+    if (!view) {
+      goneIds.push(id);
+      continue;
+    }
+    const base = after?.[id];
+    if (matchesWait(until, view) || (base !== undefined && matchesWait(until, view, base))) {
+      matchedIds.push(id);
+    }
+  }
+  const goneOk = goneMatches(until);
+  const satisfied = matchedIds.length + (goneOk ? goneIds.length : 0);
+  const matched =
+    snapshot.length > 0 && (mode === "any" ? satisfied > 0 : satisfied === snapshot.length);
+  const impossible =
+    !matched &&
+    !goneOk &&
+    (mode === "all" ? goneIds.length > 0 : goneIds.length === snapshot.length);
+  return { matched, matchedIds, goneIds, impossible };
 }

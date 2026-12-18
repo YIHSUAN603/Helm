@@ -48,6 +48,9 @@ const ctx = {
   workspaces: [{ id: "w1", name: "api-ws" }],
   stateSeq: 42,
   promptSeq: 7,
+  name: "worker-1",
+  spawnedBy: "s0",
+  firstMessage: "pending" as const,
 };
 
 const view = toPublicSession(full, ctx);
@@ -58,7 +61,7 @@ check(
   JSON.stringify(Object.keys(view).sort()) ===
     JSON.stringify(
       [
-        "id", "title", "active", "restored", "workspace", "cwd", "agent", "state",
+        "id", "name", "spawnedBy", "firstMessage", "title", "active", "restored", "workspace", "cwd", "agent", "state",
         "stateSince", "stateSeq", "stalled", "prompt", "usage",
       ].sort(),
     ),
@@ -68,6 +71,10 @@ for (const secret of ["secret-env", "secret-goal", "secret-note", "secret-reply"
 }
 check("不輸出 env / note / goal / lastReply / changedFiles 鍵", !/"(env|note|goal|lastReply|changedFiles|launchCommand)"/.test(json));
 check("active 依 activeId", view.active === true);
+check(
+  "name / spawnedBy / firstMessage 來自執行期記帳",
+  view.name === "worker-1" && view.spawnedBy === "s0" && view.firstMessage === "pending",
+);
 check("restored", view.restored === true);
 check("workspace 名稱", view.workspace.id === "w1" && view.workspace.name === "api-ws");
 check("agent", view.agent?.id === "claude-code" && view.agent.label === "Claude Code");
@@ -77,8 +84,9 @@ check("usage", view.usage.cost === 0.42 && view.usage.tokensIn === 1200 && view.
 
 const bare = toPublicSession(
   { id: "s2", title: "sh", workspaceId: "gone-ws", agentId: null },
-  { activeId: "s1", workspaces: [], stateSeq: 0, promptSeq: 0 },
+  { activeId: "s1", workspaces: [], stateSeq: 0, promptSeq: 0, name: null, spawnedBy: null, firstMessage: null },
 );
+check("沒有名稱與建立者 → null", bare.name === null && bare.spawnedBy === null);
 check("無 agent → agent null", bare.agent === null);
 check("無狀態 → state / stateSince null", bare.state === null && bare.stateSince === null);
 check("無 cwd → null", bare.cwd === null);
