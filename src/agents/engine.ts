@@ -276,6 +276,33 @@ export function deriveApprovalDetails(profile: AgentProfile, text: string): stri
   return derivePromptMenu(profile, text)?.approvalDetails;
 }
 
+/**
+ * Card text for an approval. The parsed dialog wins; otherwise the
+ * authoritative hook / OSC 7501 prompt is used, but only while the screen
+ * still shows an approval menu, so a button never answers a dialog that is gone.
+ */
+export function approvalDetailsFor(
+  profile: AgentProfile,
+  text: string,
+  fallback?: string,
+): string | undefined {
+  const parsed = deriveApprovalDetails(profile, text);
+  if (parsed || !fallback) return parsed;
+  const derived = deriveState(profile, text);
+  return derived.state === "waiting" && derived.kind === "approval" ? fallback : undefined;
+}
+
+// The rule line opening Claude's permission dialog, searched a bounded distance
+// above the question so an unrelated rule far up the screen is never taken.
+const DIALOG_TOP = /^\s*(?:╭[─━]{2,}|[─━]{3,}\s*$)/;
+const DIALOG_TOP_SEARCH_LINES = 30;
+function findDialogTop(rawLines: string[], question: number): number {
+  for (let i = question - 1; i >= 0 && question - i <= DIALOG_TOP_SEARCH_LINES; i--) {
+    if (DIALOG_TOP.test(rawLines[i])) return i;
+  }
+  return -1;
+}
+
 const NUMBERED_CHOICE = /^([❯›])?\s*(\d+)\.\s+(.+)$/;
 const CODEX_APPROVAL = /^(?:Would you like to .+\?|Do you want to approve network access to .+\?)$/;
 
@@ -324,10 +351,13 @@ export function derivePromptMenu(
   const firstOption = start + 1 + options[0].row;
   let bodyStart = codex && !approval ? start + 1 : start;
   if (!codex && derived.kind === "approval" && /^Do you want to proceed\?$/i.test(lines[start])) {
-    // Claude puts the command above this generic question.
-    const toolHeading = lastMatchIndex("^(?:Bash command|PowerShell command)$", lines.slice(0, start), "i");
-    if (toolHeading === -1) return;
-    bodyStart = toolHeading;
+    // Claude puts the command above this generic question. Shell tools carry a
+    // heading (possibly with a suffix such as "(unsandboxed)"); other tools,
+    // MCP ones included, are found from the rule that opens the dialog.
+    const toolHeading = lastMatchIndex("^(?:Bash|PowerShell) command\\b", lines.slice(0, start), "i");
+    const dialogTop = toolHeading === -1 ? findDialogTop(rawLines, start) : -1;
+    if (toolHeading === -1 && dialogTop === -1) return;
+    bodyStart = toolHeading === -1 ? dialogTop + 1 : toolHeading;
   }
   const body = lines.slice(bodyStart, firstOption).filter(Boolean).join("\n");
   if (!body) return;

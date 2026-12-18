@@ -1,5 +1,5 @@
 import type { AgentProfile } from "../agents/types";
-import { deriveApprovalDetails, derivePromptMenu } from "../agents/engine.ts";
+import { approvalDetailsFor, derivePromptMenu } from "../agents/engine.ts";
 
 export interface PromptButtons {
   promptId: string;
@@ -35,9 +35,13 @@ export function invalidatePromptButtons(sessionId: string): void {
   pending.delete(sessionId);
 }
 
-export function readApprovalDetails(sessionId: string, profile: AgentProfile): string | undefined {
+export function readApprovalDetails(
+  sessionId: string,
+  profile: AgentProfile,
+  fallback?: string,
+): string | undefined {
   const screen = sources.get(sessionId)?.();
-  return screen && deriveApprovalDetails(profile, screen.text);
+  return screen && approvalDetailsFor(profile, screen.text, fallback);
 }
 
 export function promptButtons(

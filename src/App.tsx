@@ -115,7 +115,7 @@ import {
 import type { ProgramStatus } from "./components/Terminal/osc7501";
 import { shouldAdoptAgent, type AgentSignalSource } from "./agents/agentSwitch";
 import type { AgentProfile } from "./agents/types";
-import { deriveApprovalDetails, deriveNotifySignal, deriveState, deriveTitleSignal, stripAnsi } from "./agents/engine";
+import { approvalDetailsFor, deriveNotifySignal, deriveState, deriveTitleSignal, stripAnsi } from "./agents/engine";
 import {
   extractAgentIdentity,
   normalizeHookPayload,
@@ -514,7 +514,11 @@ function handleScan(id: string, text: string) {
     text,
     programScanSignal(program) ?? getTitleSignal(id, Date.now()),
   );
-  const details = derived.kind === "approval" ? deriveApprovalDetails(profile, text) : undefined;
+  // 解析不出對話框時（MCP 工具、標題被捲走、footer 不在畫面上）改用 hook／OSC 7501
+  // 送來的精確提示，前提是畫面上仍看得到審批選單。
+  const details = derived.kind === "approval"
+    ? approvalDetailsFor(profile, text, hasHookWaiting(id) ? sess.pendingApproval : undefined)
+    : undefined;
   const now = Date.now();
   const canShowDetails = !isApprovalSuppressed(id, details ?? derived.prompt ?? "", now);
   // Hook/OSC 的提示文字留給通知；完整選單出現時補上卡片內容。
