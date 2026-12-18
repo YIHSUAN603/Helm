@@ -4,6 +4,19 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.25.3](https://github.com/YIHSUAN603/Helm/releases/tag/v0.25.3) - 2026-12-18
+
+### Added
+
+- `helm-ctl` can now manage background workers. `new` and `split` accept `--name`, a stable name that scripts can use instead of the session id, and `list --children` lists only the sessions the calling script opened.
+- `helm-ctl new` accepts `--command` to run a command in the new session, and `--prompt` / `--prompt-file` to send the agent its first message once it is ready for input. Use `wait --until prompted` to find out when that message was sent. Readiness comes from the OSC 7501 status report, so this currently works with Claude Code but not with Codex.
+- `helm-ctl wait --children --any|--all` waits on the sessions a script opened, and `close --tree` closes a session together with every session it opened.
+
+### Fixed
+
+- The approval panel can now approve or reject prompts it cannot fully parse on screen, such as Claude Code's "Do you want to proceed?" dialog for MCP tools or with a title suffix like "(unsandboxed)". In that case the card shows the prompt reported by hooks or OSC 7501, as long as the approval menu is still on screen.
+- Sending text with `helm-ctl send` to a session that is waiting for an answer now also requires "Allow scripts to answer approvals". Pressing Enter there picks the menu's default option, so before this fix, scripts allowed only to control sessions could also approve prompts.
+
 ## [0.25.2](https://github.com/YIHSUAN603/Helm/releases/tag/v0.25.2) - 2026-12-18
 
 ### Fixed
