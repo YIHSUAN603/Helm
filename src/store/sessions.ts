@@ -19,7 +19,7 @@ import { isWaitingKind, type NotifyKind } from "./notificationCenter";
 import { appendAgentSessionId } from "./agentIdentity";
 import { clearApprovalSuppress } from "./approvalSuppress";
 import { mergeChangedFile } from "./changedFiles";
-import { clearScanState } from "./scanState";
+import { clearAgentSignals, clearScanState } from "./scanState";
 import { clearStaleBusy } from "./staleBusy";
 import { clearResumeState } from "./resumeState";
 import { clearBrief } from "./briefs";
@@ -134,6 +134,10 @@ interface SessionState {
   /** Explicit user rename; an empty name unlocks the automatic title again. */
   renameSession: (id: string, title: string) => void;
   setStatus: (id: string, status: SessionStatus) => void;
+  /**
+   * 設定 session 的 agent。已經是另一個 agent 時視為換 agent：上一個 agent 的
+   * 狀態、提示與用量一併清掉。要不要換由呼叫端決定（agents/agentSwitch.ts）。
+   */
   setDetectedAgent: (id: string, profileId: string, label: string) => void;
   setAgentState: (
     id: string,
@@ -277,6 +281,25 @@ function emitAgentEvent(sess: Session, kind: NotifyKind): void {
   notifyPendingPrompt(sess);
 }
 
+// 換 agent 時清掉的用量：這些是上一個 agent 這次執行的數字，
+// 留著會讓工具列把它當成新 agent 的值顯示。changedFiles 屬於這個 pane（不分
+// agent），保留。
+const AGENT_USAGE_RESET = {
+  cost: undefined,
+  tokensIn: undefined,
+  tokensOut: undefined,
+  contextLeftPercent: undefined,
+} satisfies Partial<Session>;
+
+// 上一個 agent 的執行期訊號（標題 spinner、OSC 7501 回報、hook waiting、tool
+// 保留期）與待處理的提示。不清掉的話，新 agent 的第一次掃描會沿用舊 agent 的
+// 訊號推導狀態。
+function forgetAgentRuntime(id: string, clearApproval: (id: string) => void) {
+  clearAgentSignals(id);
+  clearApprovalSuppress(id);
+  clearApproval(id);
+}
+
 export const useSessionStore = create<SessionState>((set, get) => ({
   sessions: [],
   activeId: null,
@@ -412,13 +435,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setDetectedAgent: (id, profileId, label) => {
     initialSessionTracker.markUsed(id);
     const cur = get().sessions.find((x) => x.id === id);
-    if (!cur || cur.agentId) return;
+    if (!cur || cur.agentId === profileId) return;
+    if (cur.agentId) forgetAgentRuntime(id, get().clearApproval);
     set((s) => ({
       sessions: s.sessions.map((x) =>
-        x.id === id ? { ...x, agentId: profileId, agentLabel: label } : x,
+        x.id === id
+          ? { ...x, ...(cur.agentId ? AGENT_USAGE_RESET : {}), agentId: profileId, agentLabel: label }
+          : x,
       ),
     }));
   },
+
 
   setAgentState: (id, state, prompt, kind = "approval", details) => {
     initialSessionTracker.markUsed(id);

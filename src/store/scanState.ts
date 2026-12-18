@@ -174,6 +174,36 @@ export function clearProgramStatus(sessionId: string): void {
   programStatuses.delete(sessionId);
 }
 
+// 以 OSC 7501 clear 宣告結束的 agent（見 agents/agentSwitch.ts 的
+// currentEnded）。同一個程式再送回報、或換成別的 agent 時清掉。
+const endedAgents = new Map<string, string>();
+
+export function markAgentEnded(sessionId: string, profileId: string): void {
+  endedAgents.set(sessionId, profileId);
+}
+
+export function getEndedAgent(sessionId: string): string | undefined {
+  return endedAgents.get(sessionId);
+}
+
+export function clearEndedAgent(sessionId: string): void {
+  endedAgents.delete(sessionId);
+}
+
+/**
+ * 只清掉屬於「目前這個 agent」的訊號（換 agent 或 agent 結束時）。串流的半行
+ * 緩衝是 PTY 層級的，不清。
+ */
+export function clearAgentSignals(sessionId: string): void {
+  nonWaitingStreaks.delete(sessionId);
+  emptyScanStreaks.delete(sessionId);
+  titleSignals.delete(sessionId);
+  hookWaitingAt.delete(sessionId);
+  programStatuses.delete(sessionId);
+  toolSeenAt.delete(sessionId);
+  endedAgents.delete(sessionId);
+}
+
 /** Forget the session's buffers (session close / housekeeping). */
 export function clearScanState(sessionId: string): void {
   lineBuffers.delete(sessionId);
@@ -183,4 +213,5 @@ export function clearScanState(sessionId: string): void {
   hookWaitingAt.delete(sessionId);
   programStatuses.delete(sessionId);
   toolSeenAt.delete(sessionId);
+  endedAgents.delete(sessionId);
 }
