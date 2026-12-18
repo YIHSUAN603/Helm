@@ -222,6 +222,33 @@ pub fn format_wait_state(result: &Value) -> String {
     }
 }
 
+/// `wait --children` 等到之後印出的狀態：每個符合的子 session 一行
+/// `<id> <name> <state>`，已關閉的印 `<id> - exit`。印完整 id，方便腳本接著用。
+pub fn format_children_state(result: &Value) -> String {
+    let empty = Vec::new();
+    let mut out = String::new();
+    for s in result
+        .get("changed")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty)
+    {
+        out.push_str(&format!(
+            "{} {} {}\n",
+            scalar(s.get("id")),
+            scalar(s.get("name")),
+            scalar(s.get("state"))
+        ));
+    }
+    for id in result
+        .get("gone")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty)
+    {
+        out.push_str(&format!("{} - exit\n", scalar(Some(id))));
+    }
+    out
+}
+
 /// 依錯誤碼對應的英文訊息，給 `human_error_message` 在 server 訊息不能用時替補。
 /// 未列出的 code 回通用訊息，前端日後新增錯誤碼時仍有可讀的輸出（code 也會一起印出）。
 pub fn fallback_error_message(code: &str) -> &'static str {

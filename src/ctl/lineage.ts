@@ -6,15 +6,54 @@
 // close --tree）。
 //
 // 執行期資料、不持久化（§12.6）：重啟後還原的 session 一律沒有父 session。
+// 已關閉 session 的那一筆刻意保留（見 runtime.ts）：A 開 B、B 開 C、B 先關掉，
+// C 仍然屬於 A 的子孫，close A --tree 要能找到它。
 
 /**
- * 呼叫者的直接子 session，依 `ids` 的順序（傳 store 的 sessions 順序，就是
- * 側欄的全域順序）。只回傳 `ids` 裡還活著的。
+ * 呼叫者的直接子 session，依 `alive` 的順序（傳 store 的 sessions 順序，就是
+ * 側欄的全域順序）。只回傳還活著的。
  */
 export function childrenOf(
   spawnedBy: ReadonlyMap<string, string>,
-  ids: readonly string[],
+  alive: readonly string[],
   parent: string,
 ): string[] {
-  return ids.filter((id) => id !== parent && spawnedBy.get(id) === parent);
+  return alive.filter((id) => id !== parent && spawnedBy.get(id) === parent);
+}
+
+/**
+ * `close --tree` 的關閉順序：root 的所有子孫由葉往根（後序），root 最後。
+ * 走訪會穿過已關閉的中間節點，但只回傳還活著的 session。同層依 `alive` 的順序。
+ * 有 visited 保護：spawnedBy 理論上不會成環（子 session 一定比父 session 晚建立），
+ * 但這裡出錯的代價是無窮迴圈卡死前端，不值得賭。
+ */
+export function treeLeafFirst(
+  spawnedBy: ReadonlyMap<string, string>,
+  alive: readonly string[],
+  root: string,
+): string[] {
+  const order = new Map(alive.map((id, i) => [id, i]));
+  const kids = new Map<string, string[]>();
+  for (const [child, parent] of spawnedBy) {
+    const list = kids.get(parent);
+    if (list) list.push(child);
+    else kids.set(parent, [child]);
+  }
+  const rank = (id: string) => order.get(id) ?? Number.MAX_SAFE_INTEGER;
+  const out: string[] = [];
+  const visited = new Set<string>();
+  const visit = (id: string) => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const children = [...(kids.get(id) ?? [])].sort((a, b) => rank(a) - rank(b));
+    for (const child of children) visit(child);
+    if (order.has(id)) out.push(id);
+  };
+  visit(root);
+  return out;
+}
+
+/** 把 `id` 移到最後（close --tree 時呼叫者自己最後關，前面的才關得完）。 */
+export function moveToEnd(ids: readonly string[], id: string): string[] {
+  return ids.includes(id) ? [...ids.filter((x) => x !== id), id] : [...ids];
 }

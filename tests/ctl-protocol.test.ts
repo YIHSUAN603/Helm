@@ -83,6 +83,40 @@ check("list children 缺省 false", listDefault.ok && listDefault.req.cmd === "l
 const listChildren = validateRequest("list", { children: true });
 check("list children", listChildren.ok && listChildren.req.cmd === "list" && listChildren.req.children);
 check("list children 型別錯", badField("list", { children: "yes" }) === "children");
+
+// close --tree
+const closeDefault = validateRequest("close", { target: "a" });
+check("close tree 缺省 false", closeDefault.ok && closeDefault.req.cmd === "close" && !closeDefault.req.tree);
+const closeTree = validateRequest("close", { target: "a", tree: true });
+check("close tree", closeTree.ok && closeTree.req.cmd === "close" && closeTree.req.tree);
+
+// wait --children
+const wc = validateRequest("wait", { children: "any", until: "done", pollMs: 1000 });
+check("wait children 不需要 target", wc.ok && wc.req.cmd === "wait" && "children" in wc.req && wc.req.children === "any");
+check("wait children 不能同時帶 target", badField("wait", { children: "all", target: "a", until: "done", pollMs: 0 }) === "target");
+check("wait children 模式錯", badField("wait", { children: "some", until: "done", pollMs: 0 }) === "children");
+const wcAfter = validateRequest("wait", { children: "all", until: "done", after: { a: 3, b: 0 }, pollMs: 0 });
+check(
+  "wait children after 表",
+  wcAfter.ok && wcAfter.req.cmd === "wait" && "children" in wcAfter.req && wcAfter.req.after?.a === 3,
+);
+check("after 表值為負 → bad_request", badField("wait", { children: "all", until: "done", after: { a: -1 }, pollMs: 0 }) === "after");
+check("after 表不是物件", badField("wait", { children: "all", until: "done", after: 3, pollMs: 0 }) === "after");
+check("單一 target 的 after 不能是表", badField("wait", { target: "a", until: "done", after: { a: 1 }, pollMs: 0 }) === "after");
+check("until prompted", validateRequest("wait", { target: "a", until: "prompted", pollMs: 0 }).ok);
+
+// new --command / --prompt
+const withCmd = validateRequest("new", { command: "claude --model opus", prompt: "fix it", promptTimeoutMs: 5000 });
+check(
+  "new 帶 command / prompt",
+  withCmd.ok && withCmd.req.cmd === "new" && withCmd.req.command === "claude --model opus" &&
+    withCmd.req.prompt === "fix it" && withCmd.req.promptTimeoutMs === 5000,
+);
+check("command 與 launcher 互斥", badField("new", { command: "x", launcher: "claude-code" }) === "command");
+check("空 command", badField("new", { command: "" }) === "command");
+check("空 prompt", badField("new", { prompt: "" }) === "prompt");
+check("promptTimeoutMs 沒有 prompt", badField("new", { promptTimeoutMs: 1000 }) === "promptTimeoutMs");
+check("promptTimeoutMs 超過上限", badField("new", { prompt: "x", promptTimeoutMs: 31 * 60_000 }) === "promptTimeoutMs");
 check("new 絕對 cwd（Windows）", validateRequest("new", { cwd: "C:\\repo" }).ok);
 check("new 絕對 cwd（POSIX）", validateRequest("new", { cwd: "/home/me/repo" }).ok);
 check("new 空 title → bad_request", badField("new", { title: "" }) === "title");

@@ -25,7 +25,17 @@ export type CtlCommand =
   | "approve"
   | "reject";
 
-export type WaitUntil = "done" | "error" | "finished" | "waiting" | "idle" | "exit";
+export type WaitUntil =
+  | "done"
+  | "error"
+  | "finished"
+  | "waiting"
+  | "idle"
+  | "exit"
+  /** `new --prompt` 的第一句已送出或已放棄（firstMessage 不再是 pending）。 */
+  | "prompted";
+
+export type ChildrenMode = "any" | "all";
 
 /** 窮舉表：新增指令時 TS 會強制在這裡補上，validateRequest 才認得它。 */
 const COMMANDS: Record<CtlCommand, true> = {
@@ -50,6 +60,7 @@ const WAIT_UNTIL: Record<WaitUntil, true> = {
   waiting: true,
   idle: true,
   exit: true,
+  prompted: true,
 };
 
 /** 單次長輪詢上限（§11.2）：Rust 的回覆期限是 pollMs + 5000，超過這個值沒有意義。 */
@@ -58,11 +69,29 @@ export const WAIT_POLL_MAX_MS = 60_000;
 /** target / workspace / launcher 這類識別字串的長度上限：擋掉病態輸入，不影響正常用法。 */
 const REF_MAX = 256;
 
+/** `new --command` 的長度上限：指令列本來就短，這只是擋病態輸入。 */
+const COMMAND_MAX = 8192;
+
+/** `wait --children` 的 after 表最多幾筆：子 session 再多也不會到這個數量。 */
+const AFTER_MAP_MAX = 256;
+
+/** promptTimeoutMs 上限（與 firstMessage.ts 的 PROMPT_TIMEOUT_MAX_MS 一致）。 */
+const PROMPT_TIMEOUT_MAX = 30 * 60_000;
+
 export type CtlRequest =
   | { cmd: "list"; workspace?: string; children: boolean }
   | { cmd: "get"; target: string }
   | { cmd: "workspaces" }
   | { cmd: "wait"; target: string; until: WaitUntil; after?: number; pollMs: number }
+  | {
+      cmd: "wait";
+      /** 等呼叫者的子 session（§12.3 ③）；沒有 target。 */
+      children: ChildrenMode;
+      until: WaitUntil;
+      /** 各子 session 的基準 stateSeq；第一次輪詢不帶，之後帶第一次回傳的 stateSeqs。 */
+      after?: Record<string, number>;
+      pollMs: number;
+    }
   | {
       cmd: "new";
       workspace?: string;
@@ -71,6 +100,11 @@ export type CtlRequest =
       title?: string;
       /** 穩定名稱（§12.3 ①）；格式在 preflight 用 names.ts 檢查。 */
       name?: string;
+      /** 臨時 launcher 的指令（§12.3 ②），與 launcher 互斥。 */
+      command?: string;
+      /** agent 就緒後以 bracketed paste 送出的第一句任務。 */
+      prompt?: string;
+      promptTimeoutMs?: number;
       recipe: boolean;
       focus: boolean;
     }
@@ -85,7 +119,7 @@ export type CtlRequest =
   | { cmd: "send"; target: string; text: string; enter: boolean; paste: boolean }
   | { cmd: "rename"; target: string; title: string }
   | { cmd: "focus"; target: string }
-  | { cmd: "close"; target: string }
+  | { cmd: "close"; target: string; tree: boolean }
   | { cmd: "approve" | "reject"; target: string; seq?: number };
 
 /** 前端產生的錯誤碼（§11.5）。`internal` 是未預期的例外，CLI 視為一般錯誤（exit 1）。 */
@@ -157,6 +191,30 @@ function textField(args: Record<string, unknown>, key: string): string {
   return v;
 }
 
+/** 選填的非空文字（command / prompt）：給了就不能是空字串，空的任務沒有意義。 */
+function optTextField(args: Record<string, unknown>, key: string, max: number): string | undefined {
+  const v = own(args, key);
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "string" || v.length === 0 || v.length > max) throw new FieldError(key);
+  return v;
+}
+
+/** `wait --children` 的 after：session id → 非負整數。 */
+function afterMapField(args: Record<string, unknown>): Record<string, number> | undefined {
+  const v = own(args, "after");
+  if (v === undefined || v === null) return undefined;
+  if (!isRecord(v)) throw new FieldError("after");
+  const entries = Object.entries(v);
+  if (entries.length > AFTER_MAP_MAX) throw new FieldError("after");
+  const out: Record<string, number> = {};
+  for (const [id, seq] of entries) {
+    if (id.length === 0 || id.length > REF_MAX) throw new FieldError("after");
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) throw new FieldError("after");
+    out[id] = seq;
+  }
+  return out;
+}
+
 function optBoolField(args: Record<string, unknown>, key: string, fallback: boolean): boolean {
   const v = own(args, key);
   if (v === undefined || v === null) return fallback;
@@ -222,8 +280,9 @@ function parseArgs(cmd: CtlCommand, a: Record<string, unknown>): CtlRequest {
       return { cmd };
     case "get":
     case "focus":
-    case "close":
       return { cmd, target: refField(a, "target") };
+    case "close":
+      return { cmd, target: refField(a, "target"), tree: optBoolField(a, "tree", false) };
     case "wait": {
       const until = own(a, "until");
       if (typeof until !== "string" || !Object.prototype.hasOwnProperty.call(WAIT_UNTIL, until)) {
@@ -232,6 +291,19 @@ function parseArgs(cmd: CtlCommand, a: Record<string, unknown>): CtlRequest {
       const pollMs = own(a, "pollMs");
       if (typeof pollMs !== "number" || !Number.isFinite(pollMs) || pollMs < 0) {
         throw new FieldError("pollMs");
+      }
+      const children = own(a, "children");
+      if (children !== undefined && children !== null) {
+        if (children !== "any" && children !== "all") throw new FieldError("children");
+        // 子 session 模式不帶 target：等的是「呼叫者的子 session」，不是某一個 session。
+        if (own(a, "target") !== undefined) throw new FieldError("target");
+        return {
+          cmd,
+          children,
+          until: until as WaitUntil,
+          after: afterMapField(a),
+          pollMs: Math.min(Math.floor(pollMs), WAIT_POLL_MAX_MS),
+        };
       }
       return {
         cmd,
@@ -243,17 +315,31 @@ function parseArgs(cmd: CtlCommand, a: Record<string, unknown>): CtlRequest {
         pollMs: Math.min(Math.floor(pollMs), WAIT_POLL_MAX_MS),
       };
     }
-    case "new":
+    case "new": {
+      const launcher = optRefField(a, "launcher");
+      const command = optTextField(a, "command", COMMAND_MAX);
+      // 兩個都給時沒有「哪個比較具體」可言（launcher 勝過 recipe 是因為它比較具體），
+      // 猜一個只會讓腳本以為跑的是另一個指令。
+      if (launcher !== undefined && command !== undefined) throw new FieldError("command");
+      const prompt = optTextField(a, "prompt", Number.POSITIVE_INFINITY);
+      const timeout = optCountField(a, "promptTimeoutMs");
+      if (timeout !== undefined && (prompt === undefined || timeout > PROMPT_TIMEOUT_MAX)) {
+        throw new FieldError("promptTimeoutMs");
+      }
       return {
         cmd,
         workspace: optRefField(a, "workspace"),
         cwd: cwdField(a),
-        launcher: optRefField(a, "launcher"),
+        launcher,
         title: optRefField(a, "title"),
         name: optRefField(a, "name"),
+        command,
+        prompt,
+        promptTimeoutMs: timeout,
         recipe: optBoolField(a, "recipe", true),
         focus: optBoolField(a, "focus", false),
       };
+    }
     case "split": {
       const dir = own(a, "dir");
       if (dir !== "right" && dir !== "down") throw new FieldError("dir");
@@ -284,7 +370,7 @@ function parseArgs(cmd: CtlCommand, a: Record<string, unknown>): CtlRequest {
   }
 }
 
-/** 請求是否帶 target（list / workspaces / new 沒有）。 */
+/** 請求是否帶 target（list / workspaces / new / wait --children 沒有）。 */
 export function targetOf(req: CtlRequest): string | null {
   return "target" in req ? req.target : null;
 }

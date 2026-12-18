@@ -14,6 +14,8 @@ pub enum WaitCond {
     Waiting,
     Idle,
     Exit,
+    /// `new --prompt` 的第一句已送出或已放棄（§12.3 ②）。
+    Prompted,
 }
 
 impl WaitCond {
@@ -25,6 +27,7 @@ impl WaitCond {
             WaitCond::Waiting => "waiting",
             WaitCond::Idle => "idle",
             WaitCond::Exit => "exit",
+            WaitCond::Prompted => "prompted",
         }
     }
 
@@ -36,6 +39,7 @@ impl WaitCond {
             "waiting" => WaitCond::Waiting,
             "idle" => WaitCond::Idle,
             "exit" => WaitCond::Exit,
+            "prompted" => WaitCond::Prompted,
             _ => return None,
         })
     }
@@ -54,6 +58,29 @@ impl SplitDir {
             SplitDir::Down => "down",
         }
     }
+}
+
+/// `wait --children` 的模式（§12.3 ③）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildrenMode {
+    Any,
+    All,
+}
+
+impl ChildrenMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChildrenMode::Any => "any",
+            ChildrenMode::All => "all",
+        }
+    }
+}
+
+/// `new` 的第一句任務：命令列上的字串，或檔案路徑（執行階段才讀）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptSource {
+    Literal(String),
+    File(String),
 }
 
 /// `send` 要送的文字：命令列上的字串，或 `-`（從 stdin 讀入）。
@@ -82,6 +109,12 @@ pub enum Command {
         /// 整體逾時（毫秒）；`None` 表示不限時。
         timeout_ms: Option<u64>,
     },
+    /// `wait --children`：等呼叫者開出來的子 session（§12.3 ③）。
+    WaitChildren {
+        mode: ChildrenMode,
+        until: WaitCond,
+        timeout_ms: Option<u64>,
+    },
     New {
         workspace: Option<String>,
         cwd: Option<String>,
@@ -89,6 +122,11 @@ pub enum Command {
         title: Option<String>,
         /// 穩定名稱（§12.3 ①）；格式由前端檢查（bad_name）。
         name: Option<String>,
+        /// 臨時 launcher 的指令（§12.3 ②），與 `launcher` 互斥。
+        command: Option<String>,
+        prompt: Option<PromptSource>,
+        /// 等第一句送出的期限（毫秒）；只在有 `prompt` 時允許。
+        timeout_ms: Option<u64>,
         recipe: bool,
         focus: bool,
     },
@@ -116,6 +154,8 @@ pub enum Command {
     },
     Close {
         target: String,
+        /// 連同子孫一起關（§12.3 ③）。
+        tree: bool,
     },
     Approve {
         target: String,
@@ -127,6 +167,9 @@ pub enum Command {
     },
 }
 
+// 每個行程只解析一次、用完即丟，variant 大小差距沒有成本；Box 起來只會讓
+// 每個測試的比對多一層。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Invocation {
     Help,
@@ -154,11 +197,11 @@ pub const SYNTAX: &[(&str, &str)] = &[
     ("workspaces", "helm-ctl workspaces [--json]"),
     (
         "wait",
-        "helm-ctl wait <target> --until <cond> [--after N] [--timeout SEC] [--json]",
+        "helm-ctl wait <target> --until <cond> [--after N] [--timeout SEC] [--json]\n  helm-ctl wait --children (--any | --all) --until <cond> [--timeout SEC] [--json]",
     ),
     (
         "new",
-        "helm-ctl new [--workspace W] [--cwd DIR] [--launcher ID] [--title T] [--name N] [--no-recipe] [--focus] [--json]",
+        "helm-ctl new [--workspace W] [--cwd DIR] [--launcher ID | --command CMD] [--title T] [--name N] [--prompt TEXT | --prompt-file F] [--timeout SEC] [--no-recipe] [--focus] [--json]",
     ),
     (
         "split",
@@ -170,7 +213,7 @@ pub const SYNTAX: &[(&str, &str)] = &[
     ),
     ("rename", "helm-ctl rename <target> <title>"),
     ("focus", "helm-ctl focus <target>"),
-    ("close", "helm-ctl close <target>"),
+    ("close", "helm-ctl close <target> [--tree] [--json]"),
     ("approve", "helm-ctl approve <target> [--seq N]"),
     ("reject", "helm-ctl reject <target> [--seq N]"),
 ];
@@ -195,13 +238,24 @@ fn allowed_options(command: &str) -> &'static [(&'static str, Arity)] {
     use Arity::*;
     match command {
         "list" => &[("--workspace", Value), ("--children", Flag)],
-        "wait" => &[("--until", Value), ("--after", Value), ("--timeout", Value)],
+        "wait" => &[
+            ("--until", Value),
+            ("--after", Value),
+            ("--timeout", Value),
+            ("--children", Flag),
+            ("--any", Flag),
+            ("--all", Flag),
+        ],
         "new" => &[
             ("--workspace", Value),
             ("--cwd", Value),
             ("--launcher", Value),
             ("--title", Value),
             ("--name", Value),
+            ("--command", Value),
+            ("--prompt", Value),
+            ("--prompt-file", Value),
+            ("--timeout", Value),
             ("--no-recipe", Flag),
             ("--focus", Flag),
         ],
@@ -218,6 +272,7 @@ fn allowed_options(command: &str) -> &'static [(&'static str, Arity)] {
             ("--wait", Value),
             ("--timeout", Value),
         ],
+        "close" => &[("--tree", Flag)],
         "approve" | "reject" => &[("--seq", Value)],
         _ => &[],
     }
@@ -383,7 +438,7 @@ fn parse_cond(command: &'static str, name: &str, value: &str) -> Result<WaitCond
         usage(
             command,
             format!(
-                "{name} must be one of done, error, finished, waiting, idle, exit; got {value}"
+                "{name} must be one of done, error, finished, waiting, idle, exit, prompted; got {value}"
             ),
         )
     })
@@ -445,8 +500,39 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
             expect_positionals(command, &parsed, &[])?;
             Command::Workspaces
         }
+        "wait" if parsed.flag("--children") => {
+            expect_positionals(command, &parsed, &[])
+                .map_err(|_| usage(command, "wait --children does not take a <target>"))?;
+            if parsed.value("--after").is_some() {
+                return Err(usage(command, "--after cannot be used with --children"));
+            }
+            let mode = match (parsed.flag("--any"), parsed.flag("--all")) {
+                (true, false) => ChildrenMode::Any,
+                (false, true) => ChildrenMode::All,
+                (true, true) => {
+                    return Err(usage(command, "--any and --all are mutually exclusive"))
+                }
+                (false, false) => {
+                    return Err(usage(command, "wait --children requires --any or --all"))
+                }
+            };
+            let until = parsed
+                .value("--until")
+                .ok_or_else(|| usage(command, "wait requires --until <cond>"))?;
+            Command::WaitChildren {
+                mode,
+                until: parse_cond(command, "--until", &until)?,
+                timeout_ms: parsed
+                    .value("--timeout")
+                    .map(|v| parse_timeout(command, &v))
+                    .transpose()?,
+            }
+        }
         "wait" => {
             let p = expect_positionals(command, &parsed, &["target"])?;
+            if parsed.flag("--any") || parsed.flag("--all") {
+                return Err(usage(command, "--any and --all require --children"));
+            }
             let until = parsed
                 .value("--until")
                 .ok_or_else(|| usage(command, "wait requires --until <cond>"))?;
@@ -465,12 +551,52 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
         }
         "new" => {
             expect_positionals(command, &parsed, &[])?;
+            if parsed.value("--launcher").is_some() && parsed.value("--command").is_some() {
+                return Err(usage(
+                    command,
+                    "--launcher and --command are mutually exclusive",
+                ));
+            }
+            let prompt = match (parsed.value("--prompt"), parsed.value("--prompt-file")) {
+                (Some(_), Some(_)) => {
+                    return Err(usage(
+                        command,
+                        "--prompt and --prompt-file are mutually exclusive",
+                    ))
+                }
+                (Some(text), None) => {
+                    Some(PromptSource::Literal(non_empty(command, "--prompt", text)?))
+                }
+                (None, Some(path)) => Some(PromptSource::File(non_empty(
+                    command,
+                    "--prompt-file",
+                    path,
+                )?)),
+                (None, None) => None,
+            };
+            let timeout_ms = parsed
+                .value("--timeout")
+                .map(|v| parse_timeout(command, &v))
+                .transpose()?;
+            // --timeout 只限制「等第一句送出」；沒有 --prompt 時沒有任何作用，多半是寫錯了。
+            if timeout_ms.is_some() && prompt.is_none() {
+                return Err(usage(
+                    command,
+                    "--timeout requires --prompt or --prompt-file",
+                ));
+            }
             Command::New {
                 workspace: parsed.value("--workspace"),
                 cwd: parsed.value("--cwd"),
                 launcher: parsed.value("--launcher"),
                 title: parsed.value("--title"),
                 name: parsed.value("--name"),
+                command: parsed
+                    .value("--command")
+                    .map(|c| non_empty(command, "--command", c))
+                    .transpose()?,
+                prompt,
+                timeout_ms,
                 recipe: !parsed.flag("--no-recipe"),
                 focus: parsed.flag("--focus"),
             }
@@ -534,7 +660,10 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
         }
         "close" => {
             let p = expect_positionals(command, &parsed, &["target"])?;
-            Command::Close { target: target(p)? }
+            Command::Close {
+                target: target(p)?,
+                tree: parsed.flag("--tree"),
+            }
         }
         "approve" | "reject" => {
             let p = expect_positionals(command, &parsed, &["target"])?;
@@ -611,6 +740,111 @@ mod tests {
         let e = usage_err(&["frobnicate"]);
         assert!(e.message.contains("frobnicate"));
         assert_eq!(e.command, None);
+    }
+
+    #[test]
+    fn wait_children() {
+        assert_eq!(
+            cmd(&[
+                "wait",
+                "--children",
+                "--any",
+                "--until",
+                "done",
+                "--timeout",
+                "60"
+            ]),
+            Command::WaitChildren {
+                mode: ChildrenMode::Any,
+                until: WaitCond::Done,
+                timeout_ms: Some(60_000),
+            }
+        );
+        assert_eq!(
+            cmd(&["wait", "--children", "--all", "--until", "finished"]),
+            Command::WaitChildren {
+                mode: ChildrenMode::All,
+                until: WaitCond::Finished,
+                timeout_ms: None,
+            }
+        );
+        for bad in [
+            &["wait", "--children", "--until", "done"][..],
+            &["wait", "--children", "--any", "--all", "--until", "done"],
+            &["wait", "--children", "--any", "abcd", "--until", "done"],
+            &[
+                "wait",
+                "--children",
+                "--any",
+                "--after",
+                "3",
+                "--until",
+                "done",
+            ],
+            &["wait", "abcd", "--any", "--until", "done"],
+        ] {
+            assert!(parse(bad).is_err(), "應該拒絕 {bad:?}");
+        }
+        assert_eq!(
+            cmd(&["wait", "abcd", "--until", "prompted"]),
+            Command::Wait {
+                target: "abcd".into(),
+                until: WaitCond::Prompted,
+                after: None,
+                timeout_ms: None,
+            }
+        );
+    }
+
+    #[test]
+    fn close_tree() {
+        assert_eq!(
+            cmd(&["close", "w1", "--tree"]),
+            Command::Close {
+                target: "w1".into(),
+                tree: true,
+            }
+        );
+    }
+
+    #[test]
+    fn new_command_and_prompt() {
+        match cmd(&[
+            "new",
+            "--command",
+            "claude --model opus",
+            "--prompt",
+            "fix it",
+            "--timeout",
+            "90",
+        ]) {
+            Command::New {
+                command,
+                prompt,
+                timeout_ms,
+                ..
+            } => {
+                assert_eq!(command.as_deref(), Some("claude --model opus"));
+                assert_eq!(prompt, Some(PromptSource::Literal("fix it".into())));
+                assert_eq!(timeout_ms, Some(90_000));
+            }
+            other => panic!("預期 new，得到 {other:?}"),
+        }
+        match cmd(&["new", "--prompt-file", "task.md"]) {
+            Command::New { prompt, .. } => {
+                assert_eq!(prompt, Some(PromptSource::File("task.md".into())))
+            }
+            other => panic!("預期 new，得到 {other:?}"),
+        }
+        for bad in [
+            &["new", "--command", "x", "--launcher", "claude-code"][..],
+            &["new", "--prompt", "a", "--prompt-file", "f"],
+            &["new", "--timeout", "10"],
+            &["new", "--prompt", ""],
+            &["new", "--command", ""],
+        ] {
+            assert!(parse(bad).is_err(), "應該拒絕 {bad:?}");
+        }
     }
 
     #[test]
@@ -785,6 +1019,9 @@ mod tests {
                 launcher: None,
                 title: None,
                 name: None,
+                command: None,
+                prompt: None,
+                timeout_ms: None,
                 recipe: true,
                 focus: false,
             }
@@ -811,6 +1048,9 @@ mod tests {
                     launcher: Some("claude-code".into()),
                     title: Some("worker 1".into()),
                     name: None,
+                    command: None,
+                    prompt: None,
+                    timeout_ms: None,
                     recipe: false,
                     focus: true,
                 },
@@ -826,6 +1066,9 @@ mod tests {
                 launcher: None,
                 title: Some("-draft-".into()),
                 name: None,
+                command: None,
+                prompt: None,
+                timeout_ms: None,
                 recipe: true,
                 focus: false,
             }
@@ -967,7 +1210,8 @@ mod tests {
             run(&["close", "@self", "--json"]),
             (
                 Command::Close {
-                    target: "@self".into()
+                    target: "@self".into(),
+                    tree: false,
                 },
                 true
             )

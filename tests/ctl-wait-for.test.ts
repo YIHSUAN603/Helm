@@ -5,6 +5,7 @@ import {
   INITIAL_PROMPT_BOOK,
   advancePromptBook,
   advanceStateBook,
+  evaluateChildren,
   initialStateBook,
   matchesWait,
   type StateBook,
@@ -92,5 +93,54 @@ const p4 = advancePromptBook(p3, { kind: "approval", text: "Bash: rm" });
 check("同樣文字的提示再次出現也算新提示", p4.seq === 3);
 const p5 = advancePromptBook(p4, { kind: "question", text: "Bash: rm" });
 check("kind 不同也算新提示", p5.seq === 4);
+
+// prompted（§12.3 ②）
+const promptBase = view(run([]));
+check("prompted：沒有第一句工作 → 成立", matchesWait("prompted", { ...promptBase, firstMessage: null }));
+check("prompted：pending → 不成立", !matchesWait("prompted", { ...promptBase, firstMessage: "pending" }));
+check(
+  "prompted：sent / expired → 成立",
+  matchesWait("prompted", { ...promptBase, firstMessage: "sent" }) &&
+    matchesWait("prompted", { ...promptBase, firstMessage: "expired" }),
+);
+
+// wait --children（§12.3 ③）
+const busyChild = run(["thinking"]); // seq 1，thinking
+const doneChild = run(["thinking", "done"]); // seq 2，done
+const flashChild = run(["thinking", "done", "thinking"]); // seq 3，在 seq 2 進入過 done
+const views = new Map<string, WaitView>([
+  ["a", view(busyChild)],
+  ["b", view(doneChild)],
+  ["c", view(flashChild)],
+]);
+const ev = (
+  until: Parameters<typeof evaluateChildren>[0],
+  mode: "any" | "all",
+  snap: string[],
+  after?: Record<string, number>,
+) => evaluateChildren(until, mode, snap, views, after);
+
+check("any：有一個此刻 done → 成立，只列符合的", (() => {
+  const v = ev("done", "any", ["a", "b"]);
+  return v.matched && JSON.stringify(v.matchedIds) === '["b"]';
+})());
+check("all：有一個還在忙 → 不成立", !ev("done", "all", ["a", "b"]).matched);
+check("all：第一次就 done 的在之後的輪詢仍算數", ev("done", "all", ["b"], { b: 2 }).matched);
+check("基準之後一閃而過的 done 也算", ev("done", "any", ["c"], { c: 1 }).matched);
+check("基準之前的 done 不算", !ev("done", "any", ["c"], { c: 2 }).matched);
+check("已關閉的子 session 滿足 finished", (() => {
+  const v = ev("finished", "all", ["b", "gone"]);
+  return v.matched && JSON.stringify(v.goneIds) === '["gone"]';
+})());
+check("all + done：有一個關了 → 不可能", (() => {
+  const v = ev("done", "all", ["a", "gone"]);
+  return !v.matched && v.impossible;
+})());
+check("any + done：還有存活的就繼續等", (() => {
+  const v = ev("done", "any", ["a", "gone"]);
+  return !v.matched && !v.impossible;
+})());
+check("any + done：全部都關了 → 不可能", ev("done", "any", ["gone", "gone2"]).impossible);
+check("空快照不成立", !ev("finished", "any", []).matched);
 
 console.log(`ctl-wait-for: ${passed} checks passed`);

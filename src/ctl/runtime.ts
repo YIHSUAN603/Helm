@@ -23,6 +23,7 @@ import {
 } from "./waitFor";
 import { currentPrompt } from "./sessionView";
 import { nameIndex } from "./names";
+import type { FirstMessageState } from "./firstMessage";
 import {
   withSendInfluence,
   withSpawnInfluence,
@@ -35,8 +36,14 @@ const promptBooks = new Map<string, PromptBook>();
 let influence: InfluenceMap = new Map();
 /** id → 名稱（§12.3 ①）。session 關閉即釋放，名稱可以給下一個 session 用。 */
 const names = new Map<string, string>();
-/** id → 直接建立者的 id（§12.3 ③）。 */
+/**
+ * id → 直接建立者的 id（§12.3 ③）。session 關閉後它自己的那一筆也保留：A 開 B、
+ * B 開 C、B 先關掉，close A --tree 仍要經由 B 找到 C（見 lineage.ts）。id 不會
+ * 重用，一筆只有兩個字串，隨本次執行建立過的 session 數成長，可以忽略。
+ */
 const spawnedBy = new Map<string, string>();
+/** `new --prompt` 的第一句狀態（§12.3 ②）；session 關閉時刪除。 */
+const firstMessages = new Map<string, FirstMessageState>();
 /** 最近關掉的 session（新的在尾端）。只給 wait 判斷「已結束」用，有上限。 */
 const closedIds: string[] = [];
 /** 最近關掉的 session 的名稱 → id，與 closedIds 同步裁切。 */
@@ -66,9 +73,7 @@ function sync(sessions: readonly Session[]): void {
       closedNames.set(name, id);
       names.delete(id);
     }
-    // 只刪它自己的那一筆；它開出來的子 session 仍記著它（id 不會重用，留著無害，
-    // 而且 close --tree 從已關閉的父 session 往下找時還用得到）。
-    spawnedBy.delete(id);
+    firstMessages.delete(id);
     closedIds.push(id);
     if (closedIds.length > CLOSED_IDS_CAP) {
       for (const dropped of closedIds.splice(0, closedIds.length - CLOSED_IDS_CAP)) {
@@ -90,14 +95,18 @@ export function startCtlRuntime(): void {
     } catch (e) {
       console.error("[helm-ctl] runtime bookkeeping failed:", e);
     }
-    for (const fn of [...listeners]) {
-      try {
-        fn();
-      } catch (e) {
-        console.error("[helm-ctl] wait listener failed:", e);
-      }
-    }
+    emitChange();
   });
+}
+
+function emitChange(): void {
+  for (const fn of [...listeners]) {
+    try {
+      fn();
+    } catch (e) {
+      console.error("[helm-ctl] wait listener failed:", e);
+    }
+  }
 }
 
 /**
@@ -146,6 +155,20 @@ export function recentlyClosedNames(): ReadonlyMap<string, string> {
 
 export function currentSpawnedBy(): ReadonlyMap<string, string> {
   return spawnedBy;
+}
+
+export function firstMessageOf(id: string): FirstMessageState | null {
+  return firstMessages.get(id) ?? null;
+}
+
+/**
+ * 更新第一句的狀態並通知 wait（`wait --until prompted` 等的就是這個）。
+ * session 已經關掉時不記：sync 已經清過它的資料，記了就永遠不會被刪。
+ */
+export function setFirstMessage(id: string, state: FirstMessageState): void {
+  if (!stateBooks.has(id)) return;
+  firstMessages.set(id, state);
+  emitChange();
 }
 
 /**

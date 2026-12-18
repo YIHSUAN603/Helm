@@ -10,6 +10,7 @@
 //
 // 純函式，node 測試。
 import type { AgentState, PromptKind } from "../agents/types";
+import type { FirstMessageState } from "./firstMessage";
 
 export interface PublicSession {
   id: string;
@@ -17,6 +18,8 @@ export interface PublicSession {
   name: string | null;
   /** 用 new／split 建立它的 session id（§12.3 ③）；不是腳本開的為 null。 */
   spawnedBy: string | null;
+  /** `new --prompt` 的第一句狀態（§12.3 ②）；沒給 --prompt 時為 null。 */
+  firstMessage: FirstMessageState | null;
   title: string;
   active: boolean;
   restored: boolean;
@@ -64,6 +67,7 @@ export interface ViewContext {
   promptSeq: number;
   name: string | null;
   spawnedBy: string | null;
+  firstMessage: FirstMessageState | null;
 }
 
 /**
@@ -90,6 +94,7 @@ export function toPublicSession(s: ViewableSession, ctx: ViewContext): PublicSes
     id: s.id,
     name: ctx.name,
     spawnedBy: ctx.spawnedBy,
+    firstMessage: ctx.firstMessage,
     title: s.title,
     active: ctx.activeId === s.id,
     restored: s.restored === true,

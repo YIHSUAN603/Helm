@@ -2,7 +2,8 @@
 // 執行：node --experimental-strip-types tests/ctl-names.test.ts
 import assert from "node:assert";
 import { NAME_MAX, nameIndex, validateName } from "../src/ctl/names.ts";
-import { childrenOf } from "../src/ctl/lineage.ts";
+import { childrenOf, moveToEnd, treeLeafFirst } from "../src/ctl/lineage.ts";
+import { isReadyForFirstMessage, launcherForCommand } from "../src/ctl/firstMessage.ts";
 
 let passed = 0;
 function check(name: string, cond: boolean) {
@@ -44,5 +45,38 @@ check("直接子 session，依 ids 順序", JSON.stringify(childrenOf(parents, i
 check("孫 session 不算", !childrenOf(parents, ids, "p").includes("g1"));
 check("已不存在的子 session 不列", !childrenOf(parents, ids, "p").includes("dead-child"));
 check("沒有子 session", childrenOf(parents, ids, "x").length === 0);
+
+// close --tree 的順序
+// root ─┬─ k1 ─── g1
+//       └─ k2（已關）─── g2
+const tree = new Map([
+  ["k1", "root"],
+  ["k2", "root"],
+  ["g1", "k1"],
+  ["g2", "k2"],
+  ["other", "elsewhere"],
+]);
+const alive = ["root", "k1", "g1", "g2", "other"];
+const order = treeLeafFirst(tree, alive, "root");
+check("由葉往根、root 最後", JSON.stringify(order) === '["g1","k1","g2","root"]');
+check("穿過已關閉的中間節點找到孫 session", order.includes("g2") && !order.includes("k2"));
+check("不相干的 session 不在樹裡", !order.includes("other"));
+check("沒有子 session 時只有 root", JSON.stringify(treeLeafFirst(tree, alive, "other")) === '["other"]');
+check("root 已關閉時只回傳存活的子孫", JSON.stringify(treeLeafFirst(tree, ["g2"], "k2")) === '["g2"]');
+const cyclic = new Map([["x", "y"], ["y", "x"]]);
+check("成環不會無窮迴圈", treeLeafFirst(cyclic, ["x", "y"], "x").length === 2);
+check("呼叫者移到最後", JSON.stringify(moveToEnd(["g1", "k1", "root"], "k1")) === '["g1","root","k1"]');
+check("呼叫者不在其中時不變", JSON.stringify(moveToEnd(["a", "b"], "z")) === '["a","b"]');
+
+// new --command / --prompt
+const l = launcherForCommand("  claude --model opus ");
+check("臨時 launcher 以第一個字當標題", l.label === "claude" && l.command === "  claude --model opus " && l.profileId === null);
+check("只認 7501 的 idle", isReadyForFirstMessage({ state: "idle" }));
+check(
+  "blocked（trust 對話框）、working、沒有回報都不算就緒",
+  !isReadyForFirstMessage({ state: "blocked", kind: "approval" }) &&
+    !isReadyForFirstMessage({ state: "working" }) &&
+    !isReadyForFirstMessage(undefined),
+);
 
 console.log(`ctl-names: ${passed} checks passed`);

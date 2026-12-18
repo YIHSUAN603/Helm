@@ -24,15 +24,18 @@ import { checkApprovalState } from "./authorize";
 import { findLauncher, findWorkspace } from "./lookup";
 import { notFoundFailure } from "./resolveTarget";
 import { toPublicSession, type PublicSession } from "./sessionView";
-import { matchesWait } from "./waitFor";
+import { evaluateChildren, matchesWait, type WaitView } from "./waitFor";
 import { sendAuditEntry } from "./auditFormat";
 import { recordCtlAudit } from "./audit";
 import { nameTakenFailure } from "./names";
-import { childrenOf } from "./lineage";
+import { childrenOf, moveToEnd, treeLeafFirst } from "./lineage";
+import { launcherForCommand, PROMPT_TIMEOUT_DEFAULT_MS } from "./firstMessage";
+import { startFirstMessageJob } from "./firstMessageJob";
 import {
   currentInfluence,
   currentNames,
   currentSpawnedBy,
+  firstMessageOf,
   nameOf,
   onCtlRuntimeChange,
   promptSeqOf,
@@ -70,6 +73,7 @@ function viewOf(s: Session): PublicSession {
     promptSeq: promptSeqOf(s.id),
     name: nameOf(s.id),
     spawnedBy: spawnedByOf(s.id),
+    firstMessage: firstMessageOf(s.id),
   });
 }
 
@@ -104,7 +108,9 @@ async function execute(callerId: string, cmd: unknown, args: unknown): Promise<C
   if (!pre.ok) return fail(pre.failure);
   const { req, targetId } = pre;
 
-  if (req.cmd === "wait") return runWait(req, targetId!, pre.gone);
+  if (req.cmd === "wait") {
+    return "children" in req ? runWaitChildren(req, callerId) : runWait(req, targetId!, pre.gone);
+  }
   if (req.cmd === "list") return runList(req.workspace, req.children, callerId);
   if (req.cmd === "workspaces") {
     return ok({
@@ -146,19 +152,8 @@ async function execute(callerId: string, cmd: unknown, args: unknown): Promise<C
         target: { id: target.id, title: target.title },
       });
       return ok({});
-    case "close": {
-      // 先記名稱再關：close @self 時呼叫者就是 target，關掉之後就查不到了。
-      const caller = callerTitle(callerId);
-      // 和側欄 / pane 標題列的關閉鈕同一條路徑：移出 store → Pane 卸載 →
-      // Terminal cleanup 呼叫 ptyKill，PTY 確實被結束。
-      useSessionStore.getState().closeSession(target.id);
-      recordCtlAudit({
-        action: "close",
-        callerTitle: caller,
-        target: { id: target.id, title: target.title },
-      });
-      return ok({});
-    }
+    case "close":
+      return runClose(target, req.tree, callerId);
     case "approve":
     case "reject": {
       const blocked = checkApprovalState(target, req.seq, promptSeqOf(target.id));
@@ -205,7 +200,10 @@ async function runNew(req: Extract<CtlRequest, { cmd: "new" }>, callerId: string
     // 與資料夾都套錯。呼叫者不在時才退回 UI 的規則（聚焦的 workspace）。
     workspaceId = findSession(callerId)?.workspaceId;
   }
-  const launcher = resolveLauncher(req.launcher);
+  const launcher: ReturnType<typeof resolveLauncher> =
+    req.command !== undefined
+      ? { ok: true, launcher: launcherForCommand(req.command) }
+      : resolveLauncher(req.launcher);
   if (!launcher.ok) return fail(launcher.failure);
   if (req.cwd !== undefined && !(await dirExists(req.cwd))) {
     // 不像還原流程那樣退回 $HOME：腳本應該明確失敗，而不是讓 agent 在錯的 repo 啟動。
@@ -228,7 +226,10 @@ async function runNew(req: Extract<CtlRequest, { cmd: "new" }>, callerId: string
     callerTitle: callerTitle(callerId),
     target: { id, title: findSession(id)?.title ?? id.slice(0, 8) },
   });
-  return ok({ id, name: req.name ?? null });
+  if (req.prompt !== undefined) {
+    startFirstMessageJob(callerId, id, req.prompt, req.promptTimeoutMs ?? PROMPT_TIMEOUT_DEFAULT_MS);
+  }
+  return ok({ id, name: req.name ?? null, firstMessage: firstMessageOf(id) });
 }
 
 function runSplit(
@@ -277,23 +278,49 @@ async function runSend(
 }
 
 /**
- * 長輪詢：條件成立或 pollMs 到期時回覆（到期回 matched:false，CLI 帶同一個
- * after 續等）。session 消失時 exit / finished 算成立，其他條件回 gone。
+ * 關閉 session（和側欄 / pane 標題列的關閉鈕同一條路徑：移出 store → Pane 卸載 →
+ * Terminal cleanup 呼叫 ptyKill，PTY 確實被結束）。tree 時連同子孫由葉往根關，
+ * 呼叫者若在其中就最後關 —— 先關掉自己，後面的就關不完了（§12.3 ③）。
  */
-function runWait(
-  req: Extract<CtlRequest, { cmd: "wait" }>,
-  targetId: string,
-  goneAtStart: boolean,
-): Promise<CtlResponse> {
-  const endsOnGone = req.until === "exit" || req.until === "finished";
-  const goneResponse = (seq: number): CtlResponse =>
-    endsOnGone
-      ? ok({ matched: true, session: null, stateSeq: seq })
-      : fail({ code: "gone", message: `Session ${req.target} has been closed` });
-  if (goneAtStart) return Promise.resolve(goneResponse(0));
+function runClose(target: Session, tree: boolean, callerId: string): CtlResponse {
+  // 先記名稱再關：close @self 時呼叫者就是 target，關掉之後就查不到了。
+  const caller = callerTitle(callerId);
+  const alive = useSessionStore.getState().sessions.map((s) => s.id);
+  const order = tree
+    ? moveToEnd(treeLeafFirst(currentSpawnedBy(), alive, target.id), callerId)
+    : [target.id];
+  const closed: string[] = [];
+  for (const id of order) {
+    const sess = findSession(id);
+    if (!sess) continue;
+    useSessionStore.getState().closeSession(id);
+    closed.push(id);
+    recordCtlAudit({ action: "close", callerTitle: caller, target: { id, title: sess.title } });
+  }
+  return ok({ closed });
+}
 
+function waitViewOf(s: Session): WaitView {
+  const book = stateBookOf(s.id);
+  return {
+    state: s.agentState,
+    stateSeq: book.seq,
+    lastEntered: book.lastEntered,
+    exited: s.status === "exited",
+    firstMessage: firstMessageOf(s.id),
+  };
+}
+
+/**
+ * 長輪詢的共用骨架：每次執行期記帳更新時呼叫 `check`，回傳非 null 就以它回覆；
+ * pollMs 到期時以 `onTimeout()` 回覆。check 丟出的例外轉成 internal。
+ */
+function longPoll(
+  pollMs: number,
+  check: () => CtlResponse | null,
+  onTimeout: () => CtlResponse,
+): Promise<CtlResponse> {
   return new Promise((resolve) => {
-    let lastSeq = stateBookOf(targetId).seq;
     let settled = false;
     let unsubscribe: (() => void) | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -305,41 +332,122 @@ function runWait(
       unsubscribe?.();
       resolve(response);
     };
-
-    const check = () => {
+    const run = (fn: () => CtlResponse | null) => {
       try {
-        const sess = findSession(targetId);
-        if (!sess) {
-          finish(goneResponse(lastSeq));
-          return;
-        }
-        const book = stateBookOf(targetId);
-        lastSeq = book.seq;
-        const view = {
-          state: sess.agentState,
-          stateSeq: book.seq,
-          lastEntered: book.lastEntered,
-          exited: sess.status === "exited",
-        };
-        if (matchesWait(req.until, view, req.after)) {
-          finish(ok({ matched: true, session: viewOf(sess), stateSeq: book.seq }));
-        }
+        const response = fn();
+        if (response) finish(response);
       } catch (e) {
         finish(internal(String(e)));
       }
     };
 
-    unsubscribe = onCtlRuntimeChange(check);
-    timer = setTimeout(() => {
-      const sess = findSession(targetId);
-      if (!sess) {
-        finish(goneResponse(lastSeq));
-        return;
-      }
-      finish(ok({ matched: false, session: viewOf(sess), stateSeq: stateBookOf(targetId).seq }));
-    }, req.pollMs);
-    check();
+    unsubscribe = onCtlRuntimeChange(() => run(check));
+    timer = setTimeout(() => run(onTimeout), pollMs);
+    run(check);
   });
+}
+
+/**
+ * 長輪詢：條件成立或 pollMs 到期時回覆（到期回 matched:false，CLI 帶同一個
+ * after 續等）。session 消失時 exit / finished 算成立，其他條件回 gone。
+ */
+function runWait(
+  req: Extract<CtlRequest, { cmd: "wait"; target: string }>,
+  targetId: string,
+  goneAtStart: boolean,
+): Promise<CtlResponse> {
+  const endsOnGone = req.until === "exit" || req.until === "finished";
+  const goneResponse = (seq: number): CtlResponse =>
+    endsOnGone
+      ? ok({ matched: true, session: null, stateSeq: seq })
+      : fail({ code: "gone", message: `Session ${req.target} has been closed` });
+  if (goneAtStart) return Promise.resolve(goneResponse(0));
+
+  let lastSeq = stateBookOf(targetId).seq;
+  return longPoll(
+    req.pollMs,
+    () => {
+      const sess = findSession(targetId);
+      if (!sess) return goneResponse(lastSeq);
+      const view = waitViewOf(sess);
+      lastSeq = view.stateSeq;
+      return matchesWait(req.until, view, req.after)
+        ? ok({ matched: true, session: viewOf(sess), stateSeq: view.stateSeq })
+        : null;
+    },
+    () => {
+      const sess = findSession(targetId);
+      if (!sess) return goneResponse(lastSeq);
+      return ok({ matched: false, session: viewOf(sess), stateSeq: stateBookOf(targetId).seq });
+    },
+  );
+}
+
+/**
+ * `wait --children`（§12.3 ③）。子 session 的範圍：第一次輪詢（沒有 after）取
+ * 呼叫者此刻的子 session；之後以 CLI 帶回的 after 表的鍵為準，只保留確實是呼叫者
+ * 開出來的（after 表由腳本端傳來，不能拿它去等別人的 session —— 雖然 wait 本來就
+ * 是唯讀，但「我的子 session」這個語意不能被一張表改掉）。
+ *
+ * 回傳 stateSeqs：第一次輪詢時各子 session 的 seq，CLI 在之後每次輪詢原樣帶回。
+ */
+function runWaitChildren(
+  req: Extract<CtlRequest, { cmd: "wait"; children: "any" | "all" }>,
+  callerId: string,
+): Promise<CtlResponse> {
+  const spawnedBy = currentSpawnedBy();
+  const snapshot =
+    req.after !== undefined
+      ? Object.keys(req.after).filter((id) => spawnedBy.get(id) === callerId)
+      : childrenOf(spawnedBy, useSessionStore.getState().sessions.map((s) => s.id), callerId);
+  if (snapshot.length === 0) {
+    return Promise.resolve(
+      fail({ code: "not_found", message: "This session has no child sessions to wait for" }),
+    );
+  }
+  const stateSeqs: Record<string, number> =
+    req.after !== undefined
+      ? Object.fromEntries(snapshot.map((id) => [id, req.after![id]]))
+      : Object.fromEntries(snapshot.map((id) => [id, stateBookOf(id).seq]));
+
+  const evaluate = () => {
+    const views = new Map<string, WaitView>();
+    const sessions = new Map<string, Session>();
+    for (const id of snapshot) {
+      const sess = findSession(id);
+      if (!sess) continue;
+      sessions.set(id, sess);
+      views.set(id, waitViewOf(sess));
+    }
+    const verdict = evaluateChildren(req.until, req.children, snapshot, views, req.after);
+    return { verdict, sessions };
+  };
+  const response = (matched: boolean, v: ReturnType<typeof evaluate>): CtlResponse =>
+    ok({
+      matched,
+      changed: v.verdict.matchedIds.map((id) => viewOf(v.sessions.get(id)!)),
+      gone: v.verdict.goneIds,
+      stateSeqs,
+    });
+
+  return longPoll(
+    req.pollMs,
+    () => {
+      const v = evaluate();
+      if (v.verdict.matched) return response(true, v);
+      if (v.verdict.impossible) {
+        return fail({
+          code: "gone",
+          message:
+            req.children === "all"
+              ? "A child session was closed before reaching the state"
+              : "Every child session was closed before reaching the state",
+        });
+      }
+      return null;
+    },
+    () => response(false, evaluate()),
+  );
 }
 
 /** 處理一個 `ctl://request`，保證回覆（除非 payload 連 reqId 都沒有，那就無從回起）。 */
