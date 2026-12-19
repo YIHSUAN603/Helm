@@ -5,9 +5,164 @@ from playwright.sync_api import expect, sync_playwright
 from test_compact_ui import mock_module
 
 
+# Stateful git mock for the keyboard-only suites: three unstaged files, and
+# stage / commit calls are recorded on `window`.
+KEYBOARD_GIT = r"""
+    const worktree = (path, branch, isMain) => ({
+      path, branch, isMain, bare: false, locked: false, detached: false, prunable: false,
+    });
+    const staged = new Set();
+    const paths = ['src/a.ts', 'src/b.ts', 'src/c.ts'];
+    export async function gitWorktrees(baseDir) {
+      return {
+        status: 'ok', currentRoot: baseDir, primaryBranch: 'main',
+        worktrees: [worktree('/project', 'feature/ui', true)],
+        branches: ['feature/ui', 'main'],
+      };
+    }
+    export async function gitWorktreeStatus(baseDir) {
+      return {
+        status: 'ok', repoRoot: baseDir,
+        files: paths.map(path => staged.has(path)
+          ? { path, op: 'modified', staged: 'modified' }
+          : { path, op: 'modified', unstaged: 'modified' }),
+      };
+    }
+    export async function gitDiffFile({ baseDir, path, scope }) {
+      return {
+        status: 'ok', path, truncated: false,
+        patch: '@@ -1,3 +1,3 @@\n ctx\n-old ' + path + '\n+new ' + path + ' ' + scope + '\n',
+      };
+    }
+    export async function gitStageFile(baseDir, path, stage) {
+      (window.stageCalls ??= []).push([baseDir, path, stage]);
+      if (stage) staged.add(path); else staged.delete(path);
+    }
+    export async function gitCommitStaged(baseDir, message, branch) {
+      (window.commitCalls ??= []).push([baseDir, message, branch]);
+      staged.clear();
+    }
+    export async function gitSwitchBranch() {}
+"""
+
+
+def keyboard_page(browser):
+    _, page = fresh_page(browser, width=1100, height=700)
+    mock_module(page, "git", KEYBOARD_GIT)
+    boot(page)
+    page.evaluate("""async () => {
+      const { useSessionStore, focusedWorkspaceId } = await import('/src/store/sessions.ts');
+      const { useWorkspaceStore } = await import('/src/store/workspaces.ts');
+      useWorkspaceStore.getState().setWorkspaceFolder(
+        focusedWorkspaceId(useSessionStore.getState()), '/project',
+      );
+    }""")
+    return page
+
+
+def prefix_f(page) -> None:
+    page.keyboard.press("Control+a")
+    page.keyboard.press("f")
+    page.wait_for_timeout(300)
+
+
+def in_panel(page) -> bool:
+    return page.evaluate(
+        "Boolean(document.activeElement?.closest('[data-focus-region=\"files\"]'))"
+    )
+
+
+def keyboard_flow(browser) -> None:
+    """Every step of stage -> diff -> commit is reachable without the mouse."""
+    page = keyboard_page(browser)
+    panel = page.locator("#workspace-changes")
+    unstaged = panel.get_by_role("region", name="未暫存").locator(".file-row")
+    staged = panel.get_by_role("region", name="已暫存").locator(".file-row")
+    diff = page.get_by_role("dialog", name="檔案差異")
+
+    prefix_f(page)
+    expect(panel).to_be_visible()
+    expect(unstaged).to_have_count(3)
+    assert in_panel(page)
+
+    # The region entry is the worktree picker; Tab reaches the first file row,
+    # after which j/k move within the list.
+    active = lambda: page.evaluate("document.activeElement?.getAttribute('aria-label') || ''")
+    for _ in range(12):
+        if "src/a.ts" in active():
+            break
+        page.keyboard.press("Tab")
+    expect(unstaged.nth(0)).to_be_focused()
+    page.keyboard.press("j")
+    expect(unstaged.nth(1)).to_be_focused()
+    page.keyboard.press("k")
+    expect(unstaged.nth(0)).to_be_focused()
+    page.keyboard.press("j")
+
+    # `s` stages b.ts; focus stays in the unstaged section on the next row (c.ts).
+    page.keyboard.press("s")
+    expect(staged).to_have_count(1)
+    assert page.evaluate("window.stageCalls") == [["/project", "src/b.ts", True]]
+    expect(unstaged).to_have_count(2)
+    expect(unstaged.nth(1)).to_be_focused()
+    assert "src/c.ts" in active()
+
+    # Enter opens the diff; j and ] act inside it.
+    page.keyboard.press("Enter")
+    expect(diff).to_be_visible()
+    expect(diff).to_contain_text("new src/c.ts unstaged")
+    page.keyboard.press("j")
+    expect(diff).to_be_visible()
+    page.keyboard.press("[")
+    expect(diff).to_contain_text("new src/a.ts unstaged")
+    page.keyboard.press("]")
+    expect(diff).to_contain_text("new src/c.ts unstaged")
+    page.keyboard.press("Escape")
+    expect(diff).to_have_count(0)
+    assert in_panel(page)
+
+    # `c` focuses the message box; Ctrl+Enter commits; Esc returns to the list.
+    expect(unstaged.nth(1)).to_be_focused()
+    page.keyboard.press("c")
+    message = panel.get_by_label("提交訊息")
+    expect(message).to_be_focused()
+    page.keyboard.type("keyboard commit")
+    page.keyboard.press("Control+Enter")
+    expect(message).to_have_value("")
+    assert page.evaluate("window.commitCalls") == [["/project", "keyboard commit", "feature/ui"]]
+    page.keyboard.press("Escape")
+    assert in_panel(page) and not message.evaluate("el => el === document.activeElement")
+    expect(panel).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(panel).to_have_count(0)
+
+
+def prefix_f_three_step(browser) -> None:
+    """Ctrl+A f: open+focus, then focus-only, then close."""
+    page = keyboard_page(browser)
+    panel = page.locator("#workspace-changes")
+    expect(panel).to_have_count(0)
+    prefix_f(page)
+    expect(panel).to_be_visible()
+    assert in_panel(page)
+
+    # Focus leaves the panel (back to the terminal): the panel stays, f only focuses.
+    page.evaluate("document.activeElement?.blur()")
+    page.locator(".session-item.active").focus()
+    assert not in_panel(page)
+    prefix_f(page)
+    expect(panel).to_be_visible()
+    assert in_panel(page)
+
+    prefix_f(page)
+    expect(panel).to_have_count(0)
+
+
 def main() -> int:
     with dev_server(), sync_playwright() as p:
         browser = p.chromium.launch()
+        keyboard_flow(browser)
+        prefix_f_three_step(browser)
         _, page = fresh_page(browser, width=800, height=600)
         mock_module(page, "git", r"""
             const worktree = (path, branch, isMain) => ({
