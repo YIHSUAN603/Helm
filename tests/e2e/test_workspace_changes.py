@@ -47,7 +47,7 @@ def main() -> int:
             }""", folder)
 
         set_folder("/project")
-        expect(toggle).to_have_accessible_name("變更 (2)")
+        expect(toggle).to_have_accessible_name("Git（2 個變更）")
         rows = panel.locator(".file-row")
         expect(rows).to_have_count(2)
         rows.first.focus()
@@ -64,10 +64,11 @@ def main() -> int:
         page.evaluate("window.cleanRepo = true")
         panel.get_by_role("button", name="重新整理 Git 變更").click()
         expect(panel.get_by_role("status")).to_have_text("Git 工作樹目前沒有變更。")
-        expect(toggle).to_have_accessible_name("變更 (0)")
+        expect(toggle).to_have_accessible_name("Git")
+        expect(toggle.locator(".tb-files-count")).to_have_count(0)
         set_folder("/other")
         expect(panel.get_by_role("status")).to_have_text("這個資料夾不在 Git 儲存庫內。")
-        expect(toggle).to_have_accessible_name("檔案變更")
+        expect(toggle).to_have_accessible_name("Git")
         browser.close()
     return 0
 

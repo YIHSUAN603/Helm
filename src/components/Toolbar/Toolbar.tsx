@@ -1,27 +1,23 @@
 import { useEffect, useState } from "react";
 import { codexPlanUsage } from "../../ipc/codexUsage";
-// 頂部工具列：左側是全局艦隊狀態 chips（誰在跑/誰在等你，點擊輪替跳轉），
-// 右側顯示聚焦 session 的 Agent 方案額度與用量，變更計數限縮在聚焦 workspace。
 import { useShallow } from "zustand/react/shallow";
 import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
-import { FLEET_STATES, fleetCounts, type FleetState } from "../../store/fleet";
-import { activateNextInFleetState } from "../../commands/actions";
 import { useNotificationsStore } from "../../store/notifications";
 import { unreadCount } from "../../store/notificationCenter";
 import { useUiStore } from "../../store/ui";
-import { installPendingUpdate, useUpdateStore } from "../../store/update";
-import {
-  workspaceChangedFileCount,
-} from "../../store/workspaceGroups";
+import { useUpdateStore } from "../../store/update";
+import { workspaceChangedFileCount } from "../../store/workspaceGroups";
 import type { PlanUsage } from "../../agents/hookEvents";
 import { useT } from "../../i18n";
 import { CompanionDeck } from "../Companion/CompanionDeck";
 import { useWorkspaceChanges } from "../ChangedFilesPanel/WorkspaceChanges";
 import { fmtResetTime } from "./resetTime";
+import { FleetStatus } from "./FleetStatus";
 import { ToolbarDisclosure } from "./ToolbarDisclosure";
 import "./Toolbar.css";
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
+const USAGE_WARNING_PERCENT = 25;
 
 function fmtNum(n?: number): string {
   return n === undefined ? "—" : n.toLocaleString();
@@ -30,7 +26,7 @@ function fmtNum(n?: number): string {
 // meter 顏色門檻：剩餘 ≤10% 紅、≤25% 黃、其餘綠（CSS 依 data-level 上色）。
 function meterLevel(percent: number): "ok" | "warn" | "low" {
   if (percent <= 10) return "low";
-  if (percent <= 25) return "warn";
+  if (percent <= USAGE_WARNING_PERCENT) return "warn";
   return "ok";
 }
 
@@ -64,13 +60,6 @@ function UsageMeter({
   );
 }
 
-const FLEET_LABEL_KEY: Record<FleetState, string> = {
-  busy: "toolbar.fleetBusy",
-  waiting: "toolbar.fleetWaiting",
-  error: "toolbar.fleetError",
-  done: "toolbar.fleetDone",
-};
-
 export function Toolbar() {
   const t = useT();
   const filesOpen = useUiStore((s) => s.filesOpen);
@@ -85,24 +74,19 @@ export function Toolbar() {
   const updatePhase = useUpdateStore((s) => s.phase);
   const updateVersion = useUpdateStore((s) => s.version);
   const updateDismissed = useUpdateStore((s) => s.dismissed);
-  const dismissUpdate = useUpdateStore((s) => s.dismiss);
-
-  // 窄訂閱（值/引用沒變就不重繪）：fleet/變更數是 primitive；active 只投影
-  // 工具列實際顯示的欄位（shallow 比對擋掉無關 tick）。
-  const fleet = useSessionStore(useShallow((s) => fleetCounts(s.sessions)));
-  const sessionCount = useSessionStore((s) => s.sessions.length);
   const claudeUsage = useSessionStore((s) => s.accountPlanUsage);
   const agentChangedCount = useSessionStore((s) =>
     workspaceChangedFileCount(s.sessions, focusedWorkspaceId(s)),
   );
   const changedCount = gitChanges?.status === "ok"
     ? gitChanges.files.length
-    : agentChangedCount || undefined;
+    : agentChangedCount;
   const active = useSessionStore(
     useShallow((s) => {
       const a = s.sessions.find((x) => x.id === s.activeId);
       return (
         a && {
+          id: a.id,
           agentId: a.agentId,
           agentLabel: a.agentLabel,
           tokensIn: a.tokensIn,
@@ -133,109 +117,88 @@ export function Toolbar() {
   if (active?.agentId === "claude-code") planUsage = claudeUsage;
   else if (active?.agentId === "codex") planUsage = codexUsage;
   const agentLabel = active?.agentLabel ?? t("toolbar.defaultAgent");
-  const overviewStates = FLEET_STATES.filter((state) => state !== "waiting" && fleet[state] > 0);
-  const compactUsage = active?.contextLeftPercent !== undefined
-    ? t("toolbar.contextCompact", { percent: Math.round(active.contextLeftPercent) })
-    : planUsage?.fiveHourLeftPercent !== undefined
-      ? t("toolbar.planUsage5h", { percent: Math.round(planUsage.fiveHourLeftPercent) })
-      : planUsage?.sevenDayLeftPercent !== undefined
-        ? t("toolbar.planUsageWeek", { percent: Math.round(planUsage.sevenDayLeftPercent) })
-        : undefined;
+  const usageWarning = [
+    { key: "toolbar.contextCompact", percent: active?.contextLeftPercent },
+    { key: "toolbar.planUsage5h", percent: planUsage?.fiveHourLeftPercent },
+    { key: "toolbar.planUsageWeek", percent: planUsage?.sevenDayLeftPercent },
+  ]
+    .filter((metric): metric is { key: string; percent: number } =>
+      metric.percent !== undefined && metric.percent <= USAGE_WARNING_PERCENT,
+    )
+    .sort((a, b) => a.percent - b.percent)[0];
+  const warningLabel = usageWarning
+    ? t(usageWarning.key, { percent: Math.round(usageWarning.percent) })
+    : undefined;
+  const usageLabel = t("toolbar.agentUsage", { agent: agentLabel });
+  const hasTokens = active?.tokensIn !== undefined || active?.tokensOut !== undefined;
+  const hasUsage = hasTokens || active?.contextLeftPercent !== undefined ||
+    planUsage?.fiveHourLeftPercent !== undefined || planUsage?.sevenDayLeftPercent !== undefined;
+  const updateAvailable = updatePhase === "available" && !updateDismissed;
+  const updateInProgress = updatePhase === "downloading" || updatePhase === "relaunching";
+  const updateLabel = t(`update.${updatePhase}`, { version: updateVersion ?? "" });
+  const notificationLabel = unread > 0
+    ? t("toolbar.notificationsUnread", { count: unread })
+    : t("toolbar.notifications");
 
   return (
     <div className="toolbar" data-focus-region="toolbar">
       {/* 側欄的「隱藏」入口在側欄自身右緣（«）；帶回的入口放工具列最左端
           （側欄原本的位置），只在隱藏時顯示。 */}
       {sidebarHidden && (
-        <button className="tb-files" onClick={toggleSidebar} title={t("toolbar.showSidebar")}>
+        <button
+          type="button"
+          className="tb-files"
+          onClick={toggleSidebar}
+          title={t("toolbar.showSidebar")}
+          aria-label={t("toolbar.showSidebar")}
+        >
           ☰
         </button>
       )}
 
-      <div className="tb-fleet">
-        <span className="tb-fleet-count">
-          {t("toolbar.fleetSessions", { count: sessionCount })}
-        </span>
-        {overviewStates.length + fleet.waiting > 0 && <span className="tb-divider" />}
-        {fleet.waiting > 0 && (
-          <button
-            className="tb-chip"
-            data-state="waiting"
-            title={t("toolbar.fleetJump")}
-            aria-label={t("toolbar.fleetWaiting", { count: fleet.waiting })}
-            onClick={() => activateNextInFleetState("waiting")}
-          >
-            <span className="tb-chip-dot" />
-            <span className="tb-waiting-label">{t("toolbar.fleetWaiting", { count: fleet.waiting })}</span>
-            <span className="tb-waiting-count" aria-hidden="true">{fleet.waiting}</span>
-          </button>
-        )}
-        {overviewStates.length > 0 && (
-          <ToolbarDisclosure
-            className="tb-fleet-overview"
-            label={t("toolbar.fleetOverview")}
-            summary="⋯"
-          >
-            {overviewStates.map((st) => (
-              <button
-                key={st}
-                className="tb-chip"
-                data-state={st}
-                title={t("toolbar.fleetJump")}
-                onClick={() => activateNextInFleetState(st)}
-              >
-                <span className="tb-chip-dot" />
-                {t(FLEET_LABEL_KEY[st], { count: fleet[st] })}
-              </button>
-            ))}
-          </ToolbarDisclosure>
-        )}
-      </div>
+      <FleetStatus />
 
       {/* 解鎖前就是一般的 spacer；解鎖後寵物在這片空白裡活動。 */}
       <CompanionDeck />
 
-      {updatePhase === "available" && !updateDismissed && (
-        <div className="tb-update-banner">
-          <span>{t("update.available", { version: updateVersion ?? "" })}</span>
-          <button className="tb-update-install" onClick={() => void installPendingUpdate()}>
-            {t("update.installNow")}
-          </button>
-          <button className="tb-update-later" onClick={dismissUpdate}>
-            {t("update.later")}
-          </button>
-          <button
-            className="tb-update-compact tb-files"
-            title={t("update.available", { version: updateVersion ?? "" })}
-            aria-label={t("update.available", { version: updateVersion ?? "" })}
-            onClick={() => openSettingsTab("about")}
-          >
-            ↑
-          </button>
-        </div>
+      {updateAvailable && (
+        <button
+          type="button"
+          className="tb-files tb-update"
+          title={updateLabel}
+          aria-label={updateLabel}
+          onClick={() => openSettingsTab("about")}
+        >
+          <span aria-hidden="true">↑</span>
+          <span className="tb-update-label">{t("toolbar.updateAvailable")}</span>
+        </button>
       )}
 
-      {(updatePhase === "downloading" || updatePhase === "relaunching") && (
-        <span className="tb-update" title={t(`update.${updatePhase}`, { version: updateVersion ?? "" })}>
-          {t(`update.${updatePhase}`, { version: updateVersion ?? "" })}
+      {updateInProgress && (
+        <span className="tb-update tb-update-progress" title={updateLabel} role="status" aria-label={updateLabel}>
+          <span aria-hidden="true">↑</span>
+          <span className="tb-update-label" aria-hidden="true">{updateLabel}</span>
         </span>
       )}
 
       {active?.agentId && (
         <ToolbarDisclosure
-          key={active.agentId}
+          key={active.id}
           className="tb-usage"
-          title={agentLabel}
-          label={t("toolbar.agentUsage", { agent: agentLabel })}
+          label={warningLabel ? `${usageLabel} · ${warningLabel}` : usageLabel}
           summary={(
             <>
               <span className="tb-usage-short">{agentLabel}</span>
-              {compactUsage && <span className="tb-usage-percent">{compactUsage}</span>}
+              {usageWarning && (
+                <span className="tb-usage-percent" data-level={meterLevel(usageWarning.percent)}>
+                  <span className="tb-usage-warning">{warningLabel}</span>
+                  <span className="tb-usage-warning-short">{Math.round(usageWarning.percent)}%</span>
+                </span>
+              )}
               <span aria-hidden="true">▾</span>
             </>
           )}
         >
-          <span className="tb-agent">{agentLabel}</span>
           {planUsage?.fiveHourLeftPercent !== undefined && (
             <UsageMeter
               text={t("toolbar.planUsage5h", { percent: Math.round(planUsage.fiveHourLeftPercent) })}
@@ -252,42 +215,54 @@ export function Toolbar() {
               t={t}
             />
           )}
-          {active.contextLeftPercent !== undefined ? (
+          {active.contextLeftPercent !== undefined && (
             <span className="tb-mono" title={t("toolbar.contextLeft")}>
               {t("toolbar.contextLeftValue", { percent: active.contextLeftPercent })}
             </span>
-          ) : (
-            <span className="tb-mono" title={t("toolbar.tokens")}>
-              ↑{fmtNum(active.tokensIn)} ↓{fmtNum(active.tokensOut)}
+          )}
+          {hasTokens && (
+            <span className="tb-usage-row">
+              <span className="tb-usage-detail">{t("toolbar.tokens")}</span>
+              <span className="tb-mono">↑{fmtNum(active.tokensIn)} ↓{fmtNum(active.tokensOut)}</span>
             </span>
           )}
+          {!hasUsage && <span className="tb-usage-detail">{t("toolbar.usageUnavailable")}</span>}
         </ToolbarDisclosure>
       )}
       <button
-        className={`tb-files ${filesOpen ? "on" : ""}`}
-        data-popover-toggle="files"
+        type="button"
+        className={`tb-files tb-git ${filesOpen ? "on" : ""}`}
         aria-expanded={filesOpen}
+        data-popover-toggle="files"
         aria-controls={filesOpen ? "workspace-changes" : undefined}
-        aria-label={changedCount === undefined ? t("files.title") : t("toolbar.changedFilesLabel", { count: changedCount })}
+        aria-label={changedCount > 0 ? t("toolbar.changedFilesLabel", { count: changedCount }) : t("toolbar.changedFilesAction")}
         onClick={toggleFiles}
         title={t("toolbar.changedFiles")}
       >
-        <span className="tb-files-symbol" aria-hidden="true">±</span>
+        <svg className="tb-files-symbol" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3">
+          <path d="M5 6v4m0-2h3a4 4 0 0 0 4-3" />
+          <circle cx="5" cy="4" r="2" />
+          <circle cx="5" cy="12" r="2" />
+          <circle cx="12" cy="3" r="2" />
+        </svg>
         <span className="tb-files-label">{t("toolbar.changedFilesAction")}</span>
-        {changedCount !== undefined && (
-          <span className="tb-files-count" data-changed={changedCount > 0} aria-hidden="true">{changedCount}</span>
+        {changedCount > 0 && (
+          <span className="tb-files-count" aria-hidden="true">{changedCount}</span>
         )}
       </button>
       <button
+        type="button"
         className={`tb-files tb-bell ${notifOpen ? "on" : ""}`}
         data-popover-toggle="notifications"
         aria-pressed={notifOpen}
-        aria-label={t("toolbar.notifications")}
+        aria-label={notificationLabel}
         onClick={toggleNotifications}
-        title={t("toolbar.notifications")}
+        title={notificationLabel}
       >
-        🔔
-        {unread > 0 && <span className="tb-bell-badge">{unread}</span>}
+        <svg className="tb-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6.5 13.5a1.6 1.6 0 0 0 3 0M8 2a3.6 3.6 0 0 1 3.6 3.6c0 3.2.8 4.2 1.4 5.4H3c.6-1.2 1.4-2.2 1.4-5.4A3.6 3.6 0 0 1 8 2Z" />
+        </svg>
+        {unread > 0 && <span className="tb-bell-dot" aria-hidden="true" />}
       </button>
     </div>
   );

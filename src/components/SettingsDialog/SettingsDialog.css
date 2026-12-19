@@ -246,15 +246,29 @@
   flex-wrap: wrap;
 }
 
-.settings-update-install {
-  border: none;
-  background: var(--c-blue);
-  color: var(--on-status);
-  font-weight: 600;
+.settings-update-install,
+.settings-update-later {
   font-size: 12px;
   padding: 4px 10px;
   border-radius: 6px;
   cursor: pointer;
+}
+
+.settings-update-install {
+  border: 1px solid transparent;
+  background: var(--c-blue);
+  color: var(--on-status);
+  font-weight: 600;
+}
+
+.settings-update-later {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+}
+
+.settings-update-later:hover {
+  background: var(--hover);
 }
 
 /* 自訂主題編輯器 */

@@ -355,10 +355,13 @@ function SettingsDialogInner() {
 
   const updatePhase = useUpdateStore((s) => s.phase);
   const updateVersion = useUpdateStore((s) => s.version);
+  const updateDismissed = useUpdateStore((s) => s.dismissed);
+  const dismissUpdate = useUpdateStore((s) => s.dismiss);
   const [appVersion, setAppVersion] = useState("");
 
   const panelRef = useRef<HTMLDivElement>(null);
   const tablistRef = useRef<HTMLDivElement>(null);
+  const updateInstallRef = useRef<HTMLButtonElement>(null);
   // 初次開啟時進入內容，之後切換分頁保留焦點在分頁列。
   useEffect(() => {
     const panel = panelRef.current;
@@ -925,11 +928,24 @@ function SettingsDialogInner() {
                   <span className="settings-update">
                     {t("update.available", { version: updateVersion ?? "" })}
                     <button
+                      ref={updateInstallRef}
                       className="settings-update-install"
                       onClick={() => void installPendingUpdate()}
                     >
                       {t("update.installNow")}
                     </button>
+                    {!updateDismissed && (
+                      <button
+                        type="button"
+                        className="settings-update-later"
+                        onClick={() => {
+                          dismissUpdate();
+                          updateInstallRef.current?.focus();
+                        }}
+                      >
+                        {t("update.later")}
+                      </button>
+                    )}
                   </span>
                 ) : (
                   <span>

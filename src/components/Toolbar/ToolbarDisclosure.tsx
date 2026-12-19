@@ -1,24 +1,22 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { handleDismissKey } from "../../focus/focusUtils";
 
-/** Content is inline at wide sizes and revealed by the button at compact sizes. */
 export function ToolbarDisclosure({
   className,
   label,
-  title,
   summary,
   children,
 }: {
   className: string;
   label: string;
-  title?: string;
   summary: ReactNode;
-  children: ReactNode;
+  children: ReactNode | ((close: () => void) => ReactNode);
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const close = () => setOpen(false);
 
   useEffect(() => {
     if (!open) return;
@@ -33,30 +31,35 @@ export function ToolbarDisclosure({
     <div
       ref={rootRef}
       className={className}
-      title={title}
-      data-open={open}
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+        // WebKit pointer clicks on buttons can blur to null before click fires.
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) close();
       }}
       onKeyDown={(e) => {
         if (open) handleDismissKey(e, () => {
-          setOpen(false);
+          close();
           buttonRef.current?.focus();
         });
       }}
     >
       <button
         ref={buttonRef}
+        type="button"
         className="tb-disclosure-toggle tb-files"
         aria-label={label}
         aria-controls={id}
         aria-expanded={open}
         title={label}
-        onClick={() => setOpen(!open)}
+        onClick={(e) => {
+          e.currentTarget.focus();
+          setOpen((previous) => !previous);
+        }}
       >
         {summary}
       </button>
-      <div className="tb-disclosure-content" id={id}>{children}</div>
+      <div className="tb-disclosure-content" id={id} hidden={!open}>
+        {typeof children === "function" ? open && children(close) : children}
+      </div>
     </div>
   );
 }

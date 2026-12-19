@@ -11,82 +11,10 @@
   color: var(--fg);
   -webkit-user-select: none;
   user-select: none;
-  /* 寬度取決於側欄寬，不是視窗寬 —— 窄化規則用 container query（檔尾）。 */
   container-type: inline-size;
   position: relative;
   z-index: 3;
   white-space: nowrap;
-}
-
-/* 艦隊狀態叢集：灰字總數 + 分隔線 + 各狀態 chip。 */
-.tb-fleet {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
-
-.tb-fleet-overview > .tb-disclosure-content {
-  display: flex;
-  gap: 8px;
-}
-
-.tb-fleet-count {
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.tb-divider {
-  width: 1px;
-  height: 14px;
-  background: var(--border);
-}
-
-.tb-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: none;
-  background: transparent;
-  color: var(--fg);
-  font-size: 11.5px;
-  min-height: 24px;
-  padding: 0 7px;
-  border-radius: 999px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.tb-chip:hover {
-  background: var(--hover);
-}
-
-.tb-chip-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-}
-
-/* 狀態色沿用 sidebar status-dot 色彙（busy 取 thinking 藍）。 */
-.tb-chip[data-state="busy"] .tb-chip-dot {
-  background: var(--c-blue);
-}
-
-.tb-chip[data-state="waiting"] .tb-chip-dot {
-  background: var(--c-peach);
-}
-
-.tb-chip[data-state="waiting"] {
-  background: color-mix(in srgb, var(--c-peach) 12%, transparent);
-}
-
-.tb-chip[data-state="error"] .tb-chip-dot {
-  background: var(--c-red);
-}
-
-.tb-chip[data-state="done"] .tb-chip-dot {
-  background: var(--c-green);
 }
 
 .tb-spacer {
@@ -94,16 +22,190 @@
   min-width: 0;
 }
 
-.tb-usage > .tb-disclosure-content {
+.tb-files {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  min-width: 28px;
+  min-height: 28px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tb-files:hover,
+.tb-files.on,
+.tb-files[aria-expanded="true"] {
+  background: var(--active);
+}
+
+.tb-files.on {
+  border-color: var(--c-blue);
+}
+
+.tb-disclosure-content {
+  position: absolute;
+  top: calc(100% + 4px);
+  width: max-content;
+  max-width: calc(100% - 16px);
+  max-height: min(420px, calc(100dvh - 56px));
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 8px;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+}
+
+.tb-fleet {
+  flex: none;
+}
+
+.tb-fleet > .tb-disclosure-content {
+  left: 8px;
+  width: 320px;
+}
+
+.tb-status-count,
+.tb-status-group h3 {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-width: 0;
-  overflow: clip;
+  gap: 5px;
+}
+
+.tb-status-count + .tb-status-count {
+  margin-left: 4px;
+}
+
+.tb-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.tb-status-count[data-state="waiting"] > .tb-status-dot,
+.tb-status-count[data-state="waiting"] .tb-status-number > span,
+.tb-status-group[data-state="waiting"] .tb-status-dot {
+  color: var(--c-peach);
+}
+
+.tb-status-count[data-state="error"] > .tb-status-dot,
+.tb-status-count[data-state="error"] .tb-status-number > span,
+.tb-status-group[data-state="error"] .tb-status-dot {
+  color: var(--c-red);
+}
+
+.tb-status-group[data-state="busy"] .tb-status-dot {
+  color: var(--c-blue);
+}
+
+.tb-status-group[data-state="done"] .tb-status-dot {
+  color: var(--c-green);
+}
+
+.tb-status-number {
+  display: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.tb-status-group + .tb-status-group {
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+  padding-top: 6px;
+}
+
+.tb-status-group h3 {
+  margin: 3px 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tb-status-group ul {
+  list-style: none;
+}
+
+.tb-session-link {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.tb-session-link > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tb-session-link small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.tb-session-link:hover,
+.tb-session-link:focus-visible {
+  background: var(--hover);
 }
 
 .tb-usage {
   min-width: 0;
+}
+
+.tb-usage > .tb-files {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.tb-usage-short {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tb-usage-percent,
+.tb-files-count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.tb-usage-percent[data-level="warn"] {
+  color: var(--c-yellow);
+}
+
+.tb-usage-percent[data-level="low"] {
+  color: var(--c-red);
+}
+
+.tb-usage-warning-short {
+  display: none;
+}
+
+.tb-usage > .tb-disclosure-content {
+  right: 8px;
+  padding: 10px;
+}
+
+.tb-usage > .tb-disclosure-content:not([hidden]) {
+  display: grid;
+  gap: 8px;
 }
 
 .tb-usage-row {
@@ -113,7 +215,12 @@
   gap: 12px;
 }
 
-/* 額度 meter：迷你進度條 + 剩餘 % 文字，data-level 決定顏色。 */
+.tb-usage-detail,
+.tb-usage-reset {
+  white-space: normal;
+  color: var(--muted);
+}
+
 .tb-meter {
   display: inline-flex;
   align-items: center;
@@ -143,246 +250,82 @@
   background: var(--c-red);
 }
 
-.tb-agent {
-  font-weight: 600;
-  color: var(--muted);
-}
-
 .tb-mono {
   font-family: "SF Mono", Menlo, monospace;
   font-variant-numeric: tabular-nums;
 }
 
-.tb-files {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+.tb-icon,
+.tb-files-symbol {
+  width: 14px;
+  height: 14px;
   flex: none;
-  min-width: 26px;
-  min-height: 26px;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--fg);
-  font-size: 11.5px;
-  padding: 3px 9px;
-  border-radius: 6px;
-  cursor: pointer;
 }
 
 .tb-files-symbol {
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1;
+  display: none;
 }
 
 .tb-files-count {
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: var(--hover);
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.tb-files-count[data-changed="true"] {
+  padding: 1px 4px;
+  border-radius: 4px;
   background: color-mix(in srgb, var(--c-blue) 16%, transparent);
   color: var(--c-blue);
 }
 
-.tb-files.on {
-  border-color: var(--c-blue);
-}
-
-.tb-files:hover,
-.tb-files.on {
-  background: var(--active);
-}
-
-/* 通知中心鈴鐺：沿用 tb-files 外觀，附未讀計數。 */
 .tb-bell {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  position: relative;
 }
 
-.tb-bell-badge {
-  min-width: 14px;
-  padding: 0 3px;
-  border-radius: 7px;
+.tb-bell-dot {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   background: var(--c-red);
-  color: var(--on-status);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 14px;
-  text-align: center;
+  box-shadow: 0 0 0 1px var(--sidebar-bg);
 }
 
 .tb-update {
-  color: var(--muted);
-  font-size: 11.5px;
+  color: var(--c-blue);
 }
 
-.tb-update-banner {
-  display: flex;
+.tb-update-progress {
+  display: inline-flex;
+  gap: 5px;
   align-items: center;
-  gap: 6px;
+  padding-inline: 4px;
   font-size: 11.5px;
 }
 
-.tb-update-install {
-  border: none;
-  background: var(--c-blue);
-  color: var(--on-status);
-  font-weight: 600;
-  font-size: 11.5px;
-  padding: 3px 9px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.tb-update-later {
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--fg);
-  font-size: 11.5px;
-  padding: 3px 9px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.tb-update-later:hover {
-  background: var(--active);
-}
-
-.tb-disclosure-toggle,
-.tb-usage-reset,
-.tb-waiting-count,
-.tb-update-compact {
-  display: none;
-}
-
-@container (max-width: 1150px) {
-  .tb-update-banner > :not(.tb-update-compact) {
+@container (max-width: 640px) {
+  .tb-update-label {
     display: none;
-  }
-
-  .tb-update-banner .tb-update-compact {
-    display: block;
-  }
-}
-
-@container (max-width: 1000px) {
-  .tb-fleet-count,
-  .tb-fleet .tb-divider {
-    display: none;
-  }
-}
-
-@container (max-width: 900px) {
-  .tb-usage > .tb-disclosure-toggle {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    max-width: min(100%, 190px);
-  }
-
-  .tb-usage-short {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .tb-usage-percent {
-    flex: none;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .tb-usage > .tb-disclosure-content {
-    display: none;
-    position: absolute;
-    top: calc(100% + 4px);
-    right: 8px;
-    width: max-content;
-    max-width: calc(100% - 16px);
-    box-sizing: border-box;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-    padding: 10px;
-    overflow: auto;
-    background: var(--sidebar-bg);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-  }
-
-  .tb-usage[data-open="true"] > .tb-disclosure-content {
-    display: flex;
-  }
-
-  .tb-usage-reset {
-    display: inline;
-    white-space: normal;
-    color: var(--muted);
-  }
-}
-
-@container (max-width: 760px) {
-  .tb-fleet-overview > .tb-disclosure-toggle {
-    display: block;
-  }
-
-  .tb-fleet-overview > .tb-disclosure-content {
-    display: none;
-    position: absolute;
-    top: calc(100% + 4px);
-    left: 8px;
-    max-width: calc(100% - 16px);
-    box-sizing: border-box;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 2px;
-    padding: 4px;
-    background: var(--sidebar-bg);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-  }
-
-  .tb-fleet-overview[data-open="true"] > .tb-disclosure-content {
-    display: flex;
   }
 
   .toolbar > .companion-deck {
-    min-width: 0;
     overflow: hidden;
   }
 }
 
 @container (max-width: 420px) {
-  .tb-waiting-label,
+  .tb-status-count > .tb-status-dot,
+  .tb-status-label,
   .tb-files-label,
-  .tb-update {
+  .tb-usage-warning {
     display: none;
   }
 
-  .tb-waiting-count {
+  .tb-status-number,
+  .tb-files-symbol,
+  .tb-usage-warning-short {
     display: inline;
   }
 
-  .tb-fleet {
-    gap: 4px;
-  }
-
-  .tb-chip,
   .tb-files {
     padding-inline: 5px;
-  }
-
-  .tb-usage-percent {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    flex: 0 1 auto;
   }
 }
 

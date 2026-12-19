@@ -41,12 +41,15 @@ def main() -> int:
         usage = page.locator(".tb-usage")
         meters = usage.locator(".tb-meter")
         activate("claude")
-        expect(usage).to_have_attribute("title", "Claude Code")
+        page.get_by_role("button", name="Claude Code 用量", exact=True).click()
         expect(meters).to_have_text(["5h 34%"])
+        expect(meters.first).to_be_visible()
 
         activate("codex")
-        expect(usage).to_have_attribute("title", "Codex")
-        expect(usage).to_contain_text("剩餘 context 63%")
+        button = page.get_by_role("button", name="Codex 用量", exact=True)
+        expect(button).to_have_text("Codex▾")
+        button.click()
+        expect(usage.get_by_text("剩餘 context 63%")).to_be_visible()
         expect(meters).to_have_count(0)
 
         page.wait_for_function("typeof window.releaseCodexUsage === 'function'")
@@ -54,7 +57,19 @@ def main() -> int:
         expect(meters).to_have_text(["5h 71%", "週 82%"])
 
         activate("claude")
-        expect(meters).to_have_text(["5h 34%"])
+        page.evaluate("""async id => {
+          const { useSessionStore } = await import('/src/store/sessions.ts');
+          useSessionStore.getState().setUsage(id, {
+            contextLeftPercent: 22,
+            planUsage: { fiveHourLeftPercent: 11, sevenDayLeftPercent: 65 },
+          });
+        }""", ids["claude"])
+        warning = page.get_by_role("button", name="Claude Code 用量 · 5h 11%")
+        expect(warning).to_contain_text("5h 11%")
+        expect(meters.first).to_be_hidden()
+        warning.click()
+        expect(meters).to_have_text(["5h 11%", "週 65%"])
+        expect(usage.get_by_text("剩餘 context 22%")).to_be_visible()
 
         activate("shell")
         expect(usage).to_have_count(0)
