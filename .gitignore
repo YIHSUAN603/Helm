@@ -35,3 +35,6 @@ __pycache__/
 # helm-ctl sidecar build output (scripts/build-ctl.mjs); Tauri's externalBin
 # naming (helm-ctl-<target-triple>) is per-machine, never commit it
 src-tauri/binaries/
+
+# tests/e2e 的 Playwright 環境（npm run test:e2e:setup 建立）
+.venv/

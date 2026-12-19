@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "build:ctl": "node scripts/build-ctl.mjs",
     "test": "node --experimental-strip-types --test \"tests/**/*.test.ts\"",
-    "test:e2e": "python tests/e2e/run_all.py",
+    "test:e2e": "node scripts/e2e.mjs",
+    "test:e2e:setup": "node scripts/e2e.mjs --setup",
     "docs:shortcuts": "node --experimental-strip-types scripts/gen-shortcut-docs.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint ."

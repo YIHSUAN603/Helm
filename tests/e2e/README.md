@@ -1,16 +1,17 @@
 # Interaction tests
 
 ```bash
+npm run test:e2e:setup    # once: .venv + pinned Playwright + Chromium
 npm run test:e2e          # all suites, one dev server
-python tests/e2e/test_sidebar_drag.py    # one suite
+.venv/bin/python tests/e2e/test_sidebar_drag.py    # one suite (Windows: .venv\Scripts\python.exe)
 ```
 
-Requires:
-
-```bash
-pip install -r tests/e2e/requirements.txt
-python -m playwright install chromium
-```
+`scripts/e2e.mjs` picks the interpreter: the repo's `.venv` if it exists,
+otherwise the first of `python3` / `python` / `py -3` on PATH. That is why the
+npm script no longer hard-codes `python` — macOS ships only `python3`, and
+Homebrew's Python refuses a global `pip install` (PEP 668), hence the venv.
+CI has no `.venv` and keeps installing `requirements.txt` into setup-python's
+interpreter, so it is unaffected.
 
 The runner starts `npm run dev` itself and tears it down on exit, or reuses a
 server already answering on :1420 — so an interactive `npm run dev` stays usable
