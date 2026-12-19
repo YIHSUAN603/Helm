@@ -387,8 +387,12 @@ function activeGroupTree(): LayoutNode | null {
 /** Jump keyboard focus into the sidebar, unhiding it first when collapsed. */
 export function focusSidebar(): void {
   const ui = useUiStore.getState();
-  if (ui.sidebarHidden) ui.setSidebarHidden(false);
-  requestAnimationFrame(() => focusRegion("sidebar"));
+  if (ui.sidebarHidden) {
+    ui.setSidebarHidden(false);
+    requestAnimationFrame(() => focusRegion("sidebar"));
+  } else {
+    focusRegion("sidebar");
+  }
 }
 
 /**

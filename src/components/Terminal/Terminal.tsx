@@ -615,12 +615,15 @@ function TerminalImpl({
     const term = termRef.current;
     const fit = fitRef.current;
     if (!term || !fit) return;
+    // Selecting a Space changes the active pane while focus stays in the sidebar.
+    // Remember that origin in case the next key moves focus before the frame.
+    const browsingSpaces = document.activeElement?.closest(".space-navigation");
     const frame = requestAnimationFrame(() => {
       try {
         fit.fit();
         const renaming = useUiStore.getState().renamingSessionId === id;
-        const browsingSpaces = document.activeElement?.closest(".space-navigation");
-        if (!renaming && !browsingSpaces) term.focus();
+        const spaceNavigationFocused = document.activeElement?.closest(".space-navigation");
+        if (!renaming && !browsingSpaces && !spaceNavigationFocused) term.focus();
       } catch {
         /* ignore */
       }

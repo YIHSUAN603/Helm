@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, type KeyboardEvent } from "react";
 import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
 import { projectSidebarSessions } from "../../store/sidebarProjection";
 import { useWorkspaceStore } from "../../store/workspaces";
@@ -10,6 +10,8 @@ import {
 import { useLayoutStore } from "../../store/layout";
 import { findTreeBySession } from "../../store/layoutTree";
 import { useUiStore } from "../../store/ui";
+import { focusActiveTerminal, focusRegion } from "../../focus/focusUtils";
+import { handleListKey, hasNonShiftModifier, listNavigationKey } from "../../focus/listNav";
 import { activateSession, newEmptyWorkspace, openFolderSession, removeWorkspace } from "../../commands/actions";
 import { pickFolder } from "../../ipc/dialog";
 import { runCommand } from "../../commands/registry";
@@ -23,6 +25,10 @@ import { SessionPeek } from "./SessionPeek";
 import { useSettingsStore } from "../../store/settings";
 import { useT } from "../../i18n";
 import "./SessionSidebar.css";
+
+const SPACE_ROW_SELECTOR = ".space-navigation-button";
+const SESSION_ROW_SELECTOR = ".session-list .session-item";
+const EMPTY_SPACE_SELECTOR = ".workspace-head .sidebar-session-create";
 
 // The provider has to wrap the aside (every row below reads the drag context),
 // but the drag controller also needs a live handle on the aside for the
@@ -71,6 +77,37 @@ function SessionSidebarBody() {
     requestAnimationFrame(() => navigation.current?.focusSpace(neighbor));
   };
 
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
+        hasNonShiftModifier(event) || !(event.target instanceof HTMLElement)) return;
+    const sidebar = event.currentTarget;
+    const sessionSelector = rows.length ? SESSION_ROW_SELECTOR : EMPTY_SPACE_SELECTOR;
+    const inSpaces = event.target.matches(SPACE_ROW_SELECTOR);
+    const inSessions = event.target.matches(sessionSelector);
+    if (!inSpaces && !inSessions) return;
+
+    const key = listNavigationKey(event.key);
+    if (key) {
+      const selector = key === "Home" || key === "End"
+        ? (inSpaces ? SPACE_ROW_SELECTOR : sessionSelector)
+        : `${SPACE_ROW_SELECTOR}, ${sessionSelector}`;
+      if (handleListKey(key, sidebar, selector)) event.preventDefault();
+    } else if (inSpaces && (event.key === "ArrowRight" || event.key === "l")) {
+      const entry = sidebar.querySelector<HTMLElement>(`${sessionSelector}[tabindex="0"]`)
+        ?? sidebar.querySelector<HTMLElement>(sessionSelector);
+      if (entry) {
+        event.preventDefault();
+        entry.focus();
+      }
+    } else if (!rows.length && inSessions && (event.key === "ArrowLeft" || event.key === "h")) {
+      event.preventDefault();
+      focusRegion("sidebar");
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      focusActiveTerminal();
+    }
+  };
+
   return (
     <>
       <aside
@@ -78,6 +115,7 @@ function SessionSidebarBody() {
         className="sidebar"
         data-focus-region="sidebar"
         style={{ width: `${sidebarWidth}px` }}
+        onKeyDown={onKeyDown}
       >
         <div className="sidebar-header">
           <span className="sidebar-spaces-title">{t("sidebar.spaces")}</span>

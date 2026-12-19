@@ -17,19 +17,24 @@ export function hasNonShiftModifier(e: ModifierStateLike): boolean {
   return Boolean(e.ctrlKey || e.altKey || e.metaKey);
 }
 
-/** Vim aliases (list items are never text inputs, so always active). */
-const VIM_ALIASES: Record<string, string> = {
-  j: "ArrowDown",
-  k: "ArrowUp",
-  g: "Home",
-  G: "End",
-};
+/** Normalize vertical list navigation, including Vim aliases. */
+export function listNavigationKey(key: string): "ArrowDown" | "ArrowUp" | "Home" | "End" | undefined {
+  switch (key) {
+    case "j":
+    case "ArrowDown":
+      return "ArrowDown";
+    case "k":
+    case "ArrowUp":
+      return "ArrowUp";
+    case "g":
+    case "Home":
+      return "Home";
+    case "G":
+    case "End":
+      return "End";
+  }
+}
 
-/**
- * Move focus among the container's items for ArrowUp/ArrowDown/Home/End
- * (vim: j/k/g/G). Returns true when the key was handled (caller should
- * preventDefault).
- */
 // compareDocumentPosition bitmasks (local so test stubs don't need a Node global).
 const POSITION_FOLLOWING = 4;
 const POSITION_PRECEDING = 2;
@@ -59,27 +64,26 @@ export function focusNearestItem(
   return true;
 }
 
+/** Move focus through a vertical list. Returns true when handled. */
 export function handleListKey(
   key: string,
   container: HTMLElement | null,
   itemSelector: string,
 ): boolean {
-  if (!container) return false;
-  key = VIM_ALIASES[key] ?? key;
+  const navigation = listNavigationKey(key);
+  if (!container || !navigation) return false;
   const items = [...container.querySelectorAll<HTMLElement>(itemSelector)];
   if (items.length === 0) return false;
   const idx = items.indexOf(document.activeElement as HTMLElement);
   let next: number;
-  if (key === "ArrowDown") {
+  if (navigation === "ArrowDown") {
     next = idx < 0 ? 0 : (idx + 1) % items.length;
-  } else if (key === "ArrowUp") {
+  } else if (navigation === "ArrowUp") {
     next = idx < 0 ? items.length - 1 : (idx - 1 + items.length) % items.length;
-  } else if (key === "Home") {
+  } else if (navigation === "Home") {
     next = 0;
-  } else if (key === "End") {
-    next = items.length - 1;
   } else {
-    return false;
+    next = items.length - 1;
   }
   items[next].focus();
   return true;

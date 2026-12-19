@@ -2,7 +2,7 @@
 // querySelectorAll / document.activeElement / focus()，以最小 stub 模擬。
 // 執行：node --experimental-strip-types tests/list-nav.test.ts
 import assert from "node:assert";
-import { focusNearestItem, handleListKey } from "../src/focus/listNav.ts";
+import { focusNearestItem, handleListKey, listNavigationKey } from "../src/focus/listNav.ts";
 
 let passed = 0;
 function check(name: string, cond: boolean) {
@@ -70,6 +70,9 @@ check("Home 聚焦第一項", handleListKey("Home", container, ".x") === true &&
 check("End 聚焦最後一項", handleListKey("End", container, ".x") === true && focused === items[2]);
 
 // vim 別名:j/k = ↓/↑,g/G = Home/End。
+check("j 和 k 是可跨清單的上下移動", listNavigationKey("j") === "ArrowDown" && listNavigationKey("k") === "ArrowUp");
+check("g 和 G 是清單內的首尾移動", listNavigationKey("g") === "Home" && listNavigationKey("G") === "End");
+check("l 不是垂直清單移動", listNavigationKey("l") === undefined);
 focused = items[0];
 check("j 移到下一項", handleListKey("j", container, ".x") === true && focused === items[1]);
 check("k 移到上一項", handleListKey("k", container, ".x") === true && focused === items[0]);

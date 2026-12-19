@@ -18,7 +18,6 @@ import {
   newEmptyWorkspace,
 } from "../../commands/actions";
 import { focusActiveTerminal, focusRegion } from "../../focus/focusUtils";
-import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 import { chooseWorkspaceFolder } from "../../commands/workspaceFolder";
 import { useT } from "../../i18n";
 import { useSidebarDragContext } from "./dragContext";
@@ -126,11 +125,6 @@ export const SessionItem = memo(function SessionItem({
       else if (action === "focus-terminal") focusActiveTerminal();
       else if (action === "move-up") moveRow(e.currentTarget, -1);
       else if (action === "move-down") moveRow(e.currentTarget, 1);
-    } else if (
-      !hasNonShiftModifier(e) &&
-      handleListKey(e.key, listRef.current, SESSION_ROW_SELECTOR)
-    ) {
-      e.preventDefault();
     }
   };
 

@@ -7,7 +7,6 @@ import {
   useState,
   type Ref,
 } from "react";
-import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 import { useT } from "../../i18n";
 import type { SidebarSession } from "../../store/sidebarProjection";
 import type { WorkspaceGroup } from "../../store/workspaceGroups";
@@ -107,11 +106,6 @@ export function SpaceNavigation({
             setFocusKey(null);
           }
         });
-      }}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229 || hasNonShiftModifier(event)) return;
-        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) &&
-            handleListKey(event.key, event.currentTarget, "button")) event.preventDefault();
       }}
     >
       {rows.map((row, index) => {

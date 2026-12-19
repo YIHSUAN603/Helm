@@ -319,13 +319,15 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | --- | --- |
 | `Ctrl+Shift+P` | Command Palette |
 
-### Terminal list
+### Space and terminal lists
 
-Bare keys only — held Ctrl / Alt / Cmd is left to the global layer and the OS.
+Use Ctrl+A g to reach the sidebar. Rename fields keep their text editing shortcuts.
 
 | Key | Action |
 | --- | --- |
-| `j · k · ↑ · ↓ · g · G` | Move focus through the terminal list |
+| `↓ · ↑ · j · k` | Move up or down across the Space and terminal lists |
+| `Home · End · g · G` | Jump to the first or last row of the focused list |
+| `→ · l` | From the Space list, focus the selected Space’s active or first terminal row. In an empty Space, focus New Terminal. |
 | `Shift+↑ · Shift+K` | Move the terminal up in its category |
 | `Shift+↓ · Shift+J` | Move the terminal down in its category |
 | `r · F2` | Rename |
@@ -334,8 +336,8 @@ Bare keys only — held Ctrl / Alt / Cmd is left to the global layer and the OS.
 | `f` | Choose a folder and open a terminal |
 | `Delete · Backspace · x` | Close terminal (asks first) |
 | `Esc` | Back to the terminal |
-| `Enter · Space` | Focus this terminal |
-| `h · ←` | Focus the Space management button |
+| `Enter · Space` | Select the focused Space, toggle the idle group, or open the focused terminal |
+| `h · ←` | Return from the terminals to the Space list |
 
 ### Panels and overlays
 

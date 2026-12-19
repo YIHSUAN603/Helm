@@ -131,10 +131,12 @@ function directSection(isMac: boolean): ShortcutSection {
   return { titleKey: "shortcut.section.direct", rows };
 }
 
-/** Bare keys acting on the focused sidebar row (see SIDEBAR_TABLE). */
+/** Bare keys acting on Space and terminal rows in the sidebar. */
 function sidebarSection(): ShortcutSection {
   const rows: ShortcutRow[] = [
-    { keys: "j · k · ↑ · ↓ · g · G", titleKey: "shortcut.sidebar.navigate" },
+    { keys: "↓ · ↑ · j · k", titleKey: "shortcut.sidebar.navigate" },
+    { keys: "Home · End · g · G", titleKey: "shortcut.sidebar.jump" },
+    { keys: "→ · l", titleKey: "shortcut.sidebar.focusSessions" },
     ...SIDEBAR_TABLE.map((b) => ({ keys: keyList(b.keys, b.shift), titleKey: b.titleKey })),
   ];
   return { titleKey: "shortcut.section.sidebar", noteKey: "shortcut.sidebarNote", rows };

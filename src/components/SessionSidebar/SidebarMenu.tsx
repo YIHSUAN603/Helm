@@ -74,8 +74,7 @@ export function SidebarMenu({
           requestAnimationFrame(() => setOpen(false));
           return;
         }
-        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) &&
-            handleListKey(event.key, menuRef.current, "[role=menuitem]")) {
+        if (handleListKey(event.key, menuRef.current, "[role=menuitem]")) {
           event.preventDefault();
           event.stopPropagation();
         }
