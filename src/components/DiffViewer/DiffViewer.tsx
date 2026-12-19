@@ -118,8 +118,18 @@ export function DiffViewer() {
 
   const onClose = () => {
     closeDiff();
-    if (filesOpen) focusRegion("files");
-    else focusActiveTerminal();
+    if (!filesOpen) {
+      focusActiveTerminal();
+      return;
+    }
+    // Return to the row the diff was showing (keyboard users keep their place);
+    // fall back to the region entry when that row is gone (e.g. just staged).
+    const rows = document.querySelectorAll<HTMLElement>(
+      '[data-focus-region="files"] .file-row[data-file-path]',
+    );
+    const row = Array.from(rows).find((el) => el.dataset.filePath === path);
+    if (row) row.focus();
+    else focusRegion("files");
   };
 
   const step = (delta: number) => {
