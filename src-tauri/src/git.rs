@@ -1,4 +1,4 @@
-// Read-only git diff for one file, for the Changed Files panel.
+// Read-only Git status and file diffs for the Changed Files panel.
 //
 // Read-only by construction: only `rev-parse`, `diff`, and `status` are ever
 // run. Untracked files get a synthesized patch rather than `git add -N`,
@@ -22,6 +22,91 @@ use std::process::{Command, Stdio};
 const PATCH_CAP: usize = 512 * 1024;
 /// A NUL byte within this many bytes means "binary" for a synthesized patch.
 const BINARY_SNIFF: usize = 8000;
+
+#[derive(serde::Serialize)]
+pub struct GitChangedFile {
+    path: String,
+    op: &'static str,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+pub enum GitChanges {
+    Ok {
+        #[serde(rename = "repoRoot")]
+        repo_root: String,
+        files: Vec<GitChangedFile>,
+    },
+    NotARepo,
+    NoGit,
+}
+
+fn parse_changed_files(out: &[u8]) -> Result<Vec<GitChangedFile>, String> {
+    out.split(|byte| *byte == 0)
+        .filter(|row| !row.is_empty())
+        .map(|row| {
+            let [index, worktree, b' ', path @ ..] = row else {
+                return Err("Invalid Git status record".into());
+            };
+            let op = match (*index, *worktree) {
+                (b'?', b'?') => "untracked",
+                (b'A' | b'D', b'A' | b'D') | (b'U', _) | (_, b'U') => "conflicted",
+                (_, b'D') | (b'D', b' ') => "deleted",
+                (b'A', _) => "added",
+                _ => "modified",
+            };
+            Ok(GitChangedFile {
+                path: String::from_utf8_lossy(path).into_owned(),
+                op,
+            })
+        })
+        .collect()
+}
+
+fn read_git_changes(base_dir: &str) -> Result<GitChanges, String> {
+    let home = crate::pty::dirs_home();
+    let dir = expand_tilde(base_dir, home.as_deref());
+    if !dir.is_dir() {
+        return Err("Git working directory is unavailable".into());
+    }
+    let root_out = match git(&dir).args(["rev-parse", "--show-toplevel"]).output() {
+        Ok(out) => out,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(GitChanges::NoGit),
+        Err(error) => return Err(format!("git failed: {error}")),
+    };
+    if !root_out.status.success() {
+        return Ok(GitChanges::NotARepo);
+    }
+    let root = String::from_utf8_lossy(&root_out.stdout);
+    let repo_root = git_output_path(&root);
+    let status = git(Path::new(repo_root))
+        .args([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ])
+        .output()
+        .map_err(|error| format!("git status failed: {error}"))?;
+    if !status.status.success() {
+        return Err(format!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&status.stderr)
+        ));
+    }
+    Ok(GitChanges::Ok {
+        repo_root: repo_root.into(),
+        files: parse_changed_files(&status.stdout)?,
+    })
+}
+
+#[tauri::command]
+pub async fn git_changed_files(base_dir: String) -> Result<GitChanges, String> {
+    tauri::async_runtime::spawn_blocking(move || read_git_changes(&base_dir))
+        .await
+        .map_err(|error| error.to_string())?
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,7 +153,17 @@ fn expand_tilde(path: &str, home: Option<&str>) -> PathBuf {
 /// None when the file lies outside the repository.
 fn to_repo_relative(root: &Path, abs: &Path) -> Option<String> {
     let rel = abs.strip_prefix(root).ok()?;
-    Some(rel.to_string_lossy().replace('\\', "/"))
+    let path = rel.to_string_lossy();
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    Some(path.into())
+}
+
+fn git_output_path(output: &str) -> &str {
+    let path = output.strip_suffix('\n').unwrap_or(output);
+    #[cfg(windows)]
+    let path = path.strip_suffix('\r').unwrap_or(path);
+    path
 }
 
 /// Cut a patch at the last newline before `cap`, reporting whether it was cut.
@@ -169,7 +264,10 @@ fn git(dir: &Path) -> Command {
         .arg(dir)
         .arg("-c")
         .arg("core.quotepath=false") // keep non-ASCII paths readable
+        .arg("-c")
+        .arg("core.fsmonitor=false")
         .arg("--no-optional-locks")
+        .arg("--literal-pathspecs")
         .stdin(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")
         // A stray variable inherited from Helm's own launch environment could
@@ -226,7 +324,12 @@ fn resolve_abs(base_dir: Option<&str>, path: &str) -> Option<PathBuf> {
     // verbatim `\\?\C:\...` form, while `git rev-parse --show-toplevel` returns
     // a plain `C:/...`. to_repo_relative's strip_prefix compares the two, so
     // leaving the prefix on makes *every* lookup report not_a_repo.
-    Some(crate::launch::strip_unc(abs.canonicalize().unwrap_or(abs)))
+    let anchor = existing_ancestor(&abs);
+    let normalized = anchor
+        .as_deref()
+        .and_then(|dir| Some(dir.canonicalize().ok()?.join(abs.strip_prefix(dir).ok()?)))
+        .unwrap_or(abs);
+    Some(crate::launch::strip_unc(normalized))
 }
 
 /// First existing ancestor of `path` — the directory to anchor git at when the
@@ -265,7 +368,7 @@ pub async fn git_diff_file(base_dir: Option<String>, path: String) -> Result<Git
     // Canonicalize git's answer too, so both sides of the strip_prefix below
     // are in the same spelling: `abs` went through canonicalize, and a
     // symlinked or 8.3-shortened checkout would otherwise disagree with it.
-    let raw_root = PathBuf::from(String::from_utf8_lossy(&root_out.stdout).trim());
+    let raw_root = PathBuf::from(git_output_path(&String::from_utf8_lossy(&root_out.stdout)));
     let root = crate::launch::strip_unc(raw_root.canonicalize().unwrap_or(raw_root));
     let Some(rel) = to_repo_relative(&root, &abs) else {
         return Ok(GitDiff::status("not_a_repo", path));
@@ -324,9 +427,17 @@ pub async fn git_diff_file(base_dir: Option<String>, path: String) -> Result<Git
     let porcelain = String::from_utf8_lossy(&status_out.stdout);
 
     if classify_porcelain(&porcelain) == "untracked" {
-        let file = std::fs::File::open(&abs).map_err(|e| format!("read file failed: {e}"))?;
-        let (capped, cut) =
-            read_untracked_patch(&rel, file).map_err(|e| format!("read file failed: {e}"))?;
+        let metadata = std::fs::symlink_metadata(&abs).map_err(|e| format!("stat failed: {e}"))?;
+        let read_error = |error| format!("read file failed: {error}");
+        let (capped, cut) = if metadata.is_symlink() {
+            let link = std::fs::read_link(&abs).map_err(read_error)?;
+            read_untracked_patch(&rel, link.to_string_lossy().as_bytes()).map_err(read_error)?
+        } else if metadata.is_file() {
+            let file = std::fs::File::open(&abs).map_err(read_error)?;
+            read_untracked_patch(&rel, file).map_err(read_error)?
+        } else {
+            return Ok(GitDiff::status("missing", rel));
+        };
         return Ok(GitDiff {
             status: "untracked".into(),
             path: rel,
@@ -349,6 +460,59 @@ pub async fn git_diff_file(base_dir: Option<String>, path: String) -> Result<Git
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_files_keep_literal_paths_and_include_index_and_worktree_edits() {
+        let rows = b"A  staged\0 M with spaces\0 D removed\0?? src/[new]...\nfile\0UU conflict\0";
+        let files = parse_changed_files(rows).unwrap();
+        let actual: Vec<_> = files.iter().map(|f| (f.op, f.path.as_str())).collect();
+        assert_eq!(
+            actual,
+            [
+                ("added", "staged"),
+                ("modified", "with spaces"),
+                ("deleted", "removed"),
+                ("untracked", "src/[new]...\nfile"),
+                ("conflicted", "conflict"),
+            ]
+        );
+        assert!(parse_changed_files(b"").unwrap().is_empty());
+    }
+
+    #[test]
+    fn changed_files_read_the_worktree_from_a_nested_directory() {
+        let dir = std::env::temp_dir().join(format!("helm-git-status-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let setup = git(&dir).args(["init", "--quiet"]).status();
+        if matches!(&setup, Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        assert!(setup.unwrap().success());
+        std::fs::write(dir.join("src/staged.txt"), "staged\n").unwrap();
+        assert!(git(&dir)
+            .args(["add", "--", "src/staged.txt"])
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(dir.join("src/[new] file.txt"), "new\n").unwrap();
+
+        let result = read_git_changes(&dir.join("src").to_string_lossy()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let GitChanges::Ok { repo_root, files } = result else {
+            panic!("expected Git changes from a nested directory");
+        };
+        assert_eq!(Path::new(&repo_root).file_name(), dir.file_name());
+        assert_eq!(files.len(), 2);
+        assert_eq!(
+            (files[0].op, files[0].path.as_str()),
+            ("added", "src/staged.txt")
+        );
+        assert_eq!(
+            (files[1].op, files[1].path.as_str()),
+            ("untracked", "src/[new] file.txt")
+        );
+    }
 
     #[test]
     fn truncate_returns_short_input_untouched() {

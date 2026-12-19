@@ -1,6 +1,23 @@
 // 前端呼叫 Rust 唯讀 git diff 的封裝層。
 import { invoke } from "@tauri-apps/api/core";
 
+export interface GitChangedFile {
+  path: string;
+  op: "added" | "modified" | "deleted" | "untracked" | "conflicted";
+}
+
+export type GitChangesResult =
+  | { status: "ok"; repoRoot: string; files: GitChangedFile[] }
+  | { status: "notARepo" | "noGit" | "error" };
+
+export async function gitChangedFiles(baseDir: string): Promise<GitChangesResult> {
+  try {
+    return await invoke<GitChangesResult>("git_changed_files", { baseDir });
+  } catch {
+    return { status: "error" };
+  }
+}
+
 /** Rust reports expected outcomes as statuses so they can be localized;
  *  "error" is added here for the rejection case only. */
 export type GitDiffStatus =

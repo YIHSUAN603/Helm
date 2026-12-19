@@ -31,6 +31,7 @@ SUITES = (
     "test_program_status",
     "test_notification_actions",
     "test_toolbar_usage",
+    "test_workspace_changes",
     "test_codex_notifications",
     "test_compact_ui",
     "test_settings",

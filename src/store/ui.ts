@@ -1,11 +1,12 @@
 // 應用層 UI 狀態（面板開關）。
 import { create } from "zustand";
 import type { ChangedFile } from "../agents/extract";
+import type { GitChangedFile } from "../ipc/git";
 
 /** Which changed file the diff viewer is showing. */
-export interface DiffTarget extends ChangedFile {
-  sessionId: string;
-}
+export type DiffTarget =
+  | (ChangedFile & { sessionId: string; repoRoot?: never; repoFiles?: never })
+  | (GitChangedFile & { repoRoot: string; repoFiles: GitChangedFile[]; sessionId?: never; source?: never });
 
 export type SidebarPendingAction =
   | { kind: "close-session"; id: string }

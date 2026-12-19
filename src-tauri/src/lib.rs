@@ -272,6 +272,7 @@ pub fn run() {
             codex_usage::codex_plan_usage,
             fonts::list_monospace_fonts,
             git::git_diff_file,
+            git::git_changed_files,
             paths::dir_exists,
             launch::launch_folder,
             notify::notify_session,

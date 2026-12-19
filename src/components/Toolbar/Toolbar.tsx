@@ -16,6 +16,7 @@ import {
 import type { PlanUsage } from "../../agents/hookEvents";
 import { useT } from "../../i18n";
 import { CompanionDeck } from "../Companion/CompanionDeck";
+import { useWorkspaceChanges } from "../ChangedFilesPanel/WorkspaceChanges";
 import { fmtResetTime } from "./resetTime";
 import { ToolbarDisclosure } from "./ToolbarDisclosure";
 import "./Toolbar.css";
@@ -73,6 +74,7 @@ const FLEET_LABEL_KEY: Record<FleetState, string> = {
 export function Toolbar() {
   const t = useT();
   const filesOpen = useUiStore((s) => s.filesOpen);
+  const { result: gitChanges } = useWorkspaceChanges();
   const toggleFiles = useUiStore((s) => s.toggleFiles);
   const sidebarHidden = useUiStore((s) => s.sidebarHidden);
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
@@ -90,9 +92,12 @@ export function Toolbar() {
   const fleet = useSessionStore(useShallow((s) => fleetCounts(s.sessions)));
   const sessionCount = useSessionStore((s) => s.sessions.length);
   const claudeUsage = useSessionStore((s) => s.accountPlanUsage);
-  const changedCount = useSessionStore((s) =>
+  const agentChangedCount = useSessionStore((s) =>
     workspaceChangedFileCount(s.sessions, focusedWorkspaceId(s)),
   );
+  const changedCount = gitChanges?.status === "ok"
+    ? gitChanges.files.length
+    : agentChangedCount || undefined;
   const active = useSessionStore(
     useShallow((s) => {
       const a = s.sessions.find((x) => x.id === s.activeId);
@@ -129,9 +134,13 @@ export function Toolbar() {
   else if (active?.agentId === "codex") planUsage = codexUsage;
   const agentLabel = active?.agentLabel ?? t("toolbar.defaultAgent");
   const overviewStates = FLEET_STATES.filter((state) => state !== "waiting" && fleet[state] > 0);
-  const compactPercent = active?.contextLeftPercent
-    ?? planUsage?.fiveHourLeftPercent
-    ?? planUsage?.sevenDayLeftPercent;
+  const compactUsage = active?.contextLeftPercent !== undefined
+    ? t("toolbar.contextCompact", { percent: Math.round(active.contextLeftPercent) })
+    : planUsage?.fiveHourLeftPercent !== undefined
+      ? t("toolbar.planUsage5h", { percent: Math.round(planUsage.fiveHourLeftPercent) })
+      : planUsage?.sevenDayLeftPercent !== undefined
+        ? t("toolbar.planUsageWeek", { percent: Math.round(planUsage.sevenDayLeftPercent) })
+        : undefined;
 
   return (
     <div className="toolbar" data-focus-region="toolbar">
@@ -221,9 +230,7 @@ export function Toolbar() {
           summary={(
             <>
               <span className="tb-usage-short">{agentLabel}</span>
-              {compactPercent !== undefined && (
-                <span className="tb-usage-percent">{Math.round(compactPercent)}%</span>
-              )}
+              {compactUsage && <span className="tb-usage-percent">{compactUsage}</span>}
               <span aria-hidden="true">▾</span>
             </>
           )}
@@ -259,13 +266,17 @@ export function Toolbar() {
       <button
         className={`tb-files ${filesOpen ? "on" : ""}`}
         data-popover-toggle="files"
-        aria-pressed={filesOpen}
-        aria-label={t("toolbar.changedFilesLabel", { count: changedCount })}
+        aria-expanded={filesOpen}
+        aria-controls={filesOpen ? "workspace-changes" : undefined}
+        aria-label={changedCount === undefined ? t("files.title") : t("toolbar.changedFilesLabel", { count: changedCount })}
         onClick={toggleFiles}
         title={t("toolbar.changedFiles")}
       >
-        <span className="tb-files-label">{t("toolbar.changedFilesLabel", { count: changedCount })}</span>
-        <span className="tb-files-count" aria-hidden="true">± {changedCount}</span>
+        <span className="tb-files-symbol" aria-hidden="true">±</span>
+        <span className="tb-files-label">{t("toolbar.changedFilesAction")}</span>
+        {changedCount !== undefined && (
+          <span className="tb-files-count" data-changed={changedCount > 0} aria-hidden="true">{changedCount}</span>
+        )}
       </button>
       <button
         className={`tb-files tb-bell ${notifOpen ? "on" : ""}`}

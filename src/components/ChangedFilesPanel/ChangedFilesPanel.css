@@ -2,7 +2,7 @@
   position: absolute;
   top: 8px;
   right: 8px;
-  width: min(300px, calc(100% - 16px));
+  width: min(368px, calc(100% - 16px));
   max-height: calc(100% - 16px);
   box-sizing: border-box;
   display: flex;
@@ -18,15 +18,40 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px;
+  gap: 8px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
   font-weight: 600;
   color: var(--fg);
 }
 
+.files-heading,
+.files-location {
+  min-width: 0;
+}
+
+.files-location {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.files-actions {
+  display: flex;
+  gap: 4px;
+}
+
 .files-close {
+  width: 26px;
+  height: 26px;
   border: none;
+  border-radius: 5px;
   background: transparent;
   color: var(--muted);
   font-size: 16px;
@@ -36,6 +61,7 @@
 
 .files-close:hover {
   color: var(--fg);
+  background: var(--hover);
 }
 
 .files-list {
@@ -49,8 +75,15 @@
 .files-empty {
   color: var(--muted);
   font-size: 12px;
-  padding: 10px;
-  text-align: center;
+  padding: 12px 8px;
+  line-height: 1.5;
+}
+
+.files-section-label {
+  padding: 6px 6px 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .files-group {
@@ -67,6 +100,14 @@
   color: var(--muted);
   cursor: pointer;
   border-radius: 6px;
+}
+
+.files-group-header,
+.file-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
 }
 
 .files-group-header:hover {
@@ -117,6 +158,14 @@
   color: var(--c-yellow);
 }
 
+.file-op.op-deleted,
+.file-op.op-conflicted {
+  background: color-mix(in srgb, var(--c-red) 20%, transparent);
+  color: var(--c-red);
+}
+
+.file-op.op-added,
+.file-op.op-untracked,
 .file-op.op-write,
 .file-op.op-wrote,
 .file-op.op-create,

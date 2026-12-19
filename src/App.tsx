@@ -14,6 +14,7 @@ import { SessionSidebar } from "./components/SessionSidebar/SessionSidebar";
 import { ApprovalPanel } from "./components/ApprovalPanel/ApprovalPanel";
 import { Toolbar } from "./components/Toolbar/Toolbar";
 import { ChangedFilesPanel } from "./components/ChangedFilesPanel/ChangedFilesPanel";
+import { WorkspaceChanges } from "./components/ChangedFilesPanel/WorkspaceChanges";
 import { NotificationCenter } from "./components/NotificationCenter/NotificationCenter";
 import { IntegrationHint } from "./components/IntegrationHint/IntegrationHint";
 import { PaneLabel } from "./components/PaneLabel/PaneLabel";
@@ -990,45 +991,47 @@ function App() {
       style={appStyle}
     >
       {!sidebarHidden && <SessionSidebar />}
-      <main className="app-body">
-        <Toolbar />
-        {/* 同一組 pane 始終掛載；可見性只靠 data 屬性 + inline style 切換，避免重建終端。
-            群組樹只算幾何，rect 以 inline style 套在平鋪 pane 上（不在群組中的隱藏）；
-            未分組的 active session 拿全幅 rect（data-solo 只去除邊框，標題列一律顯示）。 */}
-        <div className="terminal-area" data-focus-region="terminal" ref={terminalAreaRef}>
-          {sessions.map((s) => {
-            const rect =
-              layout.leaves.get(s.id) ??
-              (layoutRoot === null && s.id === activeId ? FULL_RECT : undefined);
-            return (
-              <Pane
-                key={s.id}
-                session={s}
-                rect={rect}
-                active={s.id === activeId}
-                solo={(layoutRoot === null || zoomed) && s.id === activeId}
-              />
-            );
-          })}
-          {layoutRoot !== null && <SplitResizers resizers={layout.resizers} />}
-          {activeId === null && (
-            <div className="empty-space">
-              <button
-                type="button"
-                className="empty-space-create"
-                data-region-entry
-                onClick={() => newSession()}
-              >
-                {t("app.openFirstTerminal")}
-              </button>
-            </div>
-          )}
-          <ApprovalPanel />
-          <ChangedFilesPanel />
-          <NotificationCenter />
-          <IntegrationHint />
-        </div>
-      </main>
+      <WorkspaceChanges>
+        <main className="app-body">
+          <Toolbar />
+          {/* 同一組 pane 始終掛載；可見性只靠 data 屬性 + inline style 切換，避免重建終端。
+              群組樹只算幾何，rect 以 inline style 套在平鋪 pane 上（不在群組中的隱藏）；
+              未分組的 active session 拿全幅 rect（data-solo 只去除邊框，標題列一律顯示）。 */}
+          <div className="terminal-area" data-focus-region="terminal" ref={terminalAreaRef}>
+            {sessions.map((s) => {
+              const rect =
+                layout.leaves.get(s.id) ??
+                (layoutRoot === null && s.id === activeId ? FULL_RECT : undefined);
+              return (
+                <Pane
+                  key={s.id}
+                  session={s}
+                  rect={rect}
+                  active={s.id === activeId}
+                  solo={(layoutRoot === null || zoomed) && s.id === activeId}
+                />
+              );
+            })}
+            {layoutRoot !== null && <SplitResizers resizers={layout.resizers} />}
+            {activeId === null && (
+              <div className="empty-space">
+                <button
+                  type="button"
+                  className="empty-space-create"
+                  data-region-entry
+                  onClick={() => newSession()}
+                >
+                  {t("app.openFirstTerminal")}
+                </button>
+              </div>
+            )}
+            <ApprovalPanel />
+            <ChangedFilesPanel />
+            <NotificationCenter />
+            <IntegrationHint />
+          </div>
+        </main>
+      </WorkspaceChanges>
       <WhichKey />
       <LazyOverlays />
     </div>

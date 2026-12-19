@@ -1,9 +1,9 @@
 .toolbar {
   flex: 0 0 auto;
-  height: 36px;
+  height: 38px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   padding: 0 10px;
   background: var(--sidebar-bg);
   border-bottom: 1px solid var(--border);
@@ -50,7 +50,8 @@
   background: transparent;
   color: var(--fg);
   font-size: 11.5px;
-  padding: 3px 8px;
+  min-height: 24px;
+  padding: 0 7px;
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
@@ -70,39 +71,22 @@
 /* 狀態色沿用 sidebar status-dot 色彙（busy 取 thinking 藍）。 */
 .tb-chip[data-state="busy"] .tb-chip-dot {
   background: var(--c-blue);
-  box-shadow: 0 0 6px var(--c-blue);
-  animation: tb-pulse 1.2s ease-in-out infinite;
 }
 
 .tb-chip[data-state="waiting"] .tb-chip-dot {
   background: var(--c-peach);
-  box-shadow: 0 0 8px var(--c-peach);
-  animation: tb-pulse 0.8s ease-in-out infinite;
+}
+
+.tb-chip[data-state="waiting"] {
+  background: color-mix(in srgb, var(--c-peach) 12%, transparent);
 }
 
 .tb-chip[data-state="error"] .tb-chip-dot {
   background: var(--c-red);
-  box-shadow: 0 0 6px var(--c-red);
 }
 
 .tb-chip[data-state="done"] .tb-chip-dot {
   background: var(--c-green);
-}
-
-@keyframes tb-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .tb-chip-dot {
-    animation: none !important;
-  }
 }
 
 .tb-spacer {
@@ -170,7 +154,13 @@
 }
 
 .tb-files {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   flex: none;
+  min-width: 26px;
+  min-height: 26px;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--fg);
@@ -178,6 +168,29 @@
   padding: 3px 9px;
   border-radius: 6px;
   cursor: pointer;
+}
+
+.tb-files-symbol {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.tb-files-count {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--hover);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.tb-files-count[data-changed="true"] {
+  background: color-mix(in srgb, var(--c-blue) 16%, transparent);
+  color: var(--c-blue);
+}
+
+.tb-files.on {
+  border-color: var(--c-blue);
 }
 
 .tb-files:hover,
@@ -244,7 +257,6 @@
 .tb-disclosure-toggle,
 .tb-usage-reset,
 .tb-waiting-count,
-.tb-files-count,
 .tb-update-compact {
   display: none;
 }
@@ -271,7 +283,7 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    max-width: min(100%, 152px);
+    max-width: min(100%, 190px);
   }
 
   .tb-usage-short {
@@ -354,8 +366,7 @@
     display: none;
   }
 
-  .tb-waiting-count,
-  .tb-files-count {
+  .tb-waiting-count {
     display: inline;
   }
 
@@ -366,6 +377,12 @@
   .tb-chip,
   .tb-files {
     padding-inline: 5px;
+  }
+
+  .tb-usage-percent {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 0 1 auto;
   }
 }
 
