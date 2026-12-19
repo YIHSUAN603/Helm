@@ -4,6 +4,21 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.26.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.26.0) - 2026-12-19
+
+### Added
+
+- The sidebar now lists Spaces above the current Space's terminals, grouped into **Needs input**, **Running** and a collapsible **Idle** list. A Space appears once, in the first group that applies, so you can see which projects need you while working somewhere else. Select a waiting row to jump straight to that terminal, or select a Space to switch to it. `Ctrl+A g` focuses the Space list; `↑` / `↓`, `Home` / `End` and `Enter` navigate it.
+- The **+** beside Spaces offers **New empty Space** and **Open project folder…**. An empty Space opens without a terminal until you choose **Open first terminal**. Opening a folder that already has a Space reuses it.
+- Switching back to a Space returns you to the terminal you last viewed there.
+
+### Changed
+
+- "Workspaces" are now called "Spaces", and "sessions" are called "terminals" in the sidebar.
+- Space settings (rename, folder, startup settings, delete) moved to the **⋯** menu beside the current Space's name, and **+ Terminal** opens a new terminal in the current Space.
+- The terminal list groups terminals by what they run (Shell or the detected agent). Dragging and `Shift+↑` / `Shift+↓` reorder a terminal within its group.
+- The per-workspace pending-approval badge is replaced by the **Needs input** group, which lists each waiting terminal and whether it needs an approval or an answer.
+
 ## [0.25.3](https://github.com/YIHSUAN603/Helm/releases/tag/v0.25.3) - 2026-12-18
 
 ### Added
