@@ -4,6 +4,22 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.26.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.26.1) - 2026-12-19
+
+### Added
+
+- The appearance settings include a terminal preview that shows your font, size and theme colors as you change them.
+- Clearing the saved workspace now asks for confirmation first, and says so if some of the saved data could not be removed.
+
+### Changed
+
+- Settings are regrouped by purpose (terminal defaults, notifications, theme and colors, terminal text), and the Agent integrations section shows when status is still loading or unavailable, with the generated configuration behind **View configuration**.
+- Keyboard navigation now runs across the Space list and the terminal list as one path. `↑` / `↓` (`k` / `j`) and `Home` / `End` (`g` / `G`) work the same in both, `→` / `l` moves from a Space to its active or first terminal (or to **New Terminal** in an empty Space), and `←` / `h` returns to the Space list. `Enter` selects the focused Space, toggles the Idle group, or opens the focused terminal.
+
+### Fixed
+
+- Settings content no longer overflows in a narrow window.
+
 ## [0.26.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.26.0) - 2026-12-19
 
 ### Added
