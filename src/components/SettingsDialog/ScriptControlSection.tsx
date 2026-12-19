@@ -14,8 +14,10 @@ export function ScriptControlSection() {
   const setCtlAllowApproval = useSettingsStore((s) => s.setCtlAllowApproval);
 
   return (
-    <>
-      <div className="settings-row settings-section">{t("settings.ctlSection")}</div>
+    <section className="settings-group" aria-labelledby="settings-script-control">
+      <h2 id="settings-script-control" className="settings-group-title">
+        {t("settings.ctlSection")}
+      </h2>
       <p className="settings-hint">{t("settings.ctlHint")}</p>
       <label className="settings-row settings-subrow">
         <span>{t("settings.ctlEnabled")}</span>
@@ -44,6 +46,6 @@ export function ScriptControlSection() {
         />
       </label>
       <p className="settings-hint">{t("settings.ctlAllowApprovalHint")}</p>
-    </>
+    </section>
   );
 }

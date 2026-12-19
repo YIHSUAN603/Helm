@@ -65,13 +65,17 @@ export function listAppFiles(prefix: string): Promise<string[]> {
 
 /**
  * 「忘記已保存的工作階段」：刪掉快照、所有 scrollback 與事件日記。
- * 只影響下次啟動 —— 目前執行中的 session 一律不動。
+ * 目前執行中的 session 一律不動，後續的持久化仍可能重新建立檔案。
  */
-export async function forgetPersistedState(): Promise<void> {
-  const scrollbacks = await listAppFiles(SCROLLBACK_PREFIX);
-  await Promise.all([
+export async function forgetPersistedState(): Promise<boolean> {
+  const scrollbacks = await invoke<string[]>("list_app_files", { prefix: SCROLLBACK_PREFIX })
+    .catch(() => null);
+  if (!scrollbacks) return false;
+
+  const results = await Promise.all([
     deleteAppFile(SNAPSHOT_FILE),
     deleteAppFile(JOURNAL_FILE),
     ...scrollbacks.map((name) => deleteAppFile(name)),
   ]);
+  return results.every(Boolean);
 }

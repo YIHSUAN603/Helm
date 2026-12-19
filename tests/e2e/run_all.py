@@ -33,6 +33,7 @@ SUITES = (
     "test_toolbar_usage",
     "test_codex_notifications",
     "test_compact_ui",
+    "test_settings",
     "test_space_acceptance",
 )
 

@@ -203,23 +203,26 @@ export function CompanionSection() {
         </div>
       )}
       {error && <p className="settings-hint settings-error">{error}</p>}
-      <p className="settings-hint">{t("settings.companionFormatHint")}</p>
+      <details className="settings-disclosure">
+        <summary>{t("settings.companionFormatDetails")}</summary>
+        <p className="settings-hint">{t("settings.companionFormatHint")}</p>
+      </details>
 
-      <div className="settings-section">
-        {t("settings.companionLogbook")} · {logbook.length} / {MILESTONE_IDS.length}
-      </div>
-      {logbook.length === 0 ? (
-        <p className="settings-hint">{t("settings.companionLogbookEmpty")}</p>
-      ) : (
-        <ul className="companion-logbook">
-          {logbook.map((m) => (
-            <li key={m.id}>
-              <span>{t(`companion.milestone.${m.id}`)}</span>
-              <span className="settings-hint">{new Date(m.at).toLocaleDateString()}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <details className="settings-disclosure">
+        <summary>{t("settings.companionLogbook")} · {logbook.length} / {MILESTONE_IDS.length}</summary>
+        {logbook.length === 0 ? (
+          <p className="settings-hint">{t("settings.companionLogbookEmpty")}</p>
+        ) : (
+          <ul className="companion-logbook">
+            {logbook.map((m) => (
+              <li key={m.id}>
+                <span>{t(`companion.milestone.${m.id}`)}</span>
+                <span className="settings-hint">{new Date(m.at).toLocaleDateString()}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
     </>
   );
 }

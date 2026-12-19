@@ -1,0 +1,85 @@
+.settings-terminal-preview {
+  box-sizing: border-box;
+  min-height: calc(2.5em + 22px);
+  padding: 10px 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  line-height: 1.25;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.app[data-bg-image="true"] .settings-terminal-preview {
+  --preview-tint: rgba(var(--app-bg-tint, 0, 0, 0), var(--app-bg-dim));
+  background-image: linear-gradient(var(--preview-tint), var(--preview-tint)), var(--app-bg-image);
+  background-size: cover;
+  background-position: center;
+}
+
+@media (min-height: 560px) {
+  .settings-terminal-preview {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+
+  .settings-body:has(.settings-terminal-preview) {
+    scroll-padding-top: 116px;
+  }
+}
+
+.settings-preview-cursor {
+  display: inline-block;
+  vertical-align: text-bottom;
+  width: 1ch;
+  height: 1em;
+  background-color: currentColor;
+}
+
+.settings-preview-cursor[data-style="bar"] {
+  width: 1px;
+}
+
+.settings-preview-cursor[data-style="underline"] {
+  height: 1px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-preview-cursor[data-blink="true"] {
+    animation: settings-cursor-blink 1.2s steps(1) infinite;
+  }
+}
+
+@keyframes settings-cursor-blink {
+  50% { opacity: 0; }
+}
+
+.settings-advanced-colors {
+  flex: none;
+  font-size: 13px;
+}
+
+.settings-advanced-colors summary {
+  cursor: pointer;
+  color: var(--settings-secondary-fg);
+}
+
+.settings-advanced-colors .settings-section {
+  margin-bottom: 8px;
+}
+
+.settings-row > .settings-bg-filename {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-bg-dim input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-bg-percent {
+  min-width: 5ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

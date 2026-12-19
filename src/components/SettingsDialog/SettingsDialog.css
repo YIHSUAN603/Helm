@@ -2,6 +2,10 @@
   position: fixed;
   inset: 0;
   z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  box-sizing: border-box;
 }
 
 .settings-backdrop {
@@ -12,12 +16,10 @@
 
 .settings {
   --settings-secondary-fg: var(--fg);
-  position: absolute;
-  top: max(16px, 10%);
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(440px, 90vw);
-  max-height: calc(100vh - max(16px, 10%) - 16px);
+  position: relative;
+  width: min(680px, 100%);
+  height: min(680px, calc(100dvh - 32px));
+  min-width: 0;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -38,12 +40,13 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px;
+  flex: 0 0 auto;
+  padding: 10px 16px 10px 20px;
   border-bottom: 1px solid var(--border);
 }
 
 .settings-title {
-  font-size: 14px;
+  font-size: 17px;
   font-weight: 600;
   color: var(--fg);
 }
@@ -55,18 +58,23 @@
   font-size: 16px;
   line-height: 1;
   cursor: pointer;
-  padding: 2px 6px;
+  width: 32px;
+  height: 32px;
+  border-radius: 5px;
 }
 
 .settings-close:hover {
   color: var(--fg);
+  background: var(--hover);
 }
 
 /* 分頁列：header 下、body 上，active 分頁以底部 accent 指示線標示。 */
 .settings-tabs {
   display: flex;
-  gap: 2px;
-  padding: 0 8px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 0 4px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -75,7 +83,9 @@
   border: none;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
-  padding: 8px 10px;
+  padding: 9px 12px;
+  min-height: 38px;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--settings-secondary-fg);
   cursor: pointer;
@@ -91,15 +101,16 @@
 }
 
 .settings-body {
-  /* 2026/07/10：矮視窗時保留標頭，僅捲動設定內容。 */
   flex: 1 1 auto;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  max-height: 60vh;
+  display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 12px;
+  padding: 18px 20px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .settings-row {
@@ -112,7 +123,9 @@
 }
 
 .settings-row > span {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--settings-secondary-fg);
 }
 
@@ -128,8 +141,9 @@
 .settings-row input[type="text"],
 .settings-row input[type="number"],
 .settings-row select {
-  flex: 1 1 auto;
+  flex: 0 1 54%;
   min-width: 0;
+  box-sizing: border-box;
   padding: 5px 8px;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -142,12 +156,17 @@
   flex: 0 0 auto;
 }
 
+.settings-row > button {
+  flex: 0 0 auto;
+}
+
 /* macOS 通知 fallback 警告：授權失敗時點擊通知無法聚焦 Helm。 */
 .settings-notify-warning {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .settings-notify-warning > span {
@@ -160,10 +179,71 @@
   white-space: nowrap;
 }
 
+.settings-notification-events {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 0 16px;
+  padding: 8px 0 4px;
+  border: 0;
+}
+
+.settings-notification-events > legend {
+  padding: 0;
+  color: var(--settings-secondary-fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.settings-notification-events:disabled {
+  opacity: 0.5;
+}
+
+.settings-notification-events .settings-row > span {
+  flex: 0 1 auto;
+}
+
+.settings-forget {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-forget-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.settings-forget-row > p {
+  flex: 1 1 180px;
+}
+
+.settings-forget-confirmation {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.settings-forget .settings-danger {
+  color: var(--c-red);
+}
+
+.settings-forget button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.settings-forget [role="status"] > p {
+  margin-top: 8px;
+}
+
 .settings-update {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .settings-update-install {
@@ -262,10 +342,48 @@
   color: var(--fg);
 }
 
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.settings-group + .settings-group {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+
+.settings-group-title {
+  margin: 0 0 2px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.settings-disclosure {
+  min-width: 0;
+  color: var(--settings-secondary-fg);
+  font-size: 13px;
+}
+
+.settings-disclosure > summary {
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.settings-disclosure[open] > summary {
+  margin-bottom: 6px;
+}
+
 .settings-hint {
   margin: 0;
   font-size: 12px;
   color: var(--settings-secondary-fg);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .settings-snippet {
@@ -317,4 +435,22 @@
   justify-content: space-between;
   gap: 12px;
   padding: 3px 0;
+}
+
+@media (max-width: 540px) {
+  .settings-body {
+    padding-inline: 14px;
+  }
+
+  .settings-header {
+    padding-inline: 14px;
+  }
+
+  .settings-tabs {
+    padding-inline: 6px;
+  }
+
+  .settings-tab {
+    padding-inline: 8px;
+  }
 }

@@ -1,6 +1,6 @@
 // 設定對話框：主題、字型、游標、預設 shell/工作目錄。所有變更即時套用並寫入 localStorage。
 // 結構仿 CommandPalette：backdrop + 置中對話框，Esc/backdrop 點擊關閉並還原焦點。
-// 內容分四個分頁（一般 / 外觀 / Agent 整合 / 關於），分頁狀態僅存在元件內、不持久化。
+// 分頁狀態僅存在元件內、不持久化。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import type { ITheme } from "@xterm/xterm";
@@ -27,18 +27,11 @@ import {
   SCROLLBACK_MIN,
   type CursorStyle,
 } from "../../store/settings";
-import { firstFontFamily, toFontFamilyValue } from "../../store/fontFamily";
+import { firstFontFamily, toFontFamilyValue, withSymbolsFallback } from "../../store/fontFamily";
 import { pickImage } from "../../ipc/dialog";
 import { forgetPersistedState } from "../../ipc/appStore";
 import { listMonospaceFonts } from "../../ipc/fonts";
-import {
-  installClaudeHooks,
-  installClaudeStatusline,
-  integrationStatus,
-  codexHooksSnippet,
-  type CodexHooksSnippet,
-  type IntegrationStatus,
-} from "../../ipc/integrations";
+import { IntegrationSection } from "./IntegrationSection";
 import {
   notificationStatus,
   openNotificationSettings,
@@ -50,6 +43,7 @@ import { focusActiveTerminal, handleDismissKey, trapTabKey } from "../../focus/f
 import { hasNonShiftModifier } from "../../focus/listNav";
 import { useT } from "../../i18n";
 import "./SettingsDialog.css";
+import "./Appearance.css";
 import { TerminalDiagnostics } from "./TerminalDiagnostics";
 
 type SettingsTab = "general" | "appearance" | "integrations" | "companion" | "about";
@@ -136,155 +130,69 @@ function normalizeHex(value: string): string {
   return "#000000";
 }
 
-// Codex 開啟 OSC 9 通知所需的 config.toml 片段（Helm 不自動改寫 TOML，
-// 由使用者複製貼上；預設 auto 只對白名單終端發 OSC 9、且 focused 時不發）。
-const CODEX_OSC9_SNIPPET = `[tui]
-notifications = true
-notification_method = "osc9"
-notification_condition = "always"`;
-
-// Agent 整合分頁：查詢/一鍵安裝 Claude Code hooks 與 statusline 轉發，
-// Codex 顯示可複製的 config / hooks 片段。純瀏覽器環境（查無狀態）不顯示。
-function IntegrationSection() {
+function ForgetSavedWorkspace() {
   const t = useT();
-  const [status, setStatus] = useState<IntegrationStatus | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState<"osc9" | "hooks" | null>(null);
-  const [hooksSnippet, setHooksSnippet] = useState<CodexHooksSnippet | null>(null);
+  const [status, setStatus] = useState<"idle" | "confirming" | "clearing" | "cleared" | "error">("idle");
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const confirming = status === "confirming";
+  const clearing = status === "clearing";
 
-  useEffect(() => {
-    void integrationStatus().then(setStatus);
-  }, []);
-  if (!status) return null;
-
-  const install = (fn: () => Promise<void>) => {
-    setError(null);
-    fn()
-      .then(() => integrationStatus().then(setStatus))
-      .catch((e) => setError(String(e)));
+  const cancel = () => {
+    setStatus("idle");
+    triggerRef.current?.focus();
   };
 
-  async function copyCodexSettings(kind: "osc9" | "hooks") {
-    setError(null);
-    setCopied(null);
-    try {
-      let text = CODEX_OSC9_SNIPPET;
-      if (kind === "hooks") {
-        const snippet = await codexHooksSnippet();
-        setHooksSnippet(snippet);
-        if (!snippet) {
-          setStatus(await integrationStatus());
-          return;
-        }
-        text = snippet.snippet;
-      }
-      await navigator.clipboard.writeText(text);
-      setCopied(kind);
-    } catch (error) {
-      setError(String(error));
-    }
-  }
+  const clear = async () => {
+    setStatus("clearing");
+    triggerRef.current?.focus();
+    const cleared = await forgetPersistedState();
+    setStatus(cleared ? "cleared" : "error");
+  };
 
   return (
-    <>
-      <p className="settings-hint">{t("settings.integrationsHint")}</p>
-
-      <div className="settings-row">
-        <span title={t("settings.integrationClaudeHooksHint")}>
-          {t("settings.integrationClaudeHooks")}
-        </span>
-        {status.claudeHooks ? (
-          <span>{t("settings.integrationInstalled")}</span>
-        ) : (
-          <button
-            className="settings-update-install"
-            title={t("settings.integrationClaudeHooksHint")}
-            onClick={() => install(installClaudeHooks)}
-          >
-            {t("settings.integrationInstall")}
-          </button>
-        )}
+    <div
+      className="settings-forget"
+      onKeyDown={(e) => {
+        if (confirming) handleDismissKey(e, cancel);
+      }}
+    >
+      <div className="settings-row settings-forget-row">
+        <p className="settings-hint" id="settings-forget-hint">{t("settings.forgetSnapshotHint")}</p>
+        <button
+          ref={triggerRef}
+          className="settings-secondary settings-danger"
+          aria-describedby="settings-forget-hint"
+          aria-expanded={confirming}
+          aria-disabled={confirming || clearing}
+          onClick={() => {
+            if (!confirming && !clearing) setStatus("confirming");
+          }}
+        >
+          {t("settings.forgetSnapshot")}
+        </button>
       </div>
-
-      <div className="settings-row">
-        <span title={t("settings.integrationClaudeHooksHint")}>
-          {t("settings.integrationClaudeStatusline")}
-        </span>
-        {status.claudeStatusline === "helm" ? (
-          <span>{t("settings.integrationInstalled")}</span>
-        ) : status.claudeStatusline === "other" ? (
-          <span>{t("settings.integrationManual")}</span>
-        ) : (
-          <button
-            className="settings-update-install"
-            title={t("settings.integrationClaudeHooksHint")}
-            onClick={() => install(installClaudeStatusline)}
-          >
-            {t("settings.integrationInstall")}
-          </button>
-        )}
+      {confirming && (
+        <div
+          className="settings-forget-confirmation"
+          role="group"
+          aria-labelledby="settings-forget-confirm"
+        >
+          <p className="settings-hint" id="settings-forget-confirm">{t("settings.forgetSnapshotConfirm")}</p>
+          <div className="settings-row settings-row-actions">
+            <button className="settings-secondary" autoFocus onClick={cancel}>
+              {t("settings.forgetSnapshotCancel")}
+            </button>
+            <button className="settings-secondary settings-danger" onClick={() => void clear()}>
+              {t("settings.forgetSnapshotConfirmAction")}
+            </button>
+          </div>
+        </div>
+      )}
+      <div role="status">
+        {status === "cleared" && <p className="settings-hint">{t("settings.forgetSnapshotDone")}</p>}
+        {status === "error" && <p className="settings-error">{t("settings.forgetSnapshotError")}</p>}
       </div>
-
-      <div className="settings-row">
-        <span>{t("settings.integrationCodexOsc9")}</span>
-        {status.codexOsc9 ? (
-          <span>{t("settings.integrationConfigured")}</span>
-        ) : (
-          <button
-            className="settings-update-install"
-            onClick={() => void copyCodexSettings("osc9")}
-          >
-            {copied === "osc9" ? t("settings.integrationCopied") : t("settings.integrationCopy")}
-          </button>
-        )}
-      </div>
-      {!status.codexOsc9 && (
-        <>
-          <p className="settings-hint">
-            {t("settings.integrationCodexHint", {
-              path: status.codexConfigPath ?? "~/.codex/config.toml",
-            })}
-          </p>
-          <pre className="settings-snippet">{CODEX_OSC9_SNIPPET}</pre>
-        </>
-      )}
-
-      {/* Codex hooks：片段由 Rust 產生（Windows 要先寫轉發腳本、指令裡含它的路徑），
-          產生時順便複製。Codex 另有 hook 信任審核，Helm 讀不到，只能提示。 */}
-      <div className="settings-row">
-        <span>{t("settings.integrationCodexHooks")}</span>
-        {status.codexHooks ? (
-          <span>
-            {t(status.codexHooksDisabled
-              ? "settings.integrationCodexHooksDisabledLabel"
-              : "settings.integrationConfigured")}
-          </span>
-        ) : (
-          <button
-            className="settings-update-install"
-            onClick={() => void copyCodexSettings("hooks")}
-          >
-            {copied === "hooks" ? t("settings.integrationCopied") : t("settings.integrationCopy")}
-          </button>
-        )}
-      </div>
-      {!status.codexHooks && hooksSnippet && (
-        <>
-          <p className="settings-hint">
-            {t("settings.integrationCodexHooksHint", { path: hooksSnippet.path })}
-          </p>
-          <pre className="settings-snippet">{hooksSnippet.snippet}</pre>
-        </>
-      )}
-      {status.codexHooksDisabled && (
-        <p className="settings-hint">{t("settings.integrationCodexHooksDisabled")}</p>
-      )}
-      {(status.codexHooks || hooksSnippet) && (
-        <p className="settings-hint">{t("settings.integrationCodexHooksTrust")}</p>
-      )}
-
-      {error && <p className="settings-error">{error}</p>}
-    </>
+    </div>
   );
 }
 
@@ -317,6 +225,7 @@ function SettingsDialogInner() {
   const updateCustomTheme = useThemeStore((s) => s.updateCustomTheme);
   const deleteCustomTheme = useThemeStore((s) => s.deleteCustomTheme);
   const customTheme = customThemes.find((c) => c.id === themeName);
+  const previewTheme = resolveXtermTheme(themeName, customThemes);
 
   // 以當下主題為起點建立自訂主題：UI 9 變數從 .app 的 computed style 讀
   // （單一事實來源在 App.css / inline style，不在 TS 重複維護一份），終端色
@@ -391,10 +300,6 @@ function SettingsDialogInner() {
   const setBackgroundImage = useSettingsStore((s) => s.setBackgroundImage);
   const setBackgroundDim = useSettingsStore((s) => s.setBackgroundDim);
 
-  // 「忘記已保存的工作階段」按下後只改下次啟動的行為，這裡只需要一次性的
-  // 視覺回饋（不追蹤檔案實際狀態）。
-  const [snapshotForgotten, setSnapshotForgotten] = useState(false);
-
   // 通知後端狀態：macOS 授權失敗或 dev 模式時退回 osascript（通知歸屬
   // Script Editor、點擊無法聚焦 Helm），在總開關下方顯示警告與修復入口。
   const [notifStatus, setNotifStatus] = useState<NotificationStatus | null>(null);
@@ -457,7 +362,7 @@ function SettingsDialogInner() {
   // 初次開啟時進入內容，之後切換分頁保留焦點在分頁列。
   useEffect(() => {
     const panel = panelRef.current;
-    (panel?.querySelector<HTMLElement>("select, input, button") ?? panel)?.focus();
+    (panel?.querySelector<HTMLElement>("select:enabled, input:enabled, button:enabled") ?? panel)?.focus();
   }, []);
 
   useEffect(() => {
@@ -541,6 +446,7 @@ function SettingsDialogInner() {
         </div>
 
         <div
+          key={tab}
           ref={panelRef}
           id="settings-panel"
           className="settings-body"
@@ -550,416 +456,450 @@ function SettingsDialogInner() {
         >
           {tab === "general" && (
             <>
-              <label className="settings-row">
-                <span>{t("settings.language")}</span>
-                <select
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value as typeof language)}
-                >
-                  {LANGUAGE_NAMES.map((name) => (
-                    <option key={name} value={name}>
-                      {LANGUAGE_LABELS[name]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="settings-row">
-                <span>{t("settings.notifications")}</span>
-                <input
-                  type="checkbox"
-                  checked={notificationsEnabled}
-                  onChange={(e) => setNotificationsEnabled(e.target.checked)}
-                />
-              </label>
-
-              {/* macOS fallback 警告：osascript 通知點擊無法聚焦 Helm。 */}
-              {notifStatus?.backend === "fallback" && (
-                <div className="settings-subrow settings-notify-warning">
-                  <span>
-                    {notifStatus.bundled
-                      ? t("settings.notifyFallbackWarning", {
-                          reason: notifStatus.reason ?? t("settings.notifyFallbackUnknown"),
-                        })
-                      : t("settings.notifyFallbackDev")}
-                  </span>
-                  {notifStatus.bundled && (
-                    <button
-                      className="settings-secondary"
-                      onClick={() => openNotificationSettings()}
-                    >
-                      {t("settings.openSystemSettings")}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* 類型子開關：總開關關閉時停用（桌面通知全不發，通知中心仍記錄）。 */}
-              <label className="settings-row settings-subrow">
-                <span>{t("settings.notifyWaiting")}</span>
-                <input
-                  type="checkbox"
-                  checked={notifyWaiting}
-                  disabled={!notificationsEnabled}
-                  onChange={(e) => setNotifyWaiting(e.target.checked)}
-                />
-              </label>
-              <label className="settings-row settings-subrow">
-                <span>{t("settings.notifyDone")}</span>
-                <input
-                  type="checkbox"
-                  checked={notifyDone}
-                  disabled={!notificationsEnabled}
-                  onChange={(e) => setNotifyDone(e.target.checked)}
-                />
-              </label>
-              <label className="settings-row settings-subrow">
-                <span>{t("settings.notifyError")}</span>
-                <input
-                  type="checkbox"
-                  checked={notifyError}
-                  disabled={!notificationsEnabled}
-                  onChange={(e) => setNotifyError(e.target.checked)}
-                />
-              </label>
-              <label className="settings-row settings-subrow">
-                <span>{t("settings.notifyInterrupted")}</span>
-                <input
-                  type="checkbox"
-                  checked={notifyInterrupted}
-                  disabled={!notificationsEnabled}
-                  onChange={(e) => setNotifyInterrupted(e.target.checked)}
-                />
-              </label>
-              <label className="settings-row settings-subrow">
-                <span>{t("settings.notifyStalled")}</span>
-                <input
-                  type="checkbox"
-                  checked={notifyStalled}
-                  disabled={!notificationsEnabled}
-                  onChange={(e) => setNotifyStalled(e.target.checked)}
-                />
-              </label>
-              <label className="settings-row settings-subrow">
-                <span>{t("settings.notifyHiddenPanes")}</span>
-                <input
-                  type="checkbox"
-                  checked={notifyHiddenPanes}
-                  disabled={!notificationsEnabled}
-                  onChange={(e) => setNotifyHiddenPanes(e.target.checked)}
-                />
-              </label>
-              <label className="settings-row">
-                <span>{t("settings.sessionBrief")}</span>
-                <input
-                  type="checkbox"
-                  checked={sessionBrief}
-                  onChange={(e) => setSessionBrief(e.target.checked)}
-                />
-              </label>
-
-              <label className="settings-row">
-                <span>{t("settings.defaultShell")}</span>
-                <input
-                  type="text"
-                  value={defaultShell}
-                  placeholder={t("settings.defaultShellPlaceholder")}
-                  onChange={(e) => setDefaultShell(e.target.value)}
-                />
-              </label>
-
-              <label className="settings-row">
-                <span>{t("settings.defaultCwd")}</span>
-                <input
-                  type="text"
-                  value={defaultCwd}
-                  placeholder={t("settings.defaultCwdPlaceholder")}
-                  onChange={(e) => setDefaultCwd(e.target.value)}
-                />
-              </label>
-
-              {/* 重啟還原。還原出來的 pane 一律是新的 PTY（不會復活行程），
-                  所以 pane 標題列會標上 restored。 */}
-              <div className="settings-row settings-section">{t("settings.restoreSection")}</div>
-              <label className="settings-row settings-subrow">
-                <span>{t("settings.restoreSessions")}</span>
-                <input
-                  type="checkbox"
-                  checked={restoreSessions}
-                  onChange={(e) => setRestoreSessions(e.target.checked)}
-                />
-              </label>
-              <label className="settings-row settings-subrow">
-                <span>{t("settings.restoreScrollback")}</span>
-                <input
-                  type="checkbox"
-                  checked={restoreScrollback}
-                  disabled={!restoreSessions}
-                  onChange={(e) => setRestoreScrollback(e.target.checked)}
-                />
-              </label>
-              <label className="settings-row settings-subrow">
-                <span>{t("settings.resumeAgentsOnLaunch")}</span>
-                <input
-                  type="checkbox"
-                  checked={resumeAgentsOnLaunch}
-                  disabled={!restoreSessions}
-                  onChange={(e) => setResumeAgentsOnLaunch(e.target.checked)}
-                />
-              </label>
-              <div className="settings-row settings-subrow settings-row-actions">
-                <button
-                  className="settings-secondary"
-                  disabled={snapshotForgotten}
-                  onClick={() => {
-                    void forgetPersistedState().then(() => setSnapshotForgotten(true));
-                  }}
-                >
-                  {snapshotForgotten ? t("settings.forgetSnapshotDone") : t("settings.forgetSnapshot")}
-                </button>
+              <div className="settings-group">
+                <label className="settings-row">
+                  <span>{t("settings.language")}</span>
+                  <select
+                    value={language}
+                    onChange={(e) => setLanguage(e.target.value as typeof language)}
+                  >
+                    {LANGUAGE_NAMES.map((name) => (
+                      <option key={name} value={name}>
+                        {LANGUAGE_LABELS[name]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
+              <section className="settings-group" aria-labelledby="settings-terminal-defaults-title">
+                <h2 className="settings-group-title" id="settings-terminal-defaults-title">
+                  {t("settings.terminalDefaultsSection")}
+                </h2>
+                <label className="settings-row">
+                  <span>{t("settings.defaultShell")}</span>
+                  <input
+                    type="text"
+                    value={defaultShell}
+                    placeholder={t("settings.defaultShellPlaceholder")}
+                    onChange={(e) => setDefaultShell(e.target.value)}
+                  />
+                </label>
+                <label className="settings-row">
+                  <span>{t("settings.defaultCwd")}</span>
+                  <input
+                    type="text"
+                    value={defaultCwd}
+                    placeholder={t("settings.defaultCwdPlaceholder")}
+                    onChange={(e) => setDefaultCwd(e.target.value)}
+                  />
+                </label>
+                <label className="settings-row">
+                  <span>{t("settings.scrollback")}</span>
+                  <input
+                    type="number"
+                    min={SCROLLBACK_MIN}
+                    max={SCROLLBACK_MAX}
+                    step={1000}
+                    value={scrollback}
+                    aria-describedby="settings-scrollback-hint"
+                    onChange={(e) => {
+                      const value = Number(e.target.value);
+                      if (value > 0) setScrollback(value);
+                    }}
+                  />
+                </label>
+                <p className="settings-hint" id="settings-scrollback-hint">{t("settings.scrollbackHint")}</p>
+                <label className="settings-row">
+                  <span>{t("settings.sessionBrief")}</span>
+                  <input
+                    type="checkbox"
+                    checked={sessionBrief}
+                    onChange={(e) => setSessionBrief(e.target.checked)}
+                  />
+                </label>
+              </section>
+              <section className="settings-group" aria-labelledby="settings-notifications-title">
+                <h2 className="settings-group-title" id="settings-notifications-title">
+                  {t("settings.notificationsSection")}
+                </h2>
+                <label className="settings-row">
+                  <span>{t("settings.notifications")}</span>
+                  <input
+                    type="checkbox"
+                    checked={notificationsEnabled}
+                    onChange={(e) => setNotificationsEnabled(e.target.checked)}
+                  />
+                </label>
+                {notificationsEnabled && notifStatus?.backend === "fallback" && (
+                  <div className="settings-subrow settings-notify-warning">
+                    <span>
+                      {notifStatus.bundled
+                        ? t("settings.notifyFallbackWarning", {
+                            reason: notifStatus.reason ?? t("settings.notifyFallbackUnknown"),
+                          })
+                        : t("settings.notifyFallbackDev")}
+                    </span>
+                    {notifStatus.bundled && (
+                      <button
+                        className="settings-secondary"
+                        onClick={() => openNotificationSettings()}
+                      >
+                        {t("settings.openSystemSettings")}
+                      </button>
+                    )}
+                  </div>
+                )}
+                <fieldset className="settings-notification-events" disabled={!notificationsEnabled}>
+                  <legend>{t("settings.notifyEvents")}</legend>
+                  <label className="settings-row">
+                    <span>{t("settings.notifyWaiting")}</span>
+                    <input
+                      type="checkbox"
+                      checked={notifyWaiting}
+                      onChange={(e) => setNotifyWaiting(e.target.checked)}
+                    />
+                  </label>
+                  <label className="settings-row">
+                    <span>{t("settings.notifyDone")}</span>
+                    <input
+                      type="checkbox"
+                      checked={notifyDone}
+                      onChange={(e) => setNotifyDone(e.target.checked)}
+                    />
+                  </label>
+                  <label className="settings-row">
+                    <span>{t("settings.notifyError")}</span>
+                    <input
+                      type="checkbox"
+                      checked={notifyError}
+                      onChange={(e) => setNotifyError(e.target.checked)}
+                    />
+                  </label>
+                  <label className="settings-row">
+                    <span>{t("settings.notifyInterrupted")}</span>
+                    <input
+                      type="checkbox"
+                      checked={notifyInterrupted}
+                      onChange={(e) => setNotifyInterrupted(e.target.checked)}
+                    />
+                  </label>
+                  <label className="settings-row">
+                    <span>{t("settings.notifyStalled")}</span>
+                    <input
+                      type="checkbox"
+                      checked={notifyStalled}
+                      onChange={(e) => setNotifyStalled(e.target.checked)}
+                    />
+                  </label>
+                </fieldset>
+                <label className="settings-row settings-subrow">
+                  <span>{t("settings.notifyHiddenPanes")}</span>
+                  <input
+                    type="checkbox"
+                    checked={notifyHiddenPanes}
+                    disabled={!notificationsEnabled}
+                    onChange={(e) => setNotifyHiddenPanes(e.target.checked)}
+                  />
+                </label>
+              </section>
+              <section className="settings-group" aria-labelledby="settings-restore-title">
+                <h2 className="settings-group-title" id="settings-restore-title">
+                  {t("settings.restoreSection")}
+                </h2>
+                <label className="settings-row">
+                  <span>{t("settings.restoreSessions")}</span>
+                  <input
+                    type="checkbox"
+                    checked={restoreSessions}
+                    onChange={(e) => setRestoreSessions(e.target.checked)}
+                  />
+                </label>
+                <label className="settings-row settings-subrow">
+                  <span>{t("settings.restoreScrollback")}</span>
+                  <input
+                    type="checkbox"
+                    checked={restoreScrollback}
+                    disabled={!restoreSessions}
+                    onChange={(e) => setRestoreScrollback(e.target.checked)}
+                  />
+                </label>
+                <label className="settings-row settings-subrow">
+                  <span>{t("settings.resumeAgentsOnLaunch")}</span>
+                  <input
+                    type="checkbox"
+                    checked={resumeAgentsOnLaunch}
+                    disabled={!restoreSessions}
+                    onChange={(e) => setResumeAgentsOnLaunch(e.target.checked)}
+                  />
+                </label>
+                <ForgetSavedWorkspace />
+              </section>
             </>
           )}
 
           {tab === "appearance" && (
             <>
-              <label className="settings-row">
-                <span>{t("settings.theme")}</span>
-                <select value={themeName} onChange={(e) => setThemeName(e.target.value)}>
-                  {THEME_NAMES.map((name) => (
-                    <option key={name} value={name}>
-                      {THEME_LABEL_KEYS[name] ? t(THEME_LABEL_KEYS[name]) : THEME_LABELS[name]}
-                    </option>
-                  ))}
-                  {customThemes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <div className="settings-row settings-row-actions">
-                <button className="settings-secondary" onClick={createCustomFromCurrent}>
-                  {t("settings.themeCustomCreate")}
-                </button>
+              <div
+                className="settings-terminal-preview"
+                role="img"
+                aria-label={t("settings.terminalPreview")}
+                style={{
+                  fontFamily: withSymbolsFallback(fontFamily),
+                  fontSize,
+                  color: previewTheme.foreground,
+                  backgroundColor: previewTheme.background,
+                }}
+              >
+                AaBb 0123 <span style={{ color: previewTheme.yellow }}>中文</span>
+                <br />
+                <span style={{ color: previewTheme.blue }}>~/helm</span>{" "}
+                <span style={{ color: previewTheme.green }}>❯</span>{" "}
+                <span
+                  className="settings-preview-cursor"
+                  data-style={cursorStyle}
+                  data-blink={cursorBlink}
+                  style={{ backgroundColor: previewTheme.cursor }}
+                />
               </div>
 
-              <label className="settings-row">
-                <span>{t("settings.statusSymbols")}</span>
-                <input
-                  type="checkbox"
-                  checked={statusSymbols}
-                  onChange={(e) => setStatusSymbols(e.target.checked)}
-                />
-              </label>
-              <p className="settings-hint">{t("settings.statusSymbolsHint")}</p>
-
-              {customTheme && (
-                <>
-                  <div className="settings-row">
-                    <span>{t("settings.themeCustomName")}</span>
-                    <input
-                      type="text"
-                      value={customTheme.name}
-                      onChange={(e) =>
-                        updateCustomTheme(customTheme.id, { name: e.target.value })
-                      }
-                    />
-                    <button
-                      className="settings-theme-delete"
-                      onClick={() => deleteCustomTheme(customTheme.id)}
-                    >
-                      {t("settings.themeCustomDelete")}
-                    </button>
-                  </div>
-
-                  <div className="settings-section">{t("settings.themeUiColors")}</div>
-                  <div className="settings-color-grid">
-                    {UI_COLOR_FIELDS.map(({ key, labelKey }) => (
-                      <label key={key}>
-                        <input
-                          type="color"
-                          value={customTheme.ui[key] ?? "#000000"}
-                          onChange={(e) =>
-                            updateCustomTheme(customTheme.id, {
-                              ui: { ...customTheme.ui, [key]: e.target.value },
-                            })
-                          }
-                        />
-                        <span>{t(labelKey)}</span>
-                      </label>
-                    ))}
-                  </div>
-
-                  <div className="settings-section">{t("settings.themeTerminalColors")}</div>
-                  <div className="settings-color-grid">
-                    {TERMINAL_COLOR_FIELDS.map(({ key, labelKey }) => (
-                      <label key={key}>
-                        <input
-                          type="color"
-                          value={customTheme.terminal[key] ?? "#000000"}
-                          onChange={(e) =>
-                            updateCustomTheme(customTheme.id, {
-                              terminal: { ...customTheme.terminal, [key]: e.target.value },
-                            })
-                          }
-                        />
-                        <span>{t(labelKey)}</span>
-                      </label>
-                    ))}
-                  </div>
-
-                  <div className="settings-section">{t("settings.themeAnsiColors")}</div>
-                  <div className="settings-color-grid">
-                    {ANSI_COLOR_FIELDS.map(({ key, label }) => (
-                      <label key={key}>
-                        <input
-                          type="color"
-                          value={customTheme.terminal[key] ?? "#000000"}
-                          onChange={(e) =>
-                            updateCustomTheme(customTheme.id, {
-                              terminal: { ...customTheme.terminal, [key]: e.target.value },
-                            })
-                          }
-                        />
-                        <span>{label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </>
-              )}
-
-              <label className="settings-row">
-                <span>{t("settings.fontFamily")}</span>
-                <select
-                  value={selectedFontPresetId}
-                  onChange={(e) => {
-                    if (e.target.value === CUSTOM_FONT_FAMILY_ID) {
-                      setForceCustomFont(true);
-                      return;
-                    }
-                    setForceCustomFont(false);
-                    const preset = fontOptions.find((p) => p.id === e.target.value);
-                    if (preset) setFontFamily(preset.value);
-                  }}
-                >
-                  {fontOptions.map((preset) => (
-                    <option key={preset.id} value={preset.id}>
-                      {preset.label}
-                    </option>
-                  ))}
-                  <option value={CUSTOM_FONT_FAMILY_ID}>{t("settings.fontFamilyCustom")}</option>
-                </select>
-              </label>
-
-              {selectedFontPresetId === CUSTOM_FONT_FAMILY_ID && (
+              <section className="settings-group" aria-labelledby="settings-appearance-theme">
+                <h2 id="settings-appearance-theme" className="settings-group-title">
+                  {t("settings.appearanceThemeSection")}
+                </h2>
                 <label className="settings-row">
-                  <span>{t("settings.fontFamilyCustomValue")}</span>
-                  <input
-                    type="text"
-                    value={fontFamily}
-                    onChange={(e) => setFontFamily(e.target.value)}
-                  />
+                  <span>{t("settings.theme")}</span>
+                  <select value={themeName} onChange={(e) => setThemeName(e.target.value)}>
+                    {THEME_NAMES.map((name) => (
+                      <option key={name} value={name}>
+                        {THEME_LABEL_KEYS[name] ? t(THEME_LABEL_KEYS[name]) : THEME_LABELS[name]}
+                      </option>
+                    ))}
+                    {customThemes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
                 </label>
-              )}
 
-              <label className="settings-row">
-                <span>{t("settings.fontSize")}</span>
-                <input
-                  type="number"
-                  min={FONT_SIZE_MIN}
-                  max={FONT_SIZE_MAX}
-                  value={fontSize}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    // setFontSize 會夾在 FONT_SIZE_MIN/MAX 內；輸入中的空字串（NaN）略過。
-                    if (v > 0) setFontSize(v);
-                  }}
-                />
-              </label>
+                <div className="settings-row settings-row-actions">
+                  <button className="settings-secondary" onClick={createCustomFromCurrent}>
+                    {t("settings.themeCustomCreate")}
+                  </button>
+                </div>
 
-              <label className="settings-row">
-                <span>{t("settings.scrollback")}</span>
-                <input
-                  type="number"
-                  min={SCROLLBACK_MIN}
-                  max={SCROLLBACK_MAX}
-                  step={1000}
-                  value={scrollback}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    // setScrollback 會夾在 SCROLLBACK_MIN/MAX 內；輸入中的空字串（NaN）略過。
-                    if (v > 0) setScrollback(v);
-                  }}
-                />
-              </label>
-              <p className="settings-hint">{t("settings.scrollbackHint")}</p>
+                {customTheme && (
+                  <>
+                    <div className="settings-row">
+                      <span>{t("settings.themeCustomName")}</span>
+                      <input
+                        type="text"
+                        aria-label={t("settings.themeCustomName")}
+                        value={customTheme.name}
+                        onChange={(e) =>
+                          updateCustomTheme(customTheme.id, { name: e.target.value })
+                        }
+                      />
+                      <button
+                        className="settings-theme-delete"
+                        onClick={() => deleteCustomTheme(customTheme.id)}
+                      >
+                        {t("settings.themeCustomDelete")}
+                      </button>
+                    </div>
 
-              <label className="settings-row">
-                <span>{t("settings.cursorStyle")}</span>
-                <select
-                  value={cursorStyle}
-                  onChange={(e) => setCursorStyle(e.target.value as CursorStyle)}
-                >
-                  {CURSOR_STYLES.map((c) => (
-                    <option key={c} value={c}>
-                      {t(CURSOR_STYLE_KEYS[c])}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                    <details className="settings-advanced-colors" key={customTheme.id}>
+                      <summary>{t("settings.themeAdvancedColors")}</summary>
+                      <div className="settings-section">{t("settings.themeUiColors")}</div>
+                      <div className="settings-color-grid">
+                        {UI_COLOR_FIELDS.map(({ key, labelKey }) => (
+                          <label key={key}>
+                            <input
+                              type="color"
+                              value={customTheme.ui[key] ?? "#000000"}
+                              onChange={(e) =>
+                                updateCustomTheme(customTheme.id, {
+                                  ui: { ...customTheme.ui, [key]: e.target.value },
+                                })
+                              }
+                            />
+                            <span>{t(labelKey)}</span>
+                          </label>
+                        ))}
+                      </div>
 
-              <label className="settings-row">
-                <span>{t("settings.cursorBlink")}</span>
-                <input
-                  type="checkbox"
-                  checked={cursorBlink}
-                  onChange={(e) => setCursorBlink(e.target.checked)}
-                />
-              </label>
+                      <div className="settings-section">{t("settings.themeTerminalColors")}</div>
+                      <div className="settings-color-grid">
+                        {TERMINAL_COLOR_FIELDS.map(({ key, labelKey }) => (
+                          <label key={key}>
+                            <input
+                              type="color"
+                              value={customTheme.terminal[key] ?? "#000000"}
+                              onChange={(e) =>
+                                updateCustomTheme(customTheme.id, {
+                                  terminal: { ...customTheme.terminal, [key]: e.target.value },
+                                })
+                              }
+                            />
+                            <span>{t(labelKey)}</span>
+                          </label>
+                        ))}
+                      </div>
 
-              <div className="settings-row">
-                <span>{t("settings.backgroundImage")}</span>
-                <span className="settings-bg-controls">
-                  <button
-                    className="settings-secondary"
-                    onClick={async () => {
-                      const path = await pickImage();
-                      if (path) setBackgroundImage(path);
+                      <div className="settings-section">{t("settings.themeAnsiColors")}</div>
+                      <div className="settings-color-grid">
+                        {ANSI_COLOR_FIELDS.map(({ key, label }) => (
+                          <label key={key}>
+                            <input
+                              type="color"
+                              value={customTheme.terminal[key] ?? "#000000"}
+                              onChange={(e) =>
+                                updateCustomTheme(customTheme.id, {
+                                  terminal: { ...customTheme.terminal, [key]: e.target.value },
+                                })
+                              }
+                            />
+                            <span>{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </details>
+                  </>
+                )}
+              </section>
+
+              <section className="settings-group" aria-labelledby="settings-appearance-text">
+                <h2 id="settings-appearance-text" className="settings-group-title">
+                  {t("settings.appearanceTextSection")}
+                </h2>
+                <label className="settings-row">
+                  <span>{t("settings.fontFamily")}</span>
+                  <select
+                    value={selectedFontPresetId}
+                    onChange={(e) => {
+                      if (e.target.value === CUSTOM_FONT_FAMILY_ID) {
+                        setForceCustomFont(true);
+                        return;
+                      }
+                      setForceCustomFont(false);
+                      const preset = fontOptions.find((p) => p.id === e.target.value);
+                      if (preset) setFontFamily(preset.value);
                     }}
                   >
-                    {t("settings.backgroundImageChoose")}
-                  </button>
-                  {backgroundImage && (
-                    <button
-                      className="settings-theme-delete"
-                      onClick={() => setBackgroundImage("")}
-                    >
-                      {t("settings.backgroundImageClear")}
-                    </button>
-                  )}
-                </span>
-              </div>
-              {backgroundImage && (
-                <>
-                  <div className="settings-row">
-                    <span className="settings-bg-filename">
-                      {backgroundImage.split(/[\\/]/).pop()}
-                    </span>
-                  </div>
+                    {fontOptions.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_FONT_FAMILY_ID}>{t("settings.fontFamilyCustom")}</option>
+                  </select>
+                </label>
+
+                {selectedFontPresetId === CUSTOM_FONT_FAMILY_ID && (
                   <label className="settings-row">
-                    <span>{t("settings.backgroundDim")}</span>
+                    <span>{t("settings.fontFamilyCustomValue")}</span>
                     <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={backgroundDim}
-                      onChange={(e) => setBackgroundDim(Number(e.target.value))}
+                      type="text"
+                      value={fontFamily}
+                      onChange={(e) => setFontFamily(e.target.value)}
                     />
                   </label>
-                </>
-              )}
+                )}
+
+                <label className="settings-row">
+                  <span>{t("settings.fontSize")}</span>
+                  <input
+                    type="number"
+                    min={FONT_SIZE_MIN}
+                    max={FONT_SIZE_MAX}
+                    value={fontSize}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      // setFontSize 會夾在 FONT_SIZE_MIN/MAX 內；輸入中的空字串（NaN）略過。
+                      if (v > 0) setFontSize(v);
+                    }}
+                  />
+                </label>
+
+                <label className="settings-row">
+                  <span>{t("settings.cursorStyle")}</span>
+                  <select
+                    value={cursorStyle}
+                    onChange={(e) => setCursorStyle(e.target.value as CursorStyle)}
+                  >
+                    {CURSOR_STYLES.map((c) => (
+                      <option key={c} value={c}>
+                        {t(CURSOR_STYLE_KEYS[c])}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="settings-row">
+                  <span>{t("settings.cursorBlink")}</span>
+                  <input
+                    type="checkbox"
+                    checked={cursorBlink}
+                    onChange={(e) => setCursorBlink(e.target.checked)}
+                  />
+                </label>
+
+                <label className="settings-row">
+                  <span>{t("settings.statusSymbols")}</span>
+                  <input
+                    type="checkbox"
+                    checked={statusSymbols}
+                    onChange={(e) => setStatusSymbols(e.target.checked)}
+                  />
+                </label>
+                <p className="settings-hint">{t("settings.statusSymbolsHint")}</p>
+              </section>
+
+              <section className="settings-group">
+                <div className="settings-row">
+                  <span>{t("settings.backgroundImage")}</span>
+                  <span className="settings-bg-controls">
+                    <button
+                      className="settings-secondary"
+                      onClick={async () => {
+                        const path = await pickImage();
+                        if (path) setBackgroundImage(path);
+                      }}
+                    >
+                      {t("settings.backgroundImageChoose")}
+                    </button>
+                    {backgroundImage && (
+                      <button
+                        className="settings-theme-delete"
+                        onClick={() => setBackgroundImage("")}
+                      >
+                        {t("settings.backgroundImageClear")}
+                      </button>
+                    )}
+                  </span>
+                </div>
+                {backgroundImage && (
+                  <>
+                    <div className="settings-row">
+                      <span className="settings-bg-filename" title={backgroundImage}>
+                        {backgroundImage.split(/[\\/]/).pop()}
+                      </span>
+                    </div>
+                    <label className="settings-row settings-bg-dim">
+                      <span>{t("settings.backgroundDim")}</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        aria-valuetext={`${backgroundDim}%`}
+                        value={backgroundDim}
+                        onChange={(e) => setBackgroundDim(Number(e.target.value))}
+                      />
+                      <span className="settings-bg-percent" aria-hidden="true">{backgroundDim}%</span>
+                    </label>
+                  </>
+                )}
+              </section>
             </>
           )}
 

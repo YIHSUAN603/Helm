@@ -19,7 +19,7 @@ const FOCUSABLE = 'button, input, select, [tabindex="0"]';
 
 /** 可成為 Tab 停留點的元素（modal focus trap 用；排除 disabled 與 tabindex=-1）。 */
 const MODAL_FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), details > summary:first-of-type, [tabindex]:not([tabindex="-1"])';
 
 /**
  * Modal focus trap：aria-modal 只是語意宣告，Tab 仍會把焦點帶出對話框到
@@ -32,7 +32,10 @@ export function trapTabKey(
 ): void {
   const focusables = Array.from(
     container.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE),
-  ).filter((el) => el.offsetParent !== null); // 略過 display:none 的元素
+  ).filter((el) =>
+    el.offsetParent !== null &&
+    !el.matches("details:not([open]) > :not(summary), details:not([open]) > :not(summary) *"),
+  );
   if (focusables.length === 0) return;
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
