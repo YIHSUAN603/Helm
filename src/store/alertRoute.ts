@@ -23,6 +23,7 @@ export interface AlertScope {
   // 非 readonly：resolveFocusedWorkspace 的既有簽名收的是可變陣列。
   sessions: Session[];
   activeId: string | null;
+  emptyWorkspaceId?: string | null;
 }
 
 /** 桌面通知 gating 所需的環境：類型開關（settings）+ 視窗焦點 + workspace/pane 歸屬。 */
@@ -41,7 +42,7 @@ export function desktopNotifyContext(
     enabled: st.notificationsEnabled && perKind,
     windowFocused: document.hasFocus(),
     inFocusedWorkspace:
-      sess.workspaceId === resolveFocusedWorkspace(scope.sessions, scope.activeId),
+      sess.workspaceId === resolveFocusedWorkspace(scope.sessions, scope.activeId, scope.emptyWorkspaceId),
     paneVisible: visibleIds.includes(sess.id),
     notifyHiddenPanes: st.notifyHiddenPanes,
   };

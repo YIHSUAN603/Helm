@@ -1,7 +1,7 @@
 // 側欄 session 投影（元素級 memoization / 參照穩定性）的純函式測試。
 // 執行：node --experimental-strip-types tests/sidebar-projection.test.ts
 import assert from "node:assert";
-import { projectSidebarSessions } from "../src/store/sidebarProjection.ts";
+import { groupSidebarSessions, projectSidebarSessions } from "../src/store/sidebarProjection.ts";
 import type { Session } from "../src/store/sessions.ts";
 
 let passed = 0;
@@ -58,5 +58,68 @@ check("移除後重加同 id 產生新投影物件", out5[1] !== out3[0]);
 const empty1 = projectSidebarSessions([]);
 const empty2 = projectSidebarSessions([]);
 check("空陣列輸出參照穩定", empty1 === empty2 && empty1.length === 0);
+
+const codex = makeSession("codex", {
+  agentId: "codex",
+  agentLabel: "Codex",
+  agentRunning: true,
+});
+const secondCodex = makeSession("codex-2", {
+  agentId: "codex",
+  agentLabel: "Codex",
+  agentRunning: true,
+  agentState: "waiting",
+});
+const withPrompt = makeSession("codex-2", {
+  ...secondCodex,
+  pendingPrompt: { kind: "question", text: "Choose an environment" },
+});
+const initialWaiting = projectSidebarSessions([secondCodex]);
+const asked = projectSidebarSessions([withPrompt]);
+check("late question updates an already waiting Space entry",
+  asked !== initialWaiting && asked[0].promptText === "Choose an environment");
+check("equivalent prompt content preserves references",
+  projectSidebarSessions([{ ...withPrompt, pendingPrompt: { ...withPrompt.pendingPrompt! } }]) === asked);
+const approved = projectSidebarSessions([{ ...secondCodex, pendingApproval: "Deploy?" }]);
+check("replacement approval removes old question text",
+  approved[0].pendingApproval === "Deploy?" && approved[0].promptText === undefined);
+const claude = makeSession("claude", {
+  agentId: "claude",
+  agentLabel: "Claude Code",
+  agentRunning: true,
+});
+const restored = makeSession("restored", {
+  restored: true,
+  agentId: "codex",
+  agentLabel: "Codex",
+});
+const sessions = [codex, a, claude, restored, secondCodex];
+const grouping = (input: Session[]) =>
+  groupSidebarSessions(projectSidebarSessions(input)).map(({ id, label, sessions }) =>
+    [id, label, sessions.map((session) => session.id)],
+  );
+const expectedGroups = [
+  [null, undefined, ["a", "restored"]],
+  ["codex", "Codex", ["codex", "codex-2"]],
+  ["claude", "Claude Code", ["claude"]],
+];
+check("groups live agents by profile and puts restored terminals with shells",
+  assert.deepStrictEqual(grouping(sessions), expectedGroups) === undefined);
+check("activity, agent state and seen status preserve grouping",
+  assert.deepStrictEqual(grouping([
+    { ...codex, agentState: "done", doneSeen: true, status: "busy" },
+    ...sessions.slice(1),
+  ]), expectedGroups) === undefined);
+check("confirmed agent and PTY exits move terminals to shells with resume identity retained",
+  assert.deepStrictEqual(grouping([
+    { ...codex, agentRunning: false },
+    a,
+    { ...claude, status: "exited" },
+    restored,
+    secondCodex,
+  ]), [
+    [null, undefined, ["codex", "a", "claude", "restored"]],
+    ["codex", "Codex", ["codex-2"]],
+  ]) === undefined);
 
 console.log(`sidebar-projection: ${passed} checks passed`);

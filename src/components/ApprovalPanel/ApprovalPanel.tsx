@@ -9,11 +9,10 @@ import {
   respondApproval,
 } from "../../commands/actions";
 import { focusActiveTerminal, handleDismissKey } from "../../focus/focusUtils";
-import { useSessionStore } from "../../store/sessions";
+import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
 import { useUiStore } from "../../store/ui";
 import {
   pendingApprovalsInWorkspace,
-  resolveFocusedWorkspace,
 } from "../../store/workspaceGroups";
 import { useT } from "../../i18n";
 import "./ApprovalPanel.css";
@@ -24,7 +23,7 @@ export function ApprovalPanel() {
   // usage/state tick（PTY 輸出頻率）不會重繪整個面板。
   const pending = useSessionStore(
     useShallow((s) =>
-      pendingApprovalsInWorkspace(s.sessions, resolveFocusedWorkspace(s.sessions, s.activeId)),
+      pendingApprovalsInWorkspace(s.sessions, focusedWorkspaceId(s)),
     ),
   );
   const collapsed = useUiStore((s) => s.approvalCollapsed);

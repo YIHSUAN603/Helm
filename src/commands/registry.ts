@@ -4,7 +4,7 @@
 // hotkey, a PrefixBinding in prefix.ts (Ctrl+A sequences; plus a menu item
 // in lib.rs when useful). Direct bindings in keymap.ts are reserved for the
 // few shortcuts that must work without the prefix (currently only ⌘⇧P).
-import { useSessionStore } from "../store/sessions";
+import { focusedWorkspaceId, useSessionStore } from "../store/sessions";
 import { groupTreeOf, useLayoutStore } from "../store/layout";
 import { useUiStore } from "../store/ui";
 import { useBriefStore } from "../store/briefs";
@@ -12,10 +12,7 @@ import { useThemeStore } from "../store/theme";
 import { useCompanionStore } from "../store/companion";
 import { isUnlocked } from "../companion/progress";
 import { collectSessionIds } from "../store/layoutTree";
-import {
-  pendingApprovalsInWorkspace,
-  resolveFocusedWorkspace,
-} from "../store/workspaceGroups";
+import { pendingApprovalsInWorkspace } from "../store/workspaceGroups";
 import { listLaunchers } from "../agents/registry";
 import { cycleFocusRegion, focusActiveTerminal } from "../focus/focusUtils";
 import { useLanguageStore } from "../store/language";
@@ -51,9 +48,8 @@ function activeHasApproval(): boolean {
 
 // Scoped to the focused workspace, matching respondAllApprovals' semantics.
 function anyApproval(): boolean {
-  const { sessions, activeId } = useSessionStore.getState();
-  const workspaceId = resolveFocusedWorkspace(sessions, activeId);
-  return pendingApprovalsInWorkspace(sessions, workspaceId).length > 0;
+  const state = useSessionStore.getState();
+  return pendingApprovalsInWorkspace(state.sessions, focusedWorkspaceId(state)).length > 0;
 }
 
 /** Leaves in the active session's split group (0 when ungrouped). */
@@ -354,7 +350,6 @@ function staticCommands(): Command[] {
       title: t("command.focusTerminal"),
       category: t("category.view"),
       keywords: "focus terminal",
-      enabled: hasActive,
       run: focusActiveTerminal,
     },
     {

@@ -81,8 +81,7 @@ Gotchas that cost time here, so they are worth knowing:
 
 - **`.session-item.active`** marks the active row. `data-active` is the *pane's*
   attribute, not the row's.
-- The add-session button title is `在此 Workspace 新增 <launcher>` and tracks
-  the default launcher name, so match on the prefix.
+- `.sidebar-session-create` opens a terminal in the current Space.
 - The renderer is `CanvasAddon`, so there is **no `.xterm-rows`** DOM row list to
   count — read `.xterm-screen` and the canvas layers instead.
 - vite may bind IPv6 (`::1`) only — it does on Windows — so a socket probe on

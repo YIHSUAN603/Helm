@@ -74,6 +74,8 @@ function sess(
   check("null active → default", resolveFocusedWorkspace(sessions, null) === DEFAULT_WORKSPACE_ID);
   check("unknown active → default", resolveFocusedWorkspace(sessions, "nope") === DEFAULT_WORKSPACE_ID);
   check("no sessions → default", resolveFocusedWorkspace([], "s1") === DEFAULT_WORKSPACE_ID);
+  check("an explicitly selected empty space remains focused", resolveFocusedWorkspace(sessions, null, "w3") === "w3");
+  check("an active terminal takes precedence over the previous empty space", resolveFocusedWorkspace(sessions, "s2", "w3") === "w2");
 }
 
 // sessionsInWorkspace: membership and order

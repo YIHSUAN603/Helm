@@ -12,6 +12,7 @@
 }
 
 .sidebar-header {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -19,54 +20,24 @@
   padding: 10px 10px 8px;
 }
 
-.sidebar-new-session {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--app-bg);
-}
-
-.sidebar-new-session > button {
-  min-width: 0;
-  border: 0;
-  background: none;
-  color: var(--fg);
-  font: inherit;
-  font-size: 12px;
-  padding: 5px 7px;
-  cursor: pointer;
-}
-
-.sidebar-new-session > button:hover,
-.sidebar-session-launchers[aria-expanded="true"] {
-  background: var(--active);
-}
-
-.sidebar-session-create {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebar-new-session .sidebar-session-launchers {
-  flex: none;
-  border-left: 1px solid var(--border);
-}
-
-.sidebar-new-session .sidebar-launcher-menu {
-  top: calc(100% + 4px);
-  left: 0;
-  right: auto;
-  max-height: 50vh;
-  overflow-y: auto;
-}
-
 .sidebar-actions {
   display: flex;
   align-items: center;
   gap: 2px;
+}
+
+.sidebar-spaces-title {
+  color: var(--fg);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.session-category {
+  margin: 8px 0 2px;
+  padding-inline: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
 }
 
 .session-list {
@@ -82,34 +53,16 @@
   overflow-y: hidden;
 }
 
-/* Groups are separated by space, not by rules or boxes — one gap is cheaper to
-   read than a border and never competes with the active row's fill. */
 .workspace-group {
   border-radius: 6px;
-  margin-bottom: 10px;
-}
-
-.workspace-group:last-child {
   margin-bottom: 2px;
 }
 
-/* Shown only when no row is under the pointer (header, padding, collapsed,
-   empty) — the insertion line covers every other case.
-   All three drop affordances draw in --accent, not --active: --active is the
-   *selected row background* (see .session-item.active), which on the dark
-   themes is a near-invisible surface grey. */
+/* The outline marks a drop in the group padding. Rows get an insertion line. */
 .workspace-group.drag-over {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
   background: var(--hover);
-}
-
-.workspace-group[data-ws-drop="before"] {
-  box-shadow: inset 0 2px 0 var(--accent);
-}
-
-.workspace-group[data-ws-drop="after"] {
-  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 /* Zero height plus a negative margin: the indicator never reflows the rows it
@@ -125,65 +78,6 @@
   border-radius: 1px;
 }
 
-.workspace-header {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 4px 5px 6px;
-  border-radius: 5px;
-  cursor: pointer;
-  color: var(--muted);
-  /* Also a drag source, so it needs the same gesture opt-out as
-     .session-item below -- see the note there. */
-  touch-action: none;
-}
-
-.workspace-header:hover {
-  background: var(--hover);
-}
-
-/* The chevron is a control, not information: it stays dim until the group is
-   hovered so the resting line reads as name + count only. */
-.workspace-chevron {
-  flex: 0 0 auto;
-  width: 9px;
-  font-size: 8px;
-  opacity: 0.5;
-  transition: opacity 0.1s ease;
-}
-
-.workspace-head:hover .workspace-chevron,
-.workspace-head:focus-within .workspace-chevron {
-  opacity: 1;
-}
-
-/* Uppercase + tight tracking marks this as a section label one level above the
-   session rows, which stay sentence-case. Size alone is too weak a signal at
-   11px, and going bigger would out-shout the session titles that matter more. */
-/* `min-width` is the px counterpart of workspaceNameBudget's 5-character floor:
-   that floor cannot go lower (below 5 `middleEllipsis` stops eliding entirely),
-   so the box must not shrink under what 5 characters need — otherwise the two
-   disagree at the minimum sidebar width and CSS clips the tail after all. The
-   count beside it yields first (flex-shrink: 1). */
-.workspace-name {
-  flex: 1 1 auto;
-  min-width: 42px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* The focused workspace is where new sessions land and which panels scope to,
-   so its label is the one that gets full contrast. */
-.workspace-group[data-focused="true"] .workspace-name {
-  color: var(--fg);
-}
-
 .sidebar-inline-confirm {
   flex: 1 1 auto;
   min-width: 0;
@@ -192,8 +86,6 @@
   line-height: 1.3;
 }
 
-/* Mouse equivalents of the Enter/Esc confirmation keys. Always opaque (no
-   hover-action class) so the confirmation is completable without a keyboard. */
 .icon-btn.confirm-yes,
 .icon-btn.confirm-no {
   flex: 0 0 auto;
@@ -209,38 +101,6 @@
   color: var(--c-red);
 }
 
-/* Session count: a tabular figure in a fixed-width slot, so the number's own
-   width never shifts the buttons that follow it as sessions come and go.
-   `flex-shrink: 1` lets it give the slot back when the line runs out of room at
-   the minimum sidebar width — the sessions are listed right below, so the count
-   is the cheapest thing here to sacrifice to the name. */
-.workspace-count {
-  flex: 0 1 auto;
-  min-width: 14px;
-  text-align: right;
-  font-size: 9.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-  opacity: 0.65;
-  overflow: hidden;
-}
-
-/* Pending-approval alert badge; reuses the agent-waiting color and pulse. */
-.workspace-approval-badge {
-  flex: 0 0 auto;
-  min-width: 16px;
-  text-align: center;
-  border: none;
-  cursor: pointer;
-  background: var(--c-peach);
-  color: var(--on-status);
-  border-radius: 8px;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 0 5px;
-  animation: pulse 0.8s ease-in-out infinite;
-}
-
 .workspace-rename-input,
 .session-rename-input {
   flex: 1 1 auto;
@@ -252,132 +112,9 @@
   padding: 1px 4px;
 }
 
-.workspace-rename-input {
-  font-size: 11px;
-  font-weight: 700;
-}
-
 /* Matches .session-name so the row does not jump when editing starts. */
 .session-rename-input {
   font-size: 12.5px;
-}
-
-/* 平常不佔位（display: none，而不是 opacity: 0）：透明的按鈕照樣吃掉約 80px，
-   名稱整天被省略成「WORKS…CE 1」，只為了 hover 時才用得到的鍵。hover 時名稱
-   讓出空間、暫時改由 CSS 從尾端裁切 —— 正在點按鈕的那一刻，名稱完整與否
-   遠不如按鈕可點重要。workspaceNameBudget 只算靜止狀態。 */
-.workspace-header .icon-btn.hover-action {
-  display: none;
-}
-
-/* 觸發掛在 .workspace-head 而不是 .workspace-header：首行的 + / × 與第二行的
-   設定鍵同時現身，游標移到第二行時首行這兩顆不該跟著消失。 */
-.workspace-head:hover .icon-btn.hover-action,
-.workspace-head:focus-within .icon-btn.hover-action {
-  display: inline-block;
-}
-
-/* Folder / recipe buttons light up when this workspace has one set — and stay
-   visible at rest, overriding `hover-action`: "this workspace has a folder" is
-   information, not an action, so it must survive the pointer leaving. */
-.workspace-header .icon-btn.on {
-  display: inline-block;
-  color: var(--accent);
-}
-
-/* Default-folder line: shown under the header when a folder is set. Sits inside
-   the rail's indent so it reads as a property of the workspace, not a sibling
-   of the session rows. */
-.workspace-folder {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 4px 5px 15px;
-  color: var(--muted);
-  font-size: 9.5px;
-  opacity: 0.8;
-}
-
-.workspace-folder-icon {
-  flex: 0 0 auto;
-  font-size: 9px;
-  opacity: 0.7;
-}
-
-/* Long paths are truncated from the *left* so the trailing segment (the folder
-   name — the part that identifies the workspace) stays readable.
-
-   Deliberately NOT `direction: rtl`: that flips the base paragraph direction,
-   so the bidi algorithm reorders the path's LTR runs and puts the ellipsis on
-   the wrong side. A Windows path (`C:\Users\...\Helm`) comes out visually
-   rearranged and jammed against the left edge. Scrolling the overflow to the
-   right keeps a pure-LTR layout and clips the head instead. */
-.workspace-folder-path {
-  flex: 1 1 auto;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-align: left;
-}
-
-/* Persisted folder that is not reachable right now (unmounted volume, moved
-   project): keep showing the path, but say it will not be used. */
-.workspace-folder[data-missing="true"] .workspace-folder-path {
-  color: var(--c-peach);
-  text-decoration: line-through;
-}
-
-.workspace-folder[data-missing="true"] .workspace-folder-icon {
-  opacity: 0.4;
-}
-
-.workspace-folder .icon-btn.hover-action {
-  opacity: 0;
-}
-
-.workspace-folder:hover .icon-btn.hover-action {
-  opacity: 1;
-}
-
-/* 操作鍵全部回到 header 那一行。原本擠不下是因為每顆鍵都用 15px 字級 + 6px
-   padding；縮成 12px / 4px 後四顆鍵合計約 76px，220px 的側欄放得下，名稱也還有
-   足夠寬度（見 workspaceNameBudget）。少一列就少一套顯示規則要推理。 */
-.workspace-head {
-  display: flex;
-  flex-direction: column;
-}
-
-.workspace-header-actions {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 0;
-}
-
-/* 群組左緣的色條：取代「靠 padding 縮排辨識層級」。縮排只有幾個 px 的視覺差，
-   一條連續的垂直線才能一眼看出哪些 session 屬於同一個 workspace，而且不必再
-   為了對齊而犧牲 session 名稱的寬度。 */
-.workspace-sessions {
-  position: relative;
-  padding-left: 9px;
-}
-
-.workspace-sessions::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: 1px;
-  bottom: 1px;
-  width: 1.5px;
-  border-radius: 1px;
-  background: var(--border);
-}
-
-/* 只有被聚焦的 workspace 亮起色條，其餘保持 border 灰 —— 六個 workspace 同時
-   亮accent 就等於全部都不亮。 */
-.workspace-group[data-focused="true"] .workspace-sessions::before {
-  background: var(--accent);
-  opacity: 0.55;
 }
 
 .session-item {
@@ -385,21 +122,16 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 4px 5px 7px;
+  padding: 5px 4px 5px 9px;
   border-radius: 5px;
   cursor: pointer;
   color: var(--muted);
-  /* Both drag sources take pointer capture (see dragContext.tsx). Without
-     touch-action: none WebView2 reads a vertical drag over this scrolling
-     list as a scroll gesture and fires pointercancel instead, killing the
-     drag silently -- the same pairing SidebarResizer/SplitResizers use. */
+  /* Keep WebView2 from converting a drag to a scroll gesture and cancelling
+     the pointer sequence. */
   touch-action: none;
 }
 
-/* Split-group cluster: shared tint + a left-edge connector bracket joining rows.
-   The bracket draws in the rail gutter (left: -7px, same track as the active
-   row's marker) rather than inside the row — at the old `left: 3px` it landed a
-   few px from the workspace rail and the two read as one smudged double line. */
+/* Split-group cluster: a shared tint and a bracket along the rows' left edge. */
 .session-item[data-cluster-pos="first"],
 .session-item[data-cluster-pos="middle"],
 .session-item[data-cluster-pos="last"] {
@@ -411,7 +143,7 @@
 .session-item[data-cluster-pos="last"]::before {
   content: "";
   position: absolute;
-  left: -7px;
+  left: 1px;
   width: 1.5px;
   background: var(--muted);
   border-radius: 1px;
@@ -438,8 +170,7 @@
    Use :focus directly — these rows are keyboard-nav targets only (a mouse
    click refocuses the terminal on the next frame). Inset offset keeps the
    ring inside the scrolling list so it can't be clipped. */
-.session-item:focus,
-.workspace-header:focus {
+.session-item:focus {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -459,10 +190,10 @@
 .session-item.active::after {
   content: "";
   position: absolute;
-  left: -7px;
+  left: 1px;
   top: 4px;
   bottom: 4px;
-  width: 1.5px;
+  width: 2px;
   border-radius: 1px;
   background: var(--accent);
 }
@@ -658,20 +389,14 @@
   color: var(--fg);
 }
 
-/* Row-level buttons are deliberately smaller than the sidebar-header ones: four
-   of them share the workspace line with the name, and at the default 15px/6px
-   they were what forced the actions onto a second row. A 20px square still
-   clears a comfortable pointer target. */
-.workspace-header .icon-btn,
-.session-item .icon-btn,
-.workspace-folder .icon-btn {
-  font-size: 12px;
-  padding: 0;
-  width: 20px;
-  height: 20px;
+.session-item .icon-btn {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
 }
 
 .session-item .icon-btn.close {
@@ -734,7 +459,6 @@
    dragContext.tsx for why HTML5 DnD is unusable inside Tauri on Windows), so
    the dragged item is dimmed in place while the insertion line carries the
    "where will it land" information. */
-.workspace-group[data-dragging="true"] > .workspace-head,
 .session-item[data-dragging="true"] {
   opacity: 0.4;
 }

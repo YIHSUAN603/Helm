@@ -1,0 +1,29 @@
+.space-add-trigger {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+  font: inherit;
+  font-size: 20px;
+}
+
+.space-add-trigger:hover,
+.space-add-trigger[aria-expanded="true"] {
+  background: var(--active);
+}
+
+.space-add-error {
+  position: absolute;
+  top: 100%;
+  inset-inline: 10px;
+  z-index: 49;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--sidebar-bg);
+  color: var(--fg);
+  font-size: 12px;
+}

@@ -104,23 +104,21 @@ below.
 
 ## Organizing sessions
 
-The sidebar has two levels: **workspaces** (groups) containing **sessions**
-(individual terminals).
+The sidebar lists **Spaces** above the current Space's terminals. Spaces that
+need input come first, followed by running Spaces and a collapsible idle list.
+Select a waiting row to focus its terminal, or select a Space to switch to it
+and continue browsing the sidebar. `Ctrl+A g` focuses the Space list, where
+`↑` / `↓` and `Home` / `End` move focus and `Enter` opens the focused item.
 
-- **New workspace** — click **+** in the sidebar header; it's ready for you
-  to name right away.
-- **Rename a workspace** — double-click its header, or select it and press
-  `F2`.
-- **Delete a workspace** — hover its header and click the **×**; this also
-  closes every session in it. The default workspace can't be deleted.
-- **Collapse/expand** — click the header or its chevron.
-- **Set a default folder** — hover the workspace and click **📁** to pick a
-  folder; new sessions started in that workspace open there. The chosen path
-  is shown under the header — hover it and click **×** to clear. A workspace
-  without a folder falls back to the default working directory in Settings.
-- **New session in a workspace** — hover the workspace and click its **+**.
-- **Move a session** — drag it onto another workspace (even a collapsed
-  one) to drop it there.
+- Choose **New empty Space** from the **+** beside Spaces, then use **Open first
+  terminal** when you're ready to start working.
+- Choose **Open project folder** from the same menu to open a shell in a folder.
+  Opening that folder again reuses its Space.
+- Use **⋯** beside the current Space name to rename it, set or clear its folder,
+  change its startup settings, or delete it and close its terminals. The
+  default Space is always available.
+- Use **+ Terminal** or its launcher menu to open another terminal in the current Space.
+- **Reorder sessions** — drag sessions within their category.
 - **Rename a session** — double-click it, or select it and press `F2` or
   `r` (`Ctrl+A r` works from anywhere). Handy when three tabs are all
   running `claude`. Clear the name to go back to the automatic one the
@@ -129,13 +127,12 @@ The sidebar has two levels: **workspaces** (groups) containing **sessions**
   `Delete`/`Backspace`.
 
 Each session shows a status dot (thinking, running, awaiting approval, done,
-error — or idle/running/exited for a plain shell) plus an agent badge if
-one is running. A workspace you're not currently viewing shows a badge with
-its pending-approval count — click it to jump straight to that approval.
+error — or idle/running/exited for a plain shell). Switching back to a project
+restores the last terminal you viewed there.
 
-Your workspaces — their names, folders, and collapsed state — are remembered
-between launches. Sessions are not: every launch starts with one fresh
-session. If a workspace's folder isn't reachable (an external drive that
+Helm remembers Space names and folders between launches.
+Enable **Restore sessions and split layout** in Settings to reopen your
+sessions. If a workspace's folder isn't reachable (an external drive that
 isn't mounted, a project you moved), its path is shown struck through and
 new sessions there start in your home directory instead.
 
@@ -322,26 +319,23 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | --- | --- |
 | `Ctrl+Shift+P` | Command Palette |
 
-### Sidebar (focused row)
+### Terminal list
 
 Bare keys only — held Ctrl / Alt / Cmd is left to the global layer and the OS.
 
 | Key | Action |
 | --- | --- |
-| `j · k · ↑ · ↓ · g · G` | Move focus through the tree |
-| `Shift+↑ · Shift+K` | Move up (within the workspace) |
-| `Shift+↓ · Shift+J` | Move down (within the workspace) |
+| `j · k · ↑ · ↓ · g · G` | Move focus through the terminal list |
+| `Shift+↑ · Shift+K` | Move the terminal up in its category |
+| `Shift+↓ · Shift+J` | Move the terminal down in its category |
 | `r · F2` | Rename |
-| `c` | New session in this workspace |
-| `w` | New workspace |
-| `f` | Choose a folder and open a new session |
-| `Delete · Backspace · x` | Close session / delete workspace (asks first) |
+| `c` | New terminal in this Space |
+| `w` | New empty Space |
+| `f` | Choose a folder and open a terminal |
+| `Delete · Backspace · x` | Close terminal (asks first) |
 | `Esc` | Back to the terminal |
-| `Enter · Space` | Activate session |
-| `Enter · Space` | Collapse or expand workspace |
-| `h · ←` | Focus the parent workspace |
-| `h · ←` | Collapse workspace |
-| `l · →` | Expand workspace, or enter it |
+| `Enter · Space` | Focus this terminal |
+| `h · ←` | Focus the Space management button |
 
 ### Panels and overlays
 

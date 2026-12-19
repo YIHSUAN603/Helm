@@ -1,7 +1,7 @@
 // Impure command helpers bridging the stores, PTY, and DOM focus.
 // Shared by the command registry and components so buttons and hotkeys
 // go through the exact same code path.
-import { markVisibleDoneSeen, useSessionStore, type Session } from "../store/sessions";
+import { focusedWorkspaceId, markVisibleDoneSeen, useSessionStore, type Session } from "../store/sessions";
 import { initialSessionTracker } from "../store/initialSession";
 import { clearNotifyDedupe, isBusyState } from "../store/notificationRouter";
 import { markApprovalAnswered } from "../store/approvalSuppress";
@@ -18,6 +18,7 @@ import { resolveResumePlan, type ResumePlan } from "../agents/resume";
 import { groupTreeOf, useLayoutStore } from "../store/layout";
 import { useWorkspaceStore, expandWorkspace } from "../store/workspaces";
 import { findWorkspaceByFolder, workspaceNameForFolder } from "../store/launchFolder";
+import { activeAgentIdFor } from "../store/sidebarProjection";
 import {
   DEFAULT_WORKSPACE_ID,
   clusterBySplitGroup,
@@ -25,7 +26,6 @@ import {
   groupSessions,
   pendingApprovalsInWorkspace,
   recipeStartup,
-  resolveFocusedWorkspace,
   sessionsInWorkspace,
   type RecipeStartup,
 } from "../store/workspaceGroups";
@@ -117,7 +117,7 @@ export function newSession(
   options: NewSessionOptions = {},
 ): string {
   const store = useSessionStore.getState();
-  const targetWs = workspaceId ?? resolveFocusedWorkspace(store.sessions, store.activeId);
+  const targetWs = workspaceId ?? focusedWorkspaceId(store);
   const focus = options.focus !== false;
   const id = store.createSession(
     launcher,
@@ -240,19 +240,17 @@ function sessionIdsInSidebarOrder(): string[] {
 }
 
 /**
- * Move the focused session one step up (-1) or down (+1) inside its workspace.
- * Clamps at the workspace edge rather than hopping into the neighbouring one:
- * a hop would run the cross-workspace path, which evicts the session from its
- * split group — too destructive for an arrow key, and with no undo.
+ * Reorder within the focused session's visible category.
  */
 export function moveSessionInSidebar(sessionId: string, delta: 1 | -1): void {
   const { sessions, reorderSession } = useSessionStore.getState();
   const session = sessions.find((s) => s.id === sessionId);
   if (!session) return;
+  const categoryId = activeAgentIdFor(session);
   const { trees } = useLayoutStore.getState();
   const groupIdOf = (id: string) => findTreeBySession(trees, id);
   const rows: OrderRow[] = clusterBySplitGroup(
-    sessionsInWorkspace(sessions, session.workspaceId),
+    sessionsInWorkspace(sessions, session.workspaceId).filter((s) => activeAgentIdFor(s) === categoryId),
     groupIdOf,
   ).map(({ session: s, cluster }) => ({ id: s.id, groupId: cluster.groupId }));
   const i = rows.findIndex((r) => r.id === sessionId);
@@ -293,8 +291,15 @@ export function newWorkspace(): string {
   return id;
 }
 
+/** Add an unbound space without opening a terminal. */
+export function newEmptyWorkspace(): string {
+  const id = useWorkspaceStore.getState().createWorkspace();
+  useSessionStore.getState().selectWorkspace(id);
+  return id;
+}
+
 /** Delete a workspace together with every session in it (PTYs die on unmount). */
-export function removeWorkspace(id: string): void {
+export function removeWorkspace(id: string, fallbackId = DEFAULT_WORKSPACE_ID): void {
   if (id === DEFAULT_WORKSPACE_ID) return;
   const sessionStore = useSessionStore.getState();
   for (const s of sessionStore.sessions) {
@@ -303,6 +308,8 @@ export function removeWorkspace(id: string): void {
     }
   }
   useWorkspaceStore.getState().deleteWorkspace(id);
+  const current = useSessionStore.getState();
+  if (focusedWorkspaceId(current) === id) current.selectWorkspace(fallbackId);
 }
 
 /** Write the profile's approve/reject key sequence to the PTY and clear the prompt. */
@@ -336,9 +343,8 @@ export function respondApproval(
 
 /** Respond to every pending approval in the focused workspace only. */
 export function respondAllApprovals(approve: boolean): void {
-  const { sessions, activeId } = useSessionStore.getState();
-  const workspaceId = resolveFocusedWorkspace(sessions, activeId);
-  for (const s of pendingApprovalsInWorkspace(sessions, workspaceId)) {
+  const state = useSessionStore.getState();
+  for (const s of pendingApprovalsInWorkspace(state.sessions, focusedWorkspaceId(state))) {
     respondApproval(s.id, s.agentId, approve);
   }
 }
@@ -382,12 +388,6 @@ function activeGroupTree(): LayoutNode | null {
 export function focusSidebar(): void {
   const ui = useUiStore.getState();
   if (ui.sidebarHidden) ui.setSidebarHidden(false);
-  // Expand the active session's workspace so its row (the region entry
-  // point) is rendered; otherwise focus would fall back to a header button.
-  const { sessions, activeId } = useSessionStore.getState();
-  const active = sessions.find((s) => s.id === activeId);
-  if (active) expandWorkspace(active.workspaceId);
-  // The sidebar (or its entry row) may only exist after the next render.
   requestAnimationFrame(() => focusRegion("sidebar"));
 }
 

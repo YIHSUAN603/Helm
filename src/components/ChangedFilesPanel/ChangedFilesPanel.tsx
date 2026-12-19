@@ -3,10 +3,9 @@
 import { memo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { activateSession } from "../../commands/actions";
-import { useSessionStore, type Session } from "../../store/sessions";
+import { focusedWorkspaceId, useSessionStore, type Session } from "../../store/sessions";
 import { useUiStore } from "../../store/ui";
 import {
-  resolveFocusedWorkspace,
   sessionsInWorkspace,
   workspaceChangedFileCount,
 } from "../../store/workspaceGroups";
@@ -90,13 +89,13 @@ function ChangedFilesPanelContent() {
   // 不會重繪面板；total 是 primitive，值沒變就不重繪。
   const groups = useSessionStore(
     useShallow((s) =>
-      sessionsInWorkspace(s.sessions, resolveFocusedWorkspace(s.sessions, s.activeId)).filter(
+      sessionsInWorkspace(s.sessions, focusedWorkspaceId(s)).filter(
         (x) => (x.changedFiles?.length ?? 0) > 0,
       ),
     ),
   );
   const total = useSessionStore((s) =>
-    workspaceChangedFileCount(s.sessions, resolveFocusedWorkspace(s.sessions, s.activeId)),
+    workspaceChangedFileCount(s.sessions, focusedWorkspaceId(s)),
   );
 
   const onClose = () => setFilesOpen(false);

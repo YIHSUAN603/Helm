@@ -4,10 +4,9 @@
 //
 // 「回答了一個 prompt」看的是離開 waiting 後的下一個狀態（trackAnswer），而不是
 // respondApproval：使用者在 terminal 直接按 y 不會經過 Helm 的按鈕。
-import { useSessionStore, type Session } from "./sessions";
+import { focusedWorkspaceId, useSessionStore, type Session } from "./sessions";
 import { useNotificationsStore } from "./notifications";
 import { detectAgentEvent, isBusyState } from "./notificationRouter";
-import { resolveFocusedWorkspace } from "./workspaceGroups";
 import { companionVisible, useCompanionStore } from "./companion";
 import {
   LONG_TURN_MS,
@@ -28,10 +27,14 @@ let leftWaiting = new Set<string>();
 /** 每個 session 這回合 agent 實際工作了多久（見 stepTurn）。 */
 let turns = new Map<string, TurnClock>();
 
-function onSessions(sessions: Session[], prevSessions: Session[], activeId: string | null): void {
+function onSessions(
+  sessions: Session[],
+  prevSessions: Session[],
+  activeId: string | null,
+  focusedWs: string,
+): void {
   const companion = useCompanionStore.getState();
   const prevById = new Map(prevSessions.map((s) => [s.id, s]));
-  const focusedWs = resolveFocusedWorkspace(sessions, activeId);
   let addedFiles = 0;
 
   for (const s of sessions) {
@@ -109,7 +112,7 @@ export function startCompanionWatch(): void {
 
   useSessionStore.subscribe((s, prev) => {
     if (s.sessions === prev.sessions) return;
-    onSessions(s.sessions, prev.sessions, s.activeId);
+    onSessions(s.sessions, prev.sessions, s.activeId, focusedWorkspaceId(s));
   });
 
   // interrupted 沒有對應的 agentState（PTY 死掉後狀態直接被清掉），只能從通知

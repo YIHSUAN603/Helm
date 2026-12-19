@@ -94,7 +94,7 @@ interface TerminalProps {
   /** Reports whether the requested cwd started, before any startup command is sent. */
   onSpawned?: (requestedFolderStarted: boolean) => void;
   /** 回傳 true 表示提示清除尚待確認，無新輸出時也要再掃描。 */
-  onScan?: (text: string) => boolean | void;
+  onScan?: (text: string, alternateBuffer: boolean) => boolean | void;
   /** 原始輸出串流（已解碼文字），供逐行擷取成本/檔案變更。 */
   onStream?: (text: string) => void;
 }
@@ -348,7 +348,7 @@ function TerminalImpl({
       };
     });
     const scans = createScanScheduler(
-      () => cbRef.current.onScan?.(readBufferText(term, scanFloor)),
+      () => cbRef.current.onScan?.(readBufferText(term, scanFloor), term.buffer.active.type === "alternate"),
       SCAN_DEBOUNCE_VISIBLE_MS,
     );
     const onOutput = () => {
@@ -615,16 +615,17 @@ function TerminalImpl({
     const term = termRef.current;
     const fit = fitRef.current;
     if (!term || !fit) return;
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       try {
         fit.fit();
-        // Double-clicking an inactive session's sidebar row activates this pane
-        // *and* opens its rename box; grabbing focus here would blur-commit it.
-        if (useUiStore.getState().renamingSessionId !== id) term.focus();
+        const renaming = useUiStore.getState().renamingSessionId === id;
+        const browsingSpaces = document.activeElement?.closest(".space-navigation");
+        if (!renaming && !browsingSpaces) term.focus();
       } catch {
         /* ignore */
       }
     });
+    return () => cancelAnimationFrame(frame);
   }, [focused, id]);
 
   // Visible ⇢ refit (display just flipped from none; dimensions are valid by

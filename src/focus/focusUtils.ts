@@ -65,12 +65,9 @@ export function handleDismissKey(
   return true;
 }
 
-/** Focus the active pane's xterm hidden textarea (where typing goes). */
+/** Focus the active terminal input or the empty Space's first-terminal button. */
 export function focusActiveTerminal(): void {
-  const el = document.querySelector<HTMLElement>(
-    '.pane[data-active="true"] .xterm-helper-textarea',
-  );
-  el?.focus();
+  entryPoint("terminal")?.focus();
 }
 
 function regionOf(el: Element | null): FocusRegion {
@@ -84,7 +81,7 @@ function entryPoint(region: FocusRegion): HTMLElement | null {
   if (region === "terminal") {
     return document.querySelector<HTMLElement>(
       '.pane[data-active="true"] .xterm-helper-textarea',
-    );
+    ) ?? document.querySelector<HTMLElement>('[data-focus-region="terminal"] [data-region-entry]');
   }
   const host = document.querySelector<HTMLElement>(`[data-focus-region="${region}"]`);
   if (!host) return null;

@@ -28,9 +28,9 @@ def main() -> int:
         boot(page)
         expect(page.locator("html")).to_have_attribute("lang", "zh-TW")
 
-        page.get_by_role("button", name="＋ 工作階段").click()
+        page.get_by_role("button", name="＋ 終端").click()
         expect(page.locator(".session-item")).to_have_count(2)
-        launcher = page.get_by_role("button", name="選擇工作階段類型")
+        launcher = page.get_by_role("button", name="選擇終端類型")
         launcher.click()
         expect(page.get_by_role("menuitem")).to_have_text(["Shell", "Claude Code", "Codex"])
         expect(page.get_by_role("menuitem", name="Shell")).to_be_focused()

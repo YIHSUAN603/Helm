@@ -1,0 +1,116 @@
+.workspace-head {
+  position: relative;
+  flex: 0 0 auto;
+  padding: 8px 10px 4px;
+  border-top: 1px solid var(--border);
+}
+
+.workspace-header,
+.workspace-delete-confirmation {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+}
+
+.workspace-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-folder {
+  padding: 3px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.workspace-folder-path {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.workspace-folder[data-missing="true"] .workspace-folder-path {
+  color: var(--c-peach);
+  text-decoration: line-through;
+}
+
+.workspace-folder-error {
+  padding-top: 4px;
+  color: var(--c-peach);
+  font-size: 11px;
+}
+
+.workspace-rename-input {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.workspace-manage-trigger,
+.sidebar-session-create,
+.sidebar-session-launchers {
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+  font: inherit;
+}
+
+.workspace-manage-trigger {
+  width: 26px;
+  height: 28px;
+  border-radius: 5px;
+  padding: 0;
+  font-size: 17px;
+}
+
+.sidebar-new-session {
+  display: flex;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--app-bg);
+}
+
+.sidebar-session-create,
+.sidebar-session-launchers {
+  padding: 5px 6px;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.sidebar-session-create {
+  border-radius: 5px 0 0 5px;
+  white-space: nowrap;
+}
+
+.sidebar-session-launchers {
+  border-left: 1px solid var(--border);
+  border-radius: 0 5px 5px 0;
+}
+
+.workspace-manage-trigger:hover,
+.workspace-manage-trigger[aria-expanded="true"],
+.sidebar-session-create:hover,
+.sidebar-session-launchers:hover,
+.sidebar-session-launchers[aria-expanded="true"] {
+  background: var(--active);
+}
+
+.sidebar-session-create:focus,
+.workspace-delete-confirmation button:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.workspace-delete-confirmation {
+  flex: 1 0 0;
+  min-width: 0;
+}

@@ -1,17 +1,12 @@
 // Sidebar-local keyboard mapping. Keeping this DOM-free makes the interaction
-// contract easy to test and prevents workspace/session rows from drifting.
+// contract easy to test.
 // A table (rather than an if-chain) so the shortcut reference can be generated
 // from it — see commands/shortcutDocs.ts.
 import { hasNonShiftModifier, type ModifierStateLike } from "../../focus/listNav.ts";
 
-export type SidebarTarget = "workspace" | "session";
-
 export type SidebarShortcut =
   | "activate-session"
-  | "toggle-workspace"
   | "focus-parent"
-  | "collapse-workspace"
-  | "expand-or-enter-workspace"
   | "rename"
   | "new-session"
   | "new-workspace"
@@ -33,8 +28,6 @@ export interface SidebarBinding {
    */
   shift?: boolean;
   action: SidebarShortcut;
-  /** Rows this applies to; absent = both. */
-  targets?: SidebarTarget[];
   /** i18n key for the generated shortcut reference. */
   titleKey: string;
 }
@@ -73,32 +66,12 @@ export const SIDEBAR_TABLE: SidebarBinding[] = [
   {
     keys: ["Enter", " "],
     action: "activate-session",
-    targets: ["session"],
     titleKey: "shortcut.sidebar.activateSession",
-  },
-  {
-    keys: ["Enter", " "],
-    action: "toggle-workspace",
-    targets: ["workspace"],
-    titleKey: "shortcut.sidebar.toggleWorkspace",
   },
   {
     keys: ["h", "ArrowLeft"],
     action: "focus-parent",
-    targets: ["session"],
     titleKey: "shortcut.sidebar.focusParent",
-  },
-  {
-    keys: ["h", "ArrowLeft"],
-    action: "collapse-workspace",
-    targets: ["workspace"],
-    titleKey: "shortcut.sidebar.collapse",
-  },
-  {
-    keys: ["l", "ArrowRight"],
-    action: "expand-or-enter-workspace",
-    targets: ["workspace"],
-    titleKey: "shortcut.sidebar.expand",
   },
 ];
 
@@ -108,13 +81,9 @@ export interface SidebarKeyLike extends ModifierStateLike {
   shiftKey?: boolean;
 }
 
-export function resolveSidebarShortcut(
-  target: SidebarTarget,
-  e: SidebarKeyLike,
-): SidebarShortcut | null {
+export function resolveSidebarShortcut(e: SidebarKeyLike): SidebarShortcut | null {
   if (hasNonShiftModifier(e)) return null;
   for (const b of SIDEBAR_TABLE) {
-    if (b.targets && !b.targets.includes(target)) continue;
     if (b.shift && !e.shiftKey) continue;
     if (b.keys.includes(e.key)) return b.action;
   }

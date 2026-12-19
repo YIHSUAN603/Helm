@@ -1,0 +1,46 @@
+.sidebar-menu-options {
+  position: absolute;
+  top: 100%;
+  inset-inline: 10px;
+  z-index: 50;
+  max-height: min(50vh, 240px);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--sidebar-bg);
+  box-shadow: 0 4px 14px #0003;
+}
+
+.sidebar-menu-options > button {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 3px;
+  padding: 7px 10px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.sidebar-menu-options > button[data-danger="true"] {
+  color: var(--c-red);
+}
+
+.sidebar-menu-options > button:hover {
+  background: var(--hover);
+}
+
+.sidebar-menu-options > button:focus,
+.sidebar-menu > button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.sidebar-menu > button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: wait;
+}

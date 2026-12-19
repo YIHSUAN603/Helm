@@ -3,7 +3,7 @@ import { codexPlanUsage } from "../../ipc/codexUsage";
 // 頂部工具列：左側是全局艦隊狀態 chips（誰在跑/誰在等你，點擊輪替跳轉），
 // 右側顯示聚焦 session 的 Agent 方案額度與用量，變更計數限縮在聚焦 workspace。
 import { useShallow } from "zustand/react/shallow";
-import { useSessionStore } from "../../store/sessions";
+import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
 import { FLEET_STATES, fleetCounts, type FleetState } from "../../store/fleet";
 import { activateNextInFleetState } from "../../commands/actions";
 import { useNotificationsStore } from "../../store/notifications";
@@ -11,7 +11,6 @@ import { unreadCount } from "../../store/notificationCenter";
 import { useUiStore } from "../../store/ui";
 import { installPendingUpdate, useUpdateStore } from "../../store/update";
 import {
-  resolveFocusedWorkspace,
   workspaceChangedFileCount,
 } from "../../store/workspaceGroups";
 import type { PlanUsage } from "../../agents/hookEvents";
@@ -92,7 +91,7 @@ export function Toolbar() {
   const sessionCount = useSessionStore((s) => s.sessions.length);
   const claudeUsage = useSessionStore((s) => s.accountPlanUsage);
   const changedCount = useSessionStore((s) =>
-    workspaceChangedFileCount(s.sessions, resolveFocusedWorkspace(s.sessions, s.activeId)),
+    workspaceChangedFileCount(s.sessions, focusedWorkspaceId(s)),
   );
   const active = useSessionStore(
     useShallow((s) => {

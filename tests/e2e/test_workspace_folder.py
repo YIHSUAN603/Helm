@@ -132,6 +132,50 @@ def main():
         page.wait_for_function("__folderSpawns.some(s => s.id === __folderMembers().at(-1).id && !s.cwd)")
         r.check("cwd fallback preserves original session", page.evaluate("__folderMembers().length === 2 && __folderMembers().some(s => s.id === __folderInitial)"))
 
+        spaces = page.get_by_role("navigation", name="Spaces")
+        page.evaluate("__folderPath = 'C:/space-project'")
+        page.locator(".space-add-trigger").click()
+        page.get_by_role("menuitem", name="開啟專案資料夾…").click()
+        page.wait_for_function("__folderSpawns.some(s => s.cwd === 'C:/space-project')")
+        page.locator(".space-navigation-idle").click()
+        folder_space = spaces.get_by_role("button", name="space-project", exact=True)
+        r.eq("opening a folder selects its space", folder_space.get_attribute("aria-current"), "true")
+        r.eq("only the selected space's shell is listed", page.locator(".session-list .session-item").count(), 1)
+        page.evaluate("""() => {
+          const state = __folderApi.useSessionStore.getState();
+          window.__folderShellId = state.activeId;
+          state.setDetectedAgent(state.activeId, 'codex', 'Codex');
+          state.setAgentState(state.activeId, 'waiting', 'Choose an option', 'question');
+        }""")
+        r.eq("agent classification appears under the selected space", page.locator(".session-category").all_text_contents(), ["Codex"])
+        page.locator(".space-add-trigger").click()
+        # WKWebView can blur the focused menu item without focusing the pointer target.
+        page.wait_for_function("document.activeElement.matches('.space-add-options button')")
+        page.evaluate("document.activeElement.blur()")
+        page.get_by_role("menuitem", name="新增空白 Space").click()
+        page.locator(".workspace-rename-input").fill("臨時工作")
+        page.locator(".workspace-rename-input").press("Enter")
+        r.eq("an empty space has no visible sessions", page.locator(".session-list .session-item").count(), 0)
+        r.check("an empty space has no active terminal", page.evaluate("__folderApi.useSessionStore.getState().activeId === null"))
+        r.check("the background terminal still exists", page.evaluate("__folderApi.useSessionStore.getState().sessions.some(s => s.id === __folderShellId)"))
+        page.locator(".sidebar-session-launchers").click()
+        page.wait_for_function("document.activeElement.matches('.sidebar-launcher-menu button')")
+        page.evaluate("document.activeElement.blur()")
+        page.get_by_role("menuitem", name="Shell").click()
+        r.eq("a launcher still opens after a pointer-style blur", page.locator(".session-category").all_text_contents(), ["Shell"])
+        folder_space.click()
+        r.check("switching back restores the previous terminal", page.evaluate("__folderApi.useSessionStore.getState().activeId === __folderShellId"))
+        page.evaluate("""() => {
+          const state = __folderApi.useSessionStore.getState();
+          state.setAgentRunning(__folderShellId, false);
+          state.clearApproval(__folderShellId);
+        }""")
+        r.eq("returning to a shell moves the same terminal back", page.locator(".session-category").all_text_contents(), ["Shell"])
+        page.locator(".space-add-trigger").click()
+        page.get_by_role("menuitem", name="開啟專案資料夾…").click()
+        page.wait_for_function("__folderSpawns.filter(s => s.cwd === 'C:/space-project').length === 2")
+        r.eq("reopening a path adds a shell to the same space", page.locator(".session-list .session-item").count(), 2)
+
         ctx.close()
         browser.close()
     return r.report("workspace-folder")

@@ -49,6 +49,7 @@ export interface Session {
   // ---- agent 相關 ----
   agentId: string | null; // profile id（launcher 指定或被動偵測到）
   agentLabel?: string;
+  agentRunning?: boolean; // Runtime only. The agent identity survives a return to the shell.
   agentState?: AgentState;
   // agentState 最後一次改變的時間（提醒卡的「完成 · 4 分鐘前」）。本次執行的
   // 觀測值，不持久化。
@@ -96,6 +97,8 @@ export interface Session {
 interface SessionState {
   sessions: Session[];
   activeId: string | null;
+  emptyWorkspaceId: string | null;
+  selectWorkspace: (id: string) => void;
   // 方案速率限制剩餘（Claude Code Pro/Max，來自 statusline rate_limits）。
   // 帳號級、跨 session 同一份，故存全 app 最新值而非掛在個別 session 上。
   accountPlanUsage?: PlanUsage;
@@ -139,6 +142,7 @@ interface SessionState {
    * 狀態、提示與用量一併清掉。要不要換由呼叫端決定（agents/agentSwitch.ts）。
    */
   setDetectedAgent: (id: string, profileId: string, label: string) => void;
+  setAgentRunning: (id: string, running: boolean) => void;
   setAgentState: (
     id: string,
     state: AgentState,
@@ -215,8 +219,8 @@ export function markVisibleDoneSeen(): void {
 
 /** gating 環境的 scope（sessions + activeId）；見 alertRoute.desktopNotifyContext。 */
 function alertScope(): AlertScope {
-  const { sessions, activeId } = useSessionStore.getState();
-  return { sessions, activeId };
+  const { sessions, activeId, emptyWorkspaceId } = useSessionStore.getState();
+  return { sessions, activeId, emptyWorkspaceId };
 }
 
 /**
@@ -300,14 +304,31 @@ function forgetAgentRuntime(id: string, clearApproval: (id: string) => void) {
   clearApproval(id);
 }
 
+const lastActiveByWorkspace = new Map<string, string>();
+
 export const useSessionStore = create<SessionState>((set, get) => ({
   sessions: [],
   activeId: null,
+  emptyWorkspaceId: null,
+
+  selectWorkspace: (id) => {
+    const { sessions, activeId, emptyWorkspaceId, setActive } = get();
+    if (activeId && resolveFocusedWorkspace(sessions, activeId, emptyWorkspaceId) === id) return;
+    const lastId = lastActiveByWorkspace.get(id);
+    const target = sessions.find((s) => s.workspaceId === id && s.id === lastId)
+      ?? sessions.find((s) => s.workspaceId === id);
+    if (target) {
+      setActive(target.id);
+    } else if (emptyWorkspaceId !== id || activeId !== null) {
+      useLayoutStore.getState().clearZoom();
+      set({ activeId: null, emptyWorkspaceId: id });
+    }
+  },
 
   createSession: (launcher, workspaceId, cwd, startup, options) => {
     const id = crypto.randomUUID();
     const profileId = launcher?.profileId ?? null;
-    const { sessions, activeId } = get();
+    const { sessions, activeId, emptyWorkspaceId } = get();
     const session: Session = {
       id,
       // 標題編號從既有清單推導（同 nextWorkspaceName）：module counter 撐不過
@@ -315,10 +336,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       title: launcher?.label ?? nextSessionTitle(sessions),
       status: "idle",
       createdAt: Date.now(),
-      workspaceId: workspaceId ?? resolveFocusedWorkspace(sessions, activeId),
+      workspaceId: workspaceId ?? resolveFocusedWorkspace(sessions, activeId, emptyWorkspaceId),
       cwd,
       env: startup?.env,
       agentId: profileId,
+      agentRunning: profileId !== null,
       agentLabel: profileId ? getProfile(profileId).label : undefined,
       // Launcher 優先，recipe command 讓位：使用者從選單挑了具體 agent，那是比
       // workspace 預設更明確的意圖。recipe command 只在「純新建、未選 launcher」
@@ -328,8 +350,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     initialSessionTracker.invalidateWorkspace(session.workspaceId);
     set((s) => ({
       sessions: [...s.sessions, session],
-      // 沒有任何 active 時（第一個 session）仍要接手，否則畫面上什麼都沒有。
-      activeId: options?.activate === false ? (s.activeId ?? id) : id,
+      ...(options?.activate === false && (s.activeId || s.emptyWorkspaceId)
+        ? {}
+        : { activeId: id, emptyWorkspaceId: null }),
     }));
     return id;
   },
@@ -342,12 +365,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const sibling = siblingFirstSession(groupTreeOf(layout.trees, id), id);
     layout.removeSession(id);
     const remaining = sessions.filter((s) => s.id !== id);
-    let nextActive = activeId;
     if (activeId === id) {
       const idx = sessions.findIndex((s) => s.id === id);
-      nextActive = sibling ?? remaining[idx]?.id ?? remaining[idx - 1]?.id ?? null;
+      const workspaceId = sessions[idx]?.workspaceId;
+      const next = sessions.slice(idx + 1).find((s) => s.workspaceId === workspaceId)
+        ?? sessions.slice(0, idx).reverse().find((s) => s.workspaceId === workspaceId);
+      set({
+        sessions: remaining,
+        activeId: sibling ?? next?.id ?? null,
+        emptyWorkspaceId: sibling || next ? null : (workspaceId ?? null),
+      });
+    } else {
+      set({ sessions: remaining });
     }
-    set({ sessions: remaining, activeId: nextActive });
     markVisibleDoneSeen();
     clearNotifyDedupe(id);
     invalidatePromptButtons(id);
@@ -390,7 +420,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // zoom 只屬於被放大的那個 pane：焦點移走就還原（tmux 行為）。
     const layout = useLayoutStore.getState();
     if (layout.zoomedId !== null && layout.zoomedId !== id) layout.clearZoom();
-    if (get().activeId !== id) set({ activeId: id });
+    if (get().activeId !== id) set({ activeId: id, emptyWorkspaceId: null });
     markVisibleDoneSeen();
   },
 
@@ -440,12 +470,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((s) => ({
       sessions: s.sessions.map((x) =>
         x.id === id
-          ? { ...x, ...(cur.agentId ? AGENT_USAGE_RESET : {}), agentId: profileId, agentLabel: label }
+          ? { ...x, ...(cur.agentId ? AGENT_USAGE_RESET : {}), agentId: profileId, agentLabel: label, agentRunning: true }
           : x,
       ),
     }));
   },
 
+  setAgentRunning: (id, running) => {
+    const current = get().sessions.find((session) => session.id === id);
+    if (!current?.agentId || current.agentRunning === running) return;
+    set((state) => ({
+      sessions: state.sessions.map((session) =>
+        session.id === id ? { ...session, agentRunning: running } : session,
+      ),
+    }));
+  },
 
   setAgentState: (id, state, prompt, kind = "approval", details) => {
     initialSessionTracker.markUsed(id);
@@ -623,7 +662,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   restoreSessions: ({ sessions, activeId }) => {
     initialSessionTracker.reset();
     if (sessions.length === 0) return;
-    set({ sessions, activeId: activeId ?? sessions[0].id });
+    set({ sessions, activeId: activeId ?? sessions[0].id, emptyWorkspaceId: null });
   },
 
   setUsage: (id, usage) => {
@@ -667,3 +706,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }));
   },
 }));
+
+/** Shared scope for workspace panels, including spaces without terminals. */
+export function focusedWorkspaceId(state: Pick<SessionState, "sessions" | "activeId" | "emptyWorkspaceId">): string {
+  return resolveFocusedWorkspace(state.sessions, state.activeId, state.emptyWorkspaceId);
+}
+
+useSessionStore.subscribe((state, previous) => {
+  if (state.activeId === previous.activeId || !state.activeId) return;
+  const session = state.sessions.find((s) => s.id === state.activeId);
+  if (session) lastActiveByWorkspace.set(session.workspaceId, session.id);
+});

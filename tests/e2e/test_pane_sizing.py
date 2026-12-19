@@ -27,9 +27,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from harness import Results, boot, dev_server, fresh_page  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-# Title is "在此 Workspace 新增 <launcher>" and tracks the default
-# launcher name, so match the stable prefix rather than the whole string.
-ADD_SESSION_BTN = "button[title^='在此 Workspace 新增']"
+ADD_SESSION_BTN = ".sidebar-session-create"
 
 # A correctly fitted pane leaves at most one partial cell plus padding unused.
 # The squeeze bug produced a grid clamped to a minimum (roughly 9x5 cells), i.e.

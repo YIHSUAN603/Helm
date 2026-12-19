@@ -44,18 +44,9 @@ ACTIVE_ID_JS = """
 
 
 def add_sessions(page, count):
-    """Add sessions to the first workspace via its + button (opens a launcher menu)."""
+    """Add shell sessions to the current Space."""
     for _ in range(count):
-        # Title is "新增 <launcher>" and tracks the default launcher name
-        # ("Shell"), so match on the stable prefix rather than the whole string.
-        # Header actions are display:none until the header is hovered.
-        page.locator(".workspace-head").first.hover()
-        page.locator("button[title^='在此 Workspace 新增']").first.click()
-        page.wait_for_timeout(120)
-        menu = page.locator(".launcher-menu button[role='menuitem']")
-        if menu.count() > 0:
-            menu.first.click()
-            page.wait_for_timeout(220)
+        page.locator(".sidebar-session-create").click()
 
 
 def drag_row(page, from_idx, to_idx, settle=320):
@@ -103,9 +94,6 @@ def main():
             # --- DOM preconditions the Windows fix depends on ---------------
             ta = page.eval_on_selector(".session-item", "e => getComputedStyle(e).touchAction")
             r.eq("session rows set touch-action:none (else WebView2 pointercancel)", ta, "none")
-
-            wh = page.eval_on_selector(".workspace-header", "e => getComputedStyle(e).touchAction")
-            r.eq("workspace headers set touch-action:none", wh, "none")
 
             add_sessions(page, 3)
             order = sidebar_order(page)

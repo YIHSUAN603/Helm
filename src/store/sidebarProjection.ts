@@ -11,21 +11,55 @@ import type { Session } from "./sessions";
 export type SidebarSession = Pick<
   Session,
   "id" | "title" | "status" | "workspaceId" | "agentState" | "doneSeen" | "pendingApproval"
->;
+> & {
+  activeAgentId: string | null;
+  agentLabel?: string;
+  promptText?: string;
+};
+
+interface SidebarSessionGroup {
+  id: string | null;
+  label: string | undefined;
+  sessions: SidebarSession[];
+}
+
+export function activeAgentIdFor(session: Pick<Session, "agentId" | "agentRunning" | "status">): string | null {
+  return session.agentRunning && session.status !== "exited" ? session.agentId : null;
+}
+
+export function groupSidebarSessions(sessions: readonly SidebarSession[]): SidebarSessionGroup[] {
+  const groups = new Map<string | null, SidebarSessionGroup>();
+  for (const session of sessions) {
+    const id = session.activeAgentId;
+    const existing = groups.get(id);
+    if (existing) {
+      existing.sessions.push(session);
+      existing.label ??= session.agentLabel;
+    } else {
+      groups.set(id, { id, label: session.agentLabel, sessions: [session] });
+    }
+  }
+  const shell = groups.get(null);
+  groups.delete(null);
+  return shell ? [shell, ...groups.values()] : [...groups.values()];
+}
 
 let prevInput: Session[] | null = null;
 let prevOutput: SidebarSession[] = [];
 let cache = new Map<string, SidebarSession>();
 
-function sameProjected(s: Session, p: SidebarSession): boolean {
+function sameProjected(s: Session, p: SidebarSession, activeAgentId: string | null): boolean {
   return (
     s.id === p.id &&
     s.title === p.title &&
     s.status === p.status &&
     s.workspaceId === p.workspaceId &&
+    activeAgentId === p.activeAgentId &&
+    (activeAgentId ? s.agentLabel : undefined) === p.agentLabel &&
     s.agentState === p.agentState &&
     s.doneSeen === p.doneSeen &&
-    s.pendingApproval === p.pendingApproval
+    s.pendingApproval === p.pendingApproval &&
+    s.pendingPrompt?.text === p.promptText
   );
 }
 
@@ -39,17 +73,21 @@ export function projectSidebarSessions(sessions: Session[]): SidebarSession[] {
   let changed = sessions.length !== prevOutput.length;
   const output = sessions.map((s, i) => {
     const prev = cache.get(s.id);
+    const activeAgentId = activeAgentIdFor(s);
     const proj =
-      prev && sameProjected(s, prev)
+      prev && sameProjected(s, prev, activeAgentId)
         ? prev
         : {
             id: s.id,
             title: s.title,
             status: s.status,
             workspaceId: s.workspaceId,
+            activeAgentId,
+            agentLabel: activeAgentId ? s.agentLabel : undefined,
             agentState: s.agentState,
             doneSeen: s.doneSeen,
             pendingApproval: s.pendingApproval,
+            promptText: s.pendingPrompt?.text,
           };
     nextCache.set(s.id, proj);
     if (proj !== prevOutput[i]) changed = true;

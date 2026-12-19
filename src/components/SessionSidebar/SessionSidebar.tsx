@@ -1,26 +1,22 @@
-// Session 側欄看板：兩層階層 — workspace（可摺疊群組）→ session。
-// 「⊞」新增 workspace（立即進入命名）；新增 session 由各 workspace 群組
-// 自己的「+」launcher 負責（見 WorkspaceGroup）。session 只能在自己的
-// workspace 內拖曳換位置（跨 workspace 搬移請用鍵盤或其他路徑）。
-// Keyboard: roving focus over headers + items (arrows / Enter / Delete / F2),
-// Esc back to the terminal; the launcher menu is fully arrow-navigable.
 import { useMemo, useRef } from "react";
-import { useSessionStore } from "../../store/sessions";
+import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
 import { projectSidebarSessions } from "../../store/sidebarProjection";
 import { useWorkspaceStore } from "../../store/workspaces";
 import {
   groupSessions,
   clusterBySplitGroup,
-  resolveFocusedWorkspace,
   DEFAULT_WORKSPACE_ID,
 } from "../../store/workspaceGroups";
 import { useLayoutStore } from "../../store/layout";
 import { findTreeBySession } from "../../store/layoutTree";
 import { useUiStore } from "../../store/ui";
-import { newWorkspace } from "../../commands/actions";
+import { activateSession, newEmptyWorkspace, openFolderSession, removeWorkspace } from "../../commands/actions";
+import { pickFolder } from "../../ipc/dialog";
 import { runCommand } from "../../commands/registry";
 import { WorkspaceGroup } from "./WorkspaceGroup";
-import { NewSessionButton } from "./NewSessionButton";
+import { CurrentSpaceHeader } from "./CurrentSpaceHeader";
+import { SpaceAddMenu } from "./SpaceAddMenu";
+import { SpaceNavigation, type SpaceNavigationHandle } from "./SpaceNavigation";
 import { SidebarDragProvider, useSidebarDragContext } from "./dragContext";
 import { SidebarResizer } from "./SidebarResizer";
 import { SessionPeek } from "./SessionPeek";
@@ -47,6 +43,8 @@ function SessionSidebarBody() {
   // 投影 selector：usage tick 等非顯示欄位的變更回傳同一個參照，側欄零重繪。
   const sessions = useSessionStore((s) => projectSidebarSessions(s.sessions));
   const activeId = useSessionStore((s) => s.activeId);
+  const selectedId = useSessionStore(focusedWorkspaceId);
+  const selectWorkspace = useSessionStore((s) => s.selectWorkspace);
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const trees = useLayoutStore((s) => s.trees);
   const setRenamingId = useUiStore((s) => s.setRenamingWorkspaceId);
@@ -56,25 +54,21 @@ function SessionSidebarBody() {
   const shortcutsOpen = useUiStore((s) => s.shortcutsOpen);
   const sidebarWidth = useSettingsStore((s) => s.sidebarWidth);
   const listRef = useRef<HTMLDivElement>(null);
+  const navigation = useRef<SpaceNavigationHandle>(null);
   const { rootRef: asideRef } = useSidebarDragContext();
 
   const groups = useMemo(() => {
-    const groupIdOf = (id: string) => findTreeBySession(trees, id);
-    return groupSessions(workspaces, sessions).map((g) => ({
-      workspace: g.workspace,
-      sessions: clusterBySplitGroup(g.sessions, groupIdOf),
-    }));
-  }, [workspaces, sessions, trees]);
+    return groupSessions(workspaces, sessions);
+  }, [workspaces, sessions]);
+  const selected = groups.find((group) => group.workspace.id === selectedId) ?? groups[0];
+  const rows = useMemo(() => selected
+    ? clusterBySplitGroup(selected.sessions, (id) => findTreeBySession(trees, id))
+    : [], [selected, trees]);
 
-  // Derived, never stored (see workspaceGroups): the active session's workspace
-  // is the one panels scope to, so the sidebar gives its label full contrast.
-  const focusedWorkspaceId = useMemo(
-    () => resolveFocusedWorkspace(sessions, activeId),
-    [sessions, activeId],
-  );
-
-  const addWorkspace = () => {
-    setRenamingId(newWorkspace());
+  const deleteSpace = (id: string) => {
+    const neighbor = navigation.current?.adjacentSpace(id) ?? DEFAULT_WORKSPACE_ID;
+    removeWorkspace(id, neighbor);
+    requestAnimationFrame(() => navigation.current?.focusSpace(neighbor));
   };
 
   return (
@@ -86,16 +80,15 @@ function SessionSidebarBody() {
         style={{ width: `${sidebarWidth}px` }}
       >
         <div className="sidebar-header">
-          <NewSessionButton workspaceId={focusedWorkspaceId} />
+          <span className="sidebar-spaces-title">{t("sidebar.spaces")}</span>
           <div className="sidebar-actions">
-            <button
-              className="icon-btn"
-              aria-label={t("sidebar.newWorkspace")}
-              title={t("sidebar.newWorkspace")}
-              onClick={addWorkspace}
-            >
-              ⊞
-            </button>
+            <SpaceAddMenu
+              onCreateEmpty={() => setRenamingId(newEmptyWorkspace())}
+              onOpenFolder={async () => {
+                const folder = await pickFolder();
+                if (folder) openFolderSession(folder);
+              }}
+            />
             {/* 摺疊按鈕放在側欄右緣：位置本身就說明「收起這個面板」；
                 收起後由 Toolbar 的 ☰（僅隱藏時顯示）帶回。 */}
             <button
@@ -109,19 +102,32 @@ function SessionSidebarBody() {
           </div>
         </div>
 
+        <SpaceNavigation
+          ref={navigation}
+          groups={groups}
+          selectedId={selectedId}
+          onSelect={selectWorkspace}
+          onSelectSession={activateSession}
+        />
+        {selected && (
+          <CurrentSpaceHeader
+            key={selected.workspace.id}
+            workspace={selected.workspace}
+            sessionCount={selected.sessions.length}
+            deletable={selected.workspace.id !== DEFAULT_WORKSPACE_ID}
+            onDelete={() => deleteSpace(selected.workspace.id)}
+          />
+        )}
         <div className="session-list" ref={listRef}>
-          {groups.map((g, index) => (
+          {selected && (
             <WorkspaceGroup
-              key={g.workspace.id}
-              workspace={g.workspace}
-              sessions={g.sessions}
+              key={selected.workspace.id}
+              workspace={selected.workspace}
+              sessions={rows}
               activeId={activeId}
               listRef={listRef}
-              deletable={g.workspace.id !== DEFAULT_WORKSPACE_ID}
-              focused={g.workspace.id === focusedWorkspaceId}
-              regionEntry={!activeId && index === 0}
             />
-          ))}
+          )}
         </div>
 
         <div className="sidebar-footer">

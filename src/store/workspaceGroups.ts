@@ -191,15 +191,16 @@ export function groupSessions<S extends { workspaceId: string }>(
 }
 
 /**
- * Workspace that currently has focus: the active session's, else default.
+ * Workspace that currently has focus: the active session's, else the selected empty space.
  * Also where a new session lands.
  */
 export function resolveFocusedWorkspace(
   sessions: { id: string; workspaceId: string }[],
   activeId: string | null,
+  emptyWorkspaceId?: string | null,
 ): string {
   const active = sessions.find((s) => s.id === activeId);
-  return active?.workspaceId ?? DEFAULT_WORKSPACE_ID;
+  return active?.workspaceId ?? emptyWorkspaceId ?? DEFAULT_WORKSPACE_ID;
 }
 
 /** Sessions belonging to one workspace, in insertion order. */

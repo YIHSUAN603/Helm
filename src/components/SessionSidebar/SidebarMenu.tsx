@@ -1,0 +1,129 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { handleDismissKey } from "../../focus/focusUtils";
+import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
+import "./SidebarMenu.css";
+
+interface SidebarMenuItem {
+  id: string;
+  label: string;
+  onSelect: () => void;
+  danger?: boolean;
+}
+
+interface SidebarMenuProps {
+  label: string;
+  triggerText: string;
+  triggerClass: string;
+  menuClass?: string;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
+  disabled?: boolean;
+  items: SidebarMenuItem[];
+}
+
+export function SidebarMenu({
+  label,
+  triggerText,
+  triggerClass,
+  menuClass = "",
+  triggerRef,
+  disabled = false,
+  items,
+}: SidebarMenuProps) {
+  const id = useId();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const localTriggerRef = useRef<HTMLButtonElement>(null);
+  const trigger = triggerRef ?? localTriggerRef;
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+
+  useLayoutEffect(() => {
+    if (open) menuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
+
+  const dismiss = () => {
+    setOpen(false);
+    trigger.current?.focus();
+  };
+
+  return (
+    <div
+      className="sidebar-menu"
+      ref={rootRef}
+      onBlur={(event) => {
+        // Some WebViews omit relatedTarget on pointer blur. The pointerdown
+        // handler still dismisses outside clicks in that case.
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+          setOpen(false);
+        }
+      }}
+      onKeyDown={(event) => {
+        if (!open || event.nativeEvent.isComposing || event.keyCode === 229 || hasNonShiftModifier(event)) return;
+        if (handleDismissKey(event, dismiss)) return;
+        if (event.key === "Tab") {
+          requestAnimationFrame(() => setOpen(false));
+          return;
+        }
+        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) &&
+            handleListKey(event.key, menuRef.current, "[role=menuitem]")) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+    >
+      <button
+        ref={trigger}
+        className={triggerClass}
+        type="button"
+        aria-label={label}
+        title={label}
+        aria-disabled={disabled || undefined}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => {
+          if (!disabled) setOpen(!open);
+        }}
+        onKeyDown={(event) => {
+          if (disabled || open || event.nativeEvent.isComposing || event.keyCode === 229 || hasNonShiftModifier(event)) return;
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(true);
+          }
+        }}
+      >
+        {triggerText}
+      </button>
+      {open && (
+        <div ref={menuRef} id={id} role="menu" className={`sidebar-menu-options ${menuClass}`} aria-label={label}>
+          {items.map(({ id, label, onSelect, danger }) => (
+            <button
+              key={id}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              data-danger={danger || undefined}
+              onClick={() => {
+                dismiss();
+                onSelect();
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

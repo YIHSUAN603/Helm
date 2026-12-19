@@ -295,12 +295,24 @@ body {
   min-height: 0;
 }
 
-.empty-hint {
+.empty-space {
   position: absolute;
   inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--muted);
-  font-size: 13px;
+}
+
+.empty-space-create {
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--app-bg);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.empty-space-create:hover {
+  background: var(--hover);
 }

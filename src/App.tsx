@@ -249,7 +249,9 @@ function LazyOverlays() {
           workspaceId={recipeWorkspaceId}
           onClose={() => {
             setRecipeWorkspaceId(null);
-            focusActiveTerminal();
+            const trigger = document.querySelector<HTMLElement>(".workspace-manage-trigger");
+            if (trigger) trigger.focus();
+            else focusActiveTerminal();
           }}
         />
       )}
@@ -301,7 +303,13 @@ function adoptAgent(id: string, profile: AgentProfile, source: AgentSignalSource
     agentState: sess.agentState,
     currentEnded: sess.agentId !== null && getEndedAgent(id) === sess.agentId,
   });
-  if (!adopt) return sess;
+  if (!adopt) {
+    if (sess.agentId === profile.id && (source === "hook" || source === "notify")) {
+      clearEndedAgent(id);
+      store.setAgentRunning(id, true);
+    }
+    return sess;
+  }
   store.setDetectedAgent(id, profile.id, profile.label);
   return useSessionStore.getState().sessions.find((x) => x.id === id);
 }
@@ -354,7 +362,10 @@ function handleProgramStatus(id: string, status: ProgramStatus) {
   const sig = deriveProgramSignal(profile, status);
   if (!sig) return;
   // 又送了回報 = 程式還在（或重新啟動了），不再算已結束。
-  if (sig.action !== "clear") clearEndedAgent(id);
+  if (sig.action !== "clear") {
+    clearEndedAgent(id);
+    store.setAgentRunning(id, true);
+  }
   const now = Date.now();
   // 回報代表上一個提示已經結束（被回答、取消或回合結束）：記下來，避免畫面上
   // 殘留的同一個選單在重繪時把它復活（與 handleScan 的清除路徑同一套規則）。
@@ -370,7 +381,10 @@ function handleProgramStatus(id: string, status: ProgramStatus) {
       // 身分保留（退回 shell 後「接續」要用），但記下它已結束，同一個 session
       // 接著跑別的 agent 時畫面偵測才能換掉它。clear 不帶 app：只有先前確實
       // 收過這個程式的回報，才代表結束的是它。
-      if (getProgramStatus(id)) markAgentEnded(id, profileId);
+      if (getProgramStatus(id)) {
+        markAgentEnded(id, profileId);
+        store.setAgentRunning(id, false);
+      }
       clearProgramStatus(id);
       return;
     case "waiting":
@@ -461,7 +475,7 @@ function handleHookEvent(id: string, source: string, payload: unknown) {
 }
 
 // 近期渲染文字 → 偵測 agent 並推導狀態，更新 store。
-function handleScan(id: string, text: string) {
+function handleScan(id: string, text: string, alternateBuffer: boolean) {
   const store = useSessionStore.getState();
   // 停滯偵測的心跳：有掃描就代表有輸出（極廉價，一次 Map.set + 一次早退檢查）。
   markPtyOutput(id, Date.now());
@@ -476,16 +490,22 @@ function handleScan(id: string, text: string) {
   }
   // 剛送出的 resume 失敗了（"No conversation found"）→ 記錄並早退：失敗訊息
   // 不是一個待回應的提示，不該被推導成 waiting。
-  if (consumeResumeFailure(scanned, text, { sessions: store.sessions, activeId: store.activeId })) {
+  if (consumeResumeFailure(scanned, text, store)) {
     return;
   }
   // 尚未偵測，或目前的 agent 已經沒有活動跡象（可能退回 shell 後換了另一個
   // agent）才比對畫面；agent 執行中不必每次掃描都跑偵測 regex。
   let sess = scanned;
-  const quiet = sess.agentState === undefined || getEndedAgent(id) === sess.agentId;
+  const quiet = !sess.agentRunning || sess.agentState === undefined;
   if (!sess.agentId || (quiet && !getProgramStatus(id))) {
     const p = detectProfile(text);
-    if (p) sess = adoptAgent(id, p, "screen") ?? sess;
+    if (!p && sess.agentState === undefined) clearEndedAgent(id);
+    if (p) {
+      sess = adoptAgent(id, p, "screen") ?? sess;
+      if (p.id === sess.agentId && getEndedAgent(id) !== p.id) {
+        store.setAgentRunning(id, true);
+      }
+    }
   }
   const profileId = sess.agentId;
   if (!profileId) return;
@@ -586,9 +606,14 @@ function handleScan(id: string, text: string) {
   } else if (pendingText) {
     store.clearApproval(id);
   } else if (sess.agentState !== undefined && bumpEmptyScanStreak(id) >= 2) {
-    // No pattern matched twice in a row: the agent quit back to the shell.
-    // Clear the stale agentState so the dot falls back to the activity status.
+    // Clear stale activity separately from process classification. An
+    // alternate-screen redraw or a live structured signal can outlast the
+    // patterns used to decide the current activity dot.
     resetEmptyScanStreak(id);
+    if (!alternateBuffer && !program && detectProfile(text)?.id !== profileId) {
+      markAgentEnded(id, profileId);
+      store.setAgentRunning(id, false);
+    }
     store.clearApproval(id);
   }
 }
@@ -664,7 +689,10 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
         env={s.env}
         launchCommand={s.launchCommand}
         streamEnabled={streamEnabled}
-        onSpawned={(started) => completeFolderSession(s.id, started)}
+        onSpawned={(started) => {
+          if (!started) useSessionStore.getState().setAgentRunning(s.id, false);
+          completeFolderSession(s.id, started);
+        }}
         onTitle={(title) => handleTitle(s.id, title)}
         onNotify={(message) => handleNotify(s.id, message)}
         onProgramStatus={(status) => handleProgramStatus(s.id, status)}
@@ -693,7 +721,7 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
           useSessionStore.getState().clearApproval(s.id);
           useSessionStore.getState().setStatus(s.id, "exited");
         }}
-        onScan={(text) => handleScan(s.id, text)}
+        onScan={(text, alternateBuffer) => handleScan(s.id, text, alternateBuffer)}
         onStream={(text) => handleStream(s.id, text)}
       />
     </div>
@@ -791,7 +819,7 @@ function App() {
   // 沒有這個問題；選單項（見 lib.rs）提供可發現性與滑鼠入口。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing) return; // IME 組字中不介入
+      if (e.isComposing || e.keyCode === 229) return; // IME 組字中不介入
       const { armed, arm, disarm } = usePrefixStore.getState();
       // 文字輸入框裡 Ctrl+A 是全選：不武裝前綴，放行給瀏覽器（capture phase
       // 先跑，輸入框自己的 stopPropagation 救不了）。只擋 arm——武裝後的第二鍵
@@ -983,8 +1011,17 @@ function App() {
             );
           })}
           {layoutRoot !== null && <SplitResizers resizers={layout.resizers} />}
-          {sessions.length === 0 && (
-            <div className="empty-hint">{t("app.emptyHint")}</div>
+          {activeId === null && (
+            <div className="empty-space">
+              <button
+                type="button"
+                className="empty-space-create"
+                data-region-entry
+                onClick={() => newSession()}
+              >
+                {t("app.openFirstTerminal")}
+              </button>
+            </div>
           )}
           <ApprovalPanel />
           <ChangedFilesPanel />

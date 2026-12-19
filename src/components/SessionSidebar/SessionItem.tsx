@@ -15,23 +15,23 @@ import {
   activateSession,
   moveSessionInSidebar,
   newSession,
-  newWorkspace,
+  newEmptyWorkspace,
 } from "../../commands/actions";
-import { focusActiveTerminal } from "../../focus/focusUtils";
+import { focusActiveTerminal, focusRegion } from "../../focus/focusUtils";
 import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 import { chooseWorkspaceFolder } from "../../commands/workspaceFolder";
 import { useT } from "../../i18n";
 import { useSidebarDragContext } from "./dragContext";
 import { resolveSidebarShortcut } from "./sidebarKeymap";
 
-/** Every visible tree node participates in roving focus. */
-export const SIDEBAR_NAV_SELECTOR = ".session-item, .workspace-header";
+const SESSION_ROW_SELECTOR = ".session-item";
 
 interface SessionItemProps {
   session: SidebarSession;
   clusterPos: SplitClusterInfo["position"];
   clusterGroupId: string | null;
   isActive: boolean;
+  tabStop: boolean;
   listRef: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -40,6 +40,7 @@ export const SessionItem = memo(function SessionItem({
   clusterPos,
   clusterGroupId,
   isActive,
+  tabStop,
   listRef,
 }: SessionItemProps) {
   const t = useT();
@@ -57,28 +58,32 @@ export const SessionItem = memo(function SessionItem({
   const pendingAction = useUiStore((x) => x.sidebarPendingAction);
   const setPendingAction = useUiStore((x) => x.setSidebarPendingAction);
   const onRenameStart = () => setRenamingId(s.id);
-  const onRenameEnd = () => setRenamingId(null);
   const confirming = pendingAction?.kind === "close-session" && pendingAction.id === s.id;
 
-  const commitRename = (value: string) => {
-    renameSession(s.id, value);
-    onRenameEnd();
+  const finishRename = (value?: string) => {
+    if (useUiStore.getState().renamingSessionId !== s.id) return;
+    if (value !== undefined) renameSession(s.id, value);
+    setRenamingId(null);
   };
 
   const onRenameKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     e.stopPropagation();
-    if (e.key === "Enter") commitRename(e.currentTarget.value);
-    else if (e.key === "Escape") onRenameEnd();
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault();
+    const row = e.currentTarget.closest<HTMLElement>(SESSION_ROW_SELECTOR);
+    finishRename(e.key === "Enter" ? e.currentTarget.value : undefined);
+    row?.focus();
   };
 
   const chooseFolder = () => chooseWorkspaceFolder(s.workspaceId);
 
   const focusAfterRemoval = (index: number) => {
     requestAnimationFrame(() => {
-      const items = listRef.current?.querySelectorAll<HTMLElement>(SIDEBAR_NAV_SELECTOR) ?? [];
+      const items = listRef.current?.querySelectorAll<HTMLElement>(SESSION_ROW_SELECTOR) ?? [];
       const next = items[Math.min(index, items.length - 1)];
       if (next) next.focus();
-      else focusActiveTerminal();
+      else listRef.current?.closest(".sidebar")?.querySelector<HTMLElement>(".sidebar-session-create")?.focus();
     });
   };
 
@@ -87,7 +92,7 @@ export const SessionItem = memo(function SessionItem({
   // `row` is the focused/clicked session row — used to keep roving focus on the
   // same list position after the row disappears.
   const confirmClose = (row: HTMLElement | null) => {
-    const items = [...(listRef.current?.querySelectorAll<HTMLElement>(SIDEBAR_NAV_SELECTOR) ?? [])];
+    const items = [...(listRef.current?.querySelectorAll<HTMLElement>(SESSION_ROW_SELECTOR) ?? [])];
     const index = row ? items.indexOf(row) : -1;
     setPendingAction(null);
     closeSession(s.id);
@@ -95,7 +100,7 @@ export const SessionItem = memo(function SessionItem({
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (renaming) return;
+    if (renaming || e.target !== e.currentTarget || e.nativeEvent.isComposing || e.keyCode === 229) return;
     // A pending confirmation captures the next key: confirm, cancel, or
     // cancel-and-swallow. Same rule as the armed prefix — a key that cancels
     // must not also run its own action.
@@ -108,18 +113,14 @@ export const SessionItem = memo(function SessionItem({
       setPendingAction(null);
       return;
     }
-    const action = resolveSidebarShortcut("session", e);
+    const action = resolveSidebarShortcut(e);
     if (action) {
       e.preventDefault();
       if (action === "activate-session") activateSession(s.id);
-      else if (action === "focus-parent") {
-        e.currentTarget
-          .closest(".workspace-group")
-          ?.querySelector<HTMLElement>(".workspace-header")
-          ?.focus();
-      } else if (action === "rename") onRenameStart();
+      else if (action === "focus-parent") focusRegion("sidebar");
+      else if (action === "rename") onRenameStart();
       else if (action === "new-session") newSession(undefined, s.workspaceId);
-      else if (action === "new-workspace") setRenamingWorkspaceId(newWorkspace());
+      else if (action === "new-workspace") setRenamingWorkspaceId(newEmptyWorkspace());
       else if (action === "choose-folder") void chooseFolder();
       else if (action === "request-delete") requestClose();
       else if (action === "focus-terminal") focusActiveTerminal();
@@ -127,7 +128,7 @@ export const SessionItem = memo(function SessionItem({
       else if (action === "move-down") moveRow(e.currentTarget, 1);
     } else if (
       !hasNonShiftModifier(e) &&
-      handleListKey(e.key, listRef.current, SIDEBAR_NAV_SELECTOR)
+      handleListKey(e.key, listRef.current, SESSION_ROW_SELECTOR)
     ) {
       e.preventDefault();
     }
@@ -146,8 +147,7 @@ export const SessionItem = memo(function SessionItem({
     <div
       className={`session-item ${isActive ? "active" : ""}`}
       role="button"
-      tabIndex={isActive ? 0 : -1}
-      data-region-entry={isActive ? "true" : undefined}
+      tabIndex={tabStop ? 0 : -1}
       data-session-id={s.id}
       data-cluster-pos={clusterPos}
       data-cluster-group={clusterGroupId ?? undefined}
@@ -214,7 +214,7 @@ export const SessionItem = memo(function SessionItem({
           onFocus={(e) => e.currentTarget.select()}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={onRenameKeyDown}
-          onBlur={(e) => commitRename(e.currentTarget.value)}
+          onBlur={(e) => finishRename(e.currentTarget.value)}
         />
       ) : (
         /* The full title (agent CLIs write 40-char titles that the row clips,
