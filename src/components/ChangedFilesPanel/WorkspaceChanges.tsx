@@ -5,6 +5,7 @@ import { useSettingsStore } from "../../store/settings";
 import { useUiStore } from "../../store/ui";
 import { useWorkspaceStore } from "../../store/workspaces";
 import { selectGitWorktree, worktreeSelectionKey } from "./worktreeSelection";
+import { onGitPanelCommand } from "./gitPanelBus";
 
 function useGitPoll<Result>(
   path: string | undefined,
@@ -47,6 +48,8 @@ function useGitWorkspace() {
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  // Always mounted, so a stage from the diff viewer refreshes even with the panel closed.
+  useEffect(() => onGitPanelCommand(["refresh"], refresh), [refresh]);
   const interval = open ? 5_000 : 15_000;
   const discovery = useGitPoll(baseDir, JSON.stringify([workspaceId, baseDir]), interval, revision, gitWorktrees);
   const worktrees = discovery?.result;

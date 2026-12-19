@@ -374,3 +374,29 @@ body:has(.files-resizer[data-dragging="true"]) * {
 .files-commit-button:not([aria-disabled="true"]):hover {
   background: color-mix(in srgb, var(--accent) 24%, var(--sidebar-bg));
 }
+
+/* A focused row keeps its +/- action visible and outlined as one unit, so the
+   keyboard user can see what s / u / - will act on. */
+.file-row-container:focus-within {
+  border-radius: 5px;
+  background: var(--hover);
+}
+
+.file-row-container:has(.file-row:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.file-row-container .file-row:focus-visible {
+  outline: none;
+}
+
+.file-row-container:focus-within .file-action {
+  visibility: visible;
+  opacity: 1;
+  color: var(--fg);
+}
+
+.files-group-header:focus-visible {
+  outline-offset: -1px;
+}

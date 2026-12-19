@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
+import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { activateSession } from "../../commands/actions";
 import { focusedWorkspaceId, useSessionStore, type Session } from "../../store/sessions";
@@ -15,6 +15,9 @@ import {
 import { useWorkspaceChanges } from "./WorkspaceChanges";
 import { GitPanelResizer, loadGitPanelWidth } from "./GitPanelResizer";
 import { isAvailableWorktree } from "./worktreeSelection";
+import { resolveGitPanelKey, type GitPanelFocus } from "./gitPanelKeymap";
+import { onGitPanelCommand, type GitPanelCommand } from "./gitPanelBus";
+import { focusAfterStage, type StageFocusTarget } from "./stageFocus";
 import "./ChangedFilesPanel.css";
 
 const GIT_OP_LABELS = {
@@ -25,29 +28,30 @@ const GIT_OP_LABELS = {
   conflicted: "!",
 };
 
+/** Rows and Agent-section headers share one j/k/g/G list. */
+const LIST_ITEM_SELECTOR = ".file-row, .files-group-header";
+
 interface FileAction {
   stage: boolean;
   disabled: boolean;
-  run: (e: MouseEvent<HTMLButtonElement>) => void;
+  run: () => void;
 }
 
 function FileRow({ target, action }: { target: DiffTarget; action?: FileAction }) {
   const t = useT();
   const git = target.repoRoot !== undefined;
   const actionLabel = action && t(action.stage ? "files.stage" : "files.unstage", { path: target.path });
+  const actionKey = action?.stage ? "s" : "u";
   return (
     <div className="file-row-container">
       <button
         className="file-row"
+        data-file-path={target.path}
+        data-scope={"scope" in target ? target.scope : undefined}
         title={t("files.openDiff", { path: target.path })}
         aria-label={t("files.openDiff", { path: target.path })}
         aria-description={git ? t(`files.op.${target.op}`) : target.op}
         onClick={() => useUiStore.getState().openDiff(target)}
-        onKeyDown={(e) => {
-          if (!hasNonShiftModifier(e) && handleListKey(e.key, e.currentTarget.closest(".files-list"), ".file-row")) {
-            e.preventDefault();
-          }
-        }}
       >
         <span className={`file-op op-${target.op.toLowerCase()}`} title={git ? t(`files.op.${target.op}`) : undefined}>
           {git ? GIT_OP_LABELS[target.op] : target.op}
@@ -60,7 +64,7 @@ function FileRow({ target, action }: { target: DiffTarget; action?: FileAction }
           data-file-path={target.path}
           aria-disabled={action.disabled}
           aria-label={actionLabel}
-          title={actionLabel}
+          title={`${actionLabel} (${actionKey})`}
           onClick={action.run}
         >
           <span aria-hidden="true">{action.stage ? "+" : "−"}</span>
@@ -127,6 +131,34 @@ function worktreeLabel(
   return flags.length ? `${label} (${flags.join(", ")})` : label;
 }
 
+/** Classify the focused element for resolveGitPanelKey. */
+function panelFocusOf(target: EventTarget): GitPanelFocus {
+  if (!(target instanceof HTMLElement)) return "panel";
+  if (target.matches("textarea, input, select, [contenteditable]:not([contenteditable='false'])")) return "text";
+  return target.matches(".file-row") ? "row" : "panel";
+}
+
+function focusById(id: string): boolean {
+  const el = document.getElementById(id);
+  if (!el) return false;
+  el.focus();
+  return true;
+}
+
+/** Focus the first list item, or the panel's entry point when the list is empty. */
+function focusFirstListItem(panel: HTMLElement | null): void {
+  const first = panel?.querySelector<HTMLElement>(`.files-list :is(${LIST_ITEM_SELECTOR})`);
+  if (first) first.focus();
+  else focusRegion("files");
+}
+
+/** Bus commands may arrive before the panel has loaded; retry for about a second. */
+const BUS_RETRY_FRAMES = 60;
+
+const PANEL_COMMANDS: GitPanelCommand[] = [
+  "focus-commit", "commit", "focus-worktree", "focus-branch", "switch-branch", "open-worktree",
+];
+
 interface ChangedFilesPanelProps {
   onOpenWorktree: (path: string, branch?: string) => string | null | void;
 }
@@ -188,17 +220,23 @@ function ChangedFilesPanelContent({
     && (!branchWorktree || isAvailableWorktree(branchWorktree));
   const [width, setWidth] = useState(loadGitPanelWidth);
   const panelRef = useRef<HTMLElement>(null);
-  const stageFocus = useRef<{ button: HTMLButtonElement; root: string; path: string } | null>(null);
+  // Set when a stage change starts from a focused row (or its +/- button):
+  // once the refresh lands, focus moves to `target` (or the list entry).
+  const stageFocus = useRef<{ root: string; target: StageFocusTarget | null } | null>(null);
 
   useEffect(() => focusRegion("files"), []);
   useEffect(() => {
-    const previous = stageFocus.current;
+    const pending = stageFocus.current;
     const panel = panelRef.current;
-    if (!previous || !panel || busy) return;
+    if (!pending || !panel || busy) return;
     stageFocus.current = null;
-    if (previous.button.isConnected || selected?.path !== previous.root || document.activeElement !== document.body) return;
-    const replacement = [...panel.querySelectorAll<HTMLButtonElement>(".file-action")].find(
-      (button) => button.dataset.filePath === previous.path,
+    if (selected?.path !== pending.root) return;
+    // Only repair focus that the refresh took away; a row that survived (failed
+    // mutation) or a user who already moved on keeps their focus.
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const replacement = pending.target && [...panel.querySelectorAll<HTMLElement>(".file-row")].find(
+      (row) => row.dataset.filePath === pending.target?.path && row.dataset.scope === pending.target?.scope,
     );
     if (replacement) replacement.focus();
     else focusRegion("files");
@@ -224,15 +262,13 @@ function ChangedFilesPanelContent({
       selectWorktree(selected.path);
     });
   };
-  const changeStage = (
-    event: MouseEvent<HTMLButtonElement>,
-    root: string,
-    path: string,
-    stage: boolean,
-  ) => {
+  const changeStage = (root: string, path: string, scope: "staged" | "unstaged", stage: boolean) => {
     if (busy) return;
-    if (document.activeElement === event.currentTarget) {
-      stageFocus.current = { button: event.currentTarget, root, path };
+    const active = document.activeElement;
+    const container = active instanceof HTMLElement ? active.closest(".file-row-container") : null;
+    const row = container?.querySelector<HTMLElement>(".file-row");
+    if (row?.dataset.filePath === path && row.dataset.scope === scope) {
+      stageFocus.current = { root, target: focusAfterStage(sections, path, scope) };
     }
     void mutate(() => gitStageFile(root, path, stage));
   };
@@ -241,6 +277,144 @@ function ChangedFilesPanelContent({
     const { path } = selected;
     if (await mutate(() => gitCommitStaged(path, message, selectedBranch, selectedHead))) updateDraft(checkoutKey, "");
   };
+  const refreshIfIdle = () => {
+    if (!mutating) refresh();
+  };
+
+  /** s / u / - on a focused Git row. Agent rows carry no scope and do nothing. */
+  const stageRow = (row: HTMLElement, mode: "stage" | "unstage" | "toggle") => {
+    const path = row.dataset.filePath;
+    const scope = row.dataset.scope;
+    if (!selected || !path || (scope !== "staged" && scope !== "unstaged")) return;
+    const stage = scope !== "staged";
+    if ((mode === "stage" && !stage) || (mode === "unstage" && stage)) return;
+    changeStage(selected.path, path, scope, stage);
+  };
+
+  /** { / }: first row of the previous / next non-empty Git section, wrapping. */
+  const jumpSection = (row: HTMLElement, step: 1 | -1) => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    const groups = [...panel.querySelectorAll<HTMLElement>("[data-git-section]")]
+      .filter((group) => group.querySelector(".file-row"));
+    if (groups.length === 0) return;
+    const current = groups.indexOf(row.closest<HTMLElement>("[data-git-section]") as HTMLElement);
+    const next = current < 0
+      ? (step === 1 ? 0 : groups.length - 1)
+      : (current + step + groups.length) % groups.length;
+    groups[next].querySelector<HTMLElement>(".file-row")?.focus();
+  };
+
+  const onPanelKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (handleDismissKey(e, close)) return;
+    const target = e.target as HTMLElement;
+    if (
+      !hasNonShiftModifier(e)
+      && target.matches(LIST_ITEM_SELECTOR)
+      && handleListKey(e.key, target.closest(".files-list"), LIST_ITEM_SELECTOR)
+    ) {
+      e.preventDefault();
+      return;
+    }
+    const action = resolveGitPanelKey(e, panelFocusOf(target));
+    if (!action) return;
+    e.preventDefault();
+    switch (action) {
+      case "stage":
+      case "unstage":
+        stageRow(target, action);
+        break;
+      case "toggle-stage":
+        stageRow(target, "toggle");
+        break;
+      case "prev-section":
+        jumpSection(target, -1);
+        break;
+      case "next-section":
+        jumpSection(target, 1);
+        break;
+      case "focus-commit":
+        focusById("git-commit-message");
+        break;
+      case "focus-worktree":
+        focusById("git-worktree");
+        break;
+      case "focus-branch":
+        focusById("git-branch");
+        break;
+      case "open-worktree":
+        if (selected) openInSpace(selected);
+        break;
+      case "refresh":
+        refreshIfIdle();
+        break;
+    }
+  };
+
+  const onCommitKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      void commit();
+    } else if (e.key === "Escape") {
+      // Back to the list rather than closing the panel (two-step Escape).
+      e.preventDefault();
+      e.stopPropagation();
+      focusFirstListItem(panelRef.current);
+    }
+  };
+
+  // Bus commands (palette, diff viewer) use the latest render's state through a
+  // ref, so the subscription is made once and a pending command isn't lost to
+  // a resubscribe. A handler returns false when what it needs isn't rendered yet.
+  const busHandler = useRef<(command: GitPanelCommand) => boolean>(() => false);
+  useEffect(() => {
+    busHandler.current = (command) => {
+      switch (command) {
+        case "focus-commit":
+          return focusById("git-commit-message");
+        case "focus-worktree":
+          return focusById("git-worktree");
+        case "focus-branch":
+          return focusById("git-branch");
+        case "commit":
+          if (canCommit) {
+            void commit();
+            return true;
+          }
+          return focusById("git-commit-message");
+        case "switch-branch":
+          if (canSwitchBranch) {
+            switchBranch();
+            return true;
+          }
+          return focusById("git-branch");
+        case "open-worktree":
+          if (!selected) return false;
+          openInSpace(selected);
+          return true;
+        default:
+          return true;
+      }
+    };
+  });
+  useEffect(() => {
+    const frames = new Set<number>();
+    const attempt = (command: GitPanelCommand, left: number) => {
+      if (busHandler.current(command) || left <= 0) return;
+      const frame = requestAnimationFrame(() => {
+        frames.delete(frame);
+        attempt(command, left - 1);
+      });
+      frames.add(frame);
+    };
+    const unsubscribe = onGitPanelCommand(PANEL_COMMANDS, (command) => attempt(command, BUS_RETRY_FRAMES));
+    return () => {
+      unsubscribe();
+      for (const frame of frames) cancelAnimationFrame(frame);
+    };
+  }, []);
 
   const readError = worktrees && worktrees.status !== "ok" ? worktrees : result?.status !== "ok" ? result : undefined;
   const statusLabel = readError ? `files.${readError.status}`
@@ -260,9 +434,7 @@ function ChangedFilesPanelContent({
       style={{ width }}
       aria-labelledby="workspace-changes-heading"
       data-focus-region="files"
-      onKeyDown={(e) => {
-        if (!e.nativeEvent.isComposing) handleDismissKey(e, close);
-      }}
+      onKeyDown={onPanelKeyDown}
     >
       <GitPanelResizer panelRef={panelRef} width={width} onWidthChange={setWidth} />
       <header className="files-header">
@@ -278,8 +450,8 @@ function ChangedFilesPanelContent({
               className="files-icon-button"
               aria-disabled={mutating}
               aria-label={t("files.refresh")}
-              title={t("files.refresh")}
-              onClick={() => { if (!mutating) refresh(); }}
+              title={`${t("files.refresh")} (R)`}
+              onClick={refreshIfIdle}
             >
               <span aria-hidden="true">↻</span>
             </button>
@@ -288,7 +460,7 @@ function ChangedFilesPanelContent({
             className="files-icon-button"
             data-region-entry={!hasWorktrees ? "" : undefined}
             aria-label={t("files.close")}
-            title={t("files.close")}
+            title={`${t("files.close")} (Esc)`}
             onClick={close}
           >
             <span aria-hidden="true">×</span>
@@ -302,6 +474,7 @@ function ChangedFilesPanelContent({
           <select
             className="files-select"
             id="git-worktree"
+            title={`${t("files.worktree")} (w)`}
             data-region-entry={hasWorktrees ? "" : undefined}
             value={selected?.path ?? ""}
             disabled={!hasWorktrees}
@@ -322,10 +495,16 @@ function ChangedFilesPanelContent({
                   <select
                     className="files-select"
                     id="git-branch"
+                    title={`${t("files.branch")} (b)`}
                     aria-describedby="git-branch-current"
                     value={branchValue}
                     disabled={branches.length === 0}
                     onChange={(event) => setBranchChoice({ checkout: checkoutKey, branch: event.target.value })}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter" || event.shiftKey || hasNonShiftModifier(event)) return;
+                      event.preventDefault();
+                      switchBranch();
+                    }}
                   >
                     {!selectedBranch && <option value="" disabled>{t("files.detached")}</option>}
                     {selectedBranch && !branches.includes(selectedBranch) && (
@@ -341,7 +520,7 @@ function ChangedFilesPanelContent({
                     type="button"
                     className="files-button files-branch-action"
                     aria-disabled={!canSwitchBranch}
-                    title={branchWorktree?.path}
+                    title={branchWorktree ? `${branchWorktree.path} (Enter)` : `${t("files.switchBranch")} (Enter)`}
                     onClick={switchBranch}
                   >
                     {t(branchWorktree ? "files.openBranchWorktree" : "files.switchBranch")}
@@ -362,7 +541,13 @@ function ChangedFilesPanelContent({
                 <dt>{t("files.path")}</dt>
                 <dd title={selected.path}>{displayFolderPath(selected.path, 44)}</dd>
               </dl>
-              <button className="files-button files-open-worktree" onClick={() => openInSpace(selected)}>{t("files.openWorktree")}</button>
+              <button
+                className="files-button files-open-worktree"
+                title={`${t("files.openWorktree")} (o)`}
+                onClick={() => openInSpace(selected)}
+              >
+                {t("files.openWorktree")}
+              </button>
             </>
           )}
         </div>
@@ -378,7 +563,7 @@ function ChangedFilesPanelContent({
         {selected && status?.files.length ? (
           <div aria-busy={busy}>
             {sections.map(({ name, scope, files }) => files.length > 0 && (
-              <section className="files-group" key={name} aria-labelledby={`git-group-${name}`}>
+              <section className="files-group" key={name} data-git-section={name} aria-labelledby={`git-group-${name}`}>
                 <h3 className="files-section-label" id={`git-group-${name}`}>
                   {t(`files.${name}`)}
                   <span className="files-group-count">{files.length}</span>
@@ -390,7 +575,7 @@ function ChangedFilesPanelContent({
                     action={{
                       stage: scope !== "staged",
                       disabled: busy,
-                      run: (event) => changeStage(event, selected.path, file.path, scope !== "staged"),
+                      run: () => changeStage(selected.path, file.path, scope, scope !== "staged"),
                     }}
                   />
                 ))}
@@ -417,6 +602,8 @@ function ChangedFilesPanelContent({
           <textarea
             id="git-commit-message"
             className="files-commit-message"
+            title={`${t("files.commitMessage")} (c)`}
+            onKeyDown={onCommitKeyDown}
             value={message}
             rows={2}
             readOnly={mutating || !hasCommitTarget}
@@ -424,7 +611,12 @@ function ChangedFilesPanelContent({
           />
           <div className="files-commit-actions">
             <span className="files-commit-target" title={selectedBranch ?? selectedHead}>{commitTarget}</span>
-            <button className="files-button files-commit-button" type="submit" aria-disabled={!canCommit}>
+            <button
+              className="files-button files-commit-button"
+              type="submit"
+              title={`${t("files.commit")} (Ctrl/⌘+Enter)`}
+              aria-disabled={!canCommit}
+            >
               {t("files.commit")}
             </button>
           </div>
