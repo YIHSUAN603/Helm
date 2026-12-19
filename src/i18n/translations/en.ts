@@ -476,7 +476,6 @@ export const en: Record<string, string> = {
   "shortcut.panels.trap": "Move within a dialog (focus stays inside)",
   "shortcut.panels.activate": "Activate the focused row",
   "shortcut.panels.navigate": "Move through a list or menu",
-  "shortcut.panels.diffStep": "Previous / next changed file in the diff view",
   "shortcut.panels.resizer": "Focus a split divider, resize it, Enter resets to 50/50",
   "shortcut.panels.launcherMenu": "Open the launcher menu on a pane's split button",
   "shortcut.panels.confirm": "Confirm / cancel a pending confirmation",

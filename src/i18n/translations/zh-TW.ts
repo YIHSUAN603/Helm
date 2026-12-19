@@ -469,7 +469,6 @@ export const zhTW: Record<string, string> = {
   "shortcut.panels.trap": "在對話框內移動（焦點不會跑出去）",
   "shortcut.panels.activate": "啟動焦點所在的那一列",
   "shortcut.panels.navigate": "在列表或選單中移動",
-  "shortcut.panels.diffStep": "Diff 檢視中的上一個／下一個變更檔案",
   "shortcut.panels.resizer": "聚焦分割線後調整比例，Enter 回到 50/50",
   "shortcut.panels.launcherMenu": "在窗格的分割按鈕上開啟 launcher 選單",
   "shortcut.panels.confirm": "確認／取消待確認的動作",
