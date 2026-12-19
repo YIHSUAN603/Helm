@@ -5,7 +5,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSessionStore } from "../../store/sessions";
 import { useSettingsStore } from "../../store/settings";
 import { useUiStore } from "../../store/ui";
-import { gitDiffFile, type GitDiffResult } from "../../ipc/git";
+import { gitDiffFile, gitStageFile, type GitDiffResult } from "../../ipc/git";
+import { resolveGitDiffKey } from "../ChangedFilesPanel/gitPanelKeymap";
+import { dispatchGitPanelCommand } from "../ChangedFilesPanel/gitPanelBus";
 import { resolveDiffBase, type DiffBlockReason } from "../../diff/diffTarget";
 import { parseUnifiedDiff } from "../../diff/parseUnifiedDiff";
 import { displayFolderPath } from "../../store/launchFolder";
@@ -42,6 +44,17 @@ export function DiffViewer() {
   const [fetched, setFetched] = useState<{ key: string; result: GitDiffResult } | null>(null);
   const [showAllKey, setShowAllKey] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const stagingRef = useRef(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimer = useRef<number | undefined>(undefined);
+
+  const flash = (msg: string) => {
+    setNotice(msg);
+    window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(null), 2500);
+  };
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
 
   const sessionId = target?.sessionId;
   const path = target?.path;
@@ -122,17 +135,87 @@ export function DiffViewer() {
     }
   };
 
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    if (handleDismissKey(e, onClose)) {
+  const doReload = () => setReloadNonce((n) => n + 1);
+
+  const scrollBodyTo = (top: number) => {
+    bodyRef.current?.scrollTo({ top });
+  };
+  const scrollBodyBy = (dy: number) => {
+    const body = bodyRef.current;
+    if (body) body.scrollTo({ top: body.scrollTop + dy });
+  };
+
+  const jumpHunk = (dir: 1 | -1) => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const MARGIN = 8;
+    const bodyTop = body.getBoundingClientRect().top;
+    const tops = Array.from(body.querySelectorAll<HTMLElement>(".diff-hunk")).map(
+      (el) => el.getBoundingClientRect().top - bodyTop + body.scrollTop,
+    );
+    const cur = body.scrollTop;
+    // 1px slack: the previous jump lands at (hunkTop - MARGIN), which must not
+    // count as "still ahead" of the current position.
+    const dest =
+      dir === 1
+        ? tops.find((y) => y - MARGIN > cur + 1)
+        : [...tops].reverse().find((y) => y - MARGIN < cur - 1);
+    if (dest !== undefined) scrollBodyTo(Math.max(0, dest - MARGIN));
+  };
+
+  const setStaged = async (stage: boolean) => {
+    if (target.repoRoot === undefined) {
+      flash(t("diff.stageUnavailable"));
       return;
-    } else if (e.key === "Tab" && cardRef.current) {
+    }
+    const current = target.scope ?? "unstaged";
+    if (stage === (current === "staged")) return;
+    if (stagingRef.current) return;
+    stagingRef.current = true;
+    try {
+      await gitStageFile(target.repoRoot, target.path, stage);
+      dispatchGitPanelCommand("refresh");
+      const op = stage && target.op === "untracked" ? "added" : target.op;
+      useUiStore.getState().openDiff({ ...target, op, scope: stage ? "staged" : "unstaged" });
+      flash(t(stage ? "diff.staged" : "diff.unstaged", { path: target.path }));
+    } catch (err) {
+      flash(String(err));
+    } finally {
+      stagingRef.current = false;
+    }
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (handleDismissKey(e, onClose)) return;
+    if (e.key === "Tab" && cardRef.current) {
       trapTabKey(e, cardRef.current);
-    } else if (e.key === "[") {
-      e.preventDefault();
-      step(-1);
-    } else if (e.key === "]") {
-      e.preventDefault();
-      step(1);
+      return;
+    }
+    // A focused header button keeps Enter/Space for itself.
+    const onButton = (e.target as HTMLElement).tagName === "BUTTON";
+    if (onButton && (e.key === "Enter" || e.key === " ")) return;
+    const action = resolveGitDiffKey(e);
+    if (!action) return;
+    if (action === "show-all" && !capped) return;
+    e.preventDefault();
+    const body = bodyRef.current;
+    const rowH = body?.querySelector<HTMLElement>(".diff-row")?.offsetHeight || 20;
+    const page = (body?.clientHeight ?? 0) * 0.9;
+    switch (action) {
+      case "scroll-down": scrollBodyBy(rowH); break;
+      case "scroll-up": scrollBodyBy(-rowH); break;
+      case "page-down": scrollBodyBy(page); break;
+      case "page-up": scrollBodyBy(-page); break;
+      case "top": scrollBodyTo(0); break;
+      case "bottom": scrollBodyTo(body?.scrollHeight ?? 0); break;
+      case "next-hunk": jumpHunk(1); break;
+      case "prev-hunk": jumpHunk(-1); break;
+      case "prev-file": step(-1); break;
+      case "next-file": step(1); break;
+      case "stage": void setStaged(true); break;
+      case "unstage": void setStaged(false); break;
+      case "reload": doReload(); break;
+      case "show-all": setShowAllKey(requestKey); break;
     }
   };
 
@@ -171,10 +254,10 @@ export function DiffViewer() {
           </span>
           {siblings.length > 1 && (
             <>
-              <button className="icon-btn" aria-label={t("diff.prev")} title={t("diff.prev")} onClick={() => step(-1)}>
+              <button className="icon-btn" aria-label={t("diff.prev")} title={`${t("diff.prev")} ([)`} onClick={() => step(-1)}>
                 ‹
               </button>
-              <button className="icon-btn" aria-label={t("diff.next")} title={t("diff.next")} onClick={() => step(1)}>
+              <button className="icon-btn" aria-label={t("diff.next")} title={`${t("diff.next")} (])`} onClick={() => step(1)}>
                 ›
               </button>
             </>
@@ -182,8 +265,8 @@ export function DiffViewer() {
           <button
             className="icon-btn"
             aria-label={t("diff.reload")}
-            title={t("diff.reload")}
-            onClick={() => setReloadNonce((n) => n + 1)}
+            title={`${t("diff.reload")} (R)`}
+            onClick={doReload}
           >
             ↻
           </button>
@@ -192,7 +275,13 @@ export function DiffViewer() {
           </button>
         </div>
 
-        <div className="diff-body">
+        {notice && (
+          <div className="diff-notice" role="status">
+            {notice}
+          </div>
+        )}
+
+        <div className="diff-body" ref={bodyRef}>
           {loading && <div className="diff-message">{t("diff.loading")}</div>}
 
           {!loading && blocked && (
@@ -241,7 +330,7 @@ export function DiffViewer() {
               {capped && (
                 <div className="diff-banner">
                   {t("diff.renderCapped", { count: MAX_RENDERED_LINES })}
-                  <button className="diff-show-all" onClick={() => setShowAllKey(requestKey)}>
+                  <button className="diff-show-all" title="(a)" onClick={() => setShowAllKey(requestKey)}>
                     {t("diff.showAll")}
                   </button>
                 </div>

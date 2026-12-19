@@ -172,3 +172,12 @@
 .diff-show-all:hover {
   background: var(--hover);
 }
+
+.diff-notice {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  font-size: 12px;
+  background: var(--hover);
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+}
