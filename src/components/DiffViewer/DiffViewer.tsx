@@ -129,7 +129,7 @@ export function DiffViewer() {
     const openDiff = useUiStore.getState().openDiff;
     if (target.repoRoot !== undefined) {
       const file = target.repoFiles[(idx + delta + target.repoFiles.length) % target.repoFiles.length];
-      openDiff({ ...target, ...file });
+      openDiff({ ...target, ...file, scope: target.listScope ?? target.scope, listScope: undefined });
     } else if (next) {
       openDiff({ ...next, sessionId: target.sessionId });
     }
@@ -176,7 +176,12 @@ export function DiffViewer() {
       await gitStageFile(target.repoRoot, target.path, stage);
       dispatchGitPanelCommand("refresh");
       const op = stage && target.op === "untracked" ? "added" : target.op;
-      useUiStore.getState().openDiff({ ...target, op, scope: stage ? "staged" : "unstaged" });
+      useUiStore.getState().openDiff({
+        ...target,
+        op,
+        scope: stage ? "staged" : "unstaged",
+        listScope: target.listScope ?? current,
+      });
       flash(t(stage ? "diff.staged" : "diff.unstaged", { path: target.path }));
     } catch (err) {
       flash(String(err));

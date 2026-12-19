@@ -6,7 +6,17 @@ import type { GitChangedFile } from "../ipc/git";
 /** Which changed file the diff viewer is showing. */
 export type DiffTarget =
   | (ChangedFile & { sessionId: string; repoRoot?: never; repoFiles?: never })
-  | (GitChangedFile & { repoRoot: string; repoFiles: GitChangedFile[]; sessionId?: never; source?: never; scope?: "staged" | "unstaged" });
+  | (GitChangedFile & {
+      repoRoot: string;
+      repoFiles: GitChangedFile[];
+      sessionId?: never;
+      source?: never;
+      scope?: "staged" | "unstaged";
+      /** Scope of the panel section `repoFiles` came from; differs from
+       *  `scope` once the file is staged/unstaged from the diff itself, and
+       *  [ / ] must keep opening siblings against their own section's base. */
+      listScope?: "staged" | "unstaged";
+    });
 
 export type SidebarPendingAction =
   | { kind: "close-session"; id: string }
