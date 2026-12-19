@@ -14,7 +14,8 @@ import { isUnlocked } from "../companion/progress";
 import { collectSessionIds } from "../store/layoutTree";
 import { pendingApprovalsInWorkspace } from "../store/workspaceGroups";
 import { listLaunchers } from "../agents/registry";
-import { cycleFocusRegion, focusActiveTerminal } from "../focus/focusUtils";
+import { cycleFocusRegion, focusActiveTerminal, focusRegion } from "../focus/focusUtils";
+import { dispatchGitPanelCommand, type GitPanelCommand } from "../components/ChangedFilesPanel/gitPanelBus";
 import { useLanguageStore } from "../store/language";
 import { t } from "../i18n";
 import {
@@ -76,6 +77,55 @@ const RESIZE_TITLE_KEYS = {
   up: "command.resizeUp",
   down: "command.resizeDown",
 } as const;
+
+/**
+ * Ctrl+A f: closed → open and focus the panel; open but focus elsewhere →
+ * focus it; focus already inside the panel → close it and return to the
+ * terminal. The panel mounts after the store flips, so focus waits a frame.
+ */
+function toggleFilesPanel(): void {
+  const ui = useUiStore.getState();
+  if (!ui.filesOpen) {
+    ui.setFilesOpen(true);
+    requestAnimationFrame(() => focusRegion("files"));
+    return;
+  }
+  const inPanel = Boolean(document.activeElement?.closest('[data-focus-region="files"]'));
+  if (!inPanel) {
+    focusRegion("files");
+    return;
+  }
+  ui.setFilesOpen(false);
+  focusActiveTerminal();
+}
+
+/** Git panel commands: open the panel if needed, then hand the command over. */
+function gitCommands(): Command[] {
+  const git = (
+    id: string,
+    title: string,
+    command: GitPanelCommand,
+    keywords: string,
+  ): Command => ({
+    id,
+    title,
+    category: t("category.git"),
+    keywords,
+    run: () => {
+      useUiStore.getState().setFilesOpen(true);
+      dispatchGitPanelCommand(command);
+    },
+  });
+  return [
+    git("git:refresh", t("command.gitRefresh"), "refresh", "git status refresh reload 重新整理"),
+    git("git:focus-commit", t("command.gitFocusCommit"), "focus-commit", "git commit message 提交 訊息"),
+    git("git:commit", t("command.gitCommit"), "commit", "git commit submit 提交"),
+    git("git:focus-worktree", t("command.gitFocusWorktree"), "focus-worktree", "git worktree 選擇"),
+    git("git:focus-branch", t("command.gitFocusBranch"), "focus-branch", "git branch 分支 選擇"),
+    git("git:switch-branch", t("command.gitSwitchBranch"), "switch-branch", "git branch switch checkout 切換 分支"),
+    git("git:open-worktree", t("command.gitOpenWorktree"), "open-worktree", "git worktree open 開啟"),
+  ];
+}
 
 function layoutCommands(): Command[] {
   const nav: Command[] = PANE_DIRS.map(([dir, dirKey]) => ({
@@ -219,9 +269,10 @@ function staticCommands(): Command[] {
       id: "view:toggle-files",
       title: t("command.toggleFiles"),
       category: t("category.view"),
-      keywords: "changed files panel",
-      run: () => useUiStore.getState().toggleFiles(),
+      keywords: "changed files panel git",
+      run: toggleFilesPanel,
     },
+    ...gitCommands(),
     {
       id: "view:toggle-notifications",
       title: t("command.toggleNotifications"),

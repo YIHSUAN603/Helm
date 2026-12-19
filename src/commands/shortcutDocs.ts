@@ -7,6 +7,7 @@
 // key is the same `command.*` entry the registry uses for its palette title,
 // so wording lives in exactly one place.
 import { SIDEBAR_TABLE } from "../components/SessionSidebar/sidebarKeymap.ts";
+import { GIT_DIFF_TABLE, GIT_PANEL_TABLE } from "../components/ChangedFilesPanel/gitPanelKeymap.ts";
 import { KEYMAP, shortcutLabel } from "./keymap.ts";
 import { DIGITS_LABEL, whichKeyHints } from "./prefix.ts";
 
@@ -142,6 +143,28 @@ function sidebarSection(): ShortcutSection {
   return { titleKey: "shortcut.section.sidebar", noteKey: "shortcut.sidebarNote", rows };
 }
 
+/** Git panel: list keys (focus/listNav), the table, then the hand-written rows. */
+function gitPanelSection(): ShortcutSection {
+  const rows: ShortcutRow[] = [
+    { keys: "j · k · ↑ · ↓ · g · G", titleKey: "shortcut.panels.navigate" },
+    { keys: "Enter · Space", titleKey: "shortcut.panels.activate" },
+    ...GIT_PANEL_TABLE.map((b) => ({ keys: keyList(b.keys), titleKey: b.titleKey })),
+    { keys: "⌘/Ctrl+Enter", titleKey: "shortcut.git.commit" },
+    { keys: "Enter", titleKey: "shortcut.git.branchEnter" },
+    { keys: "Esc", titleKey: "shortcut.git.commitEscape" },
+  ];
+  return { titleKey: "shortcut.section.gitPanel", noteKey: "shortcut.gitPanelNote", rows };
+}
+
+/** Diff viewer: its table, plus Esc (closes the overlay). */
+function diffSection(): ShortcutSection {
+  const rows: ShortcutRow[] = [
+    ...GIT_DIFF_TABLE.map((b) => ({ keys: keyList(b.keys), titleKey: b.titleKey })),
+    { keys: "Esc", titleKey: "shortcut.panels.dismiss" },
+  ];
+  return { titleKey: "shortcut.section.diff", rows };
+}
+
 // The remaining two sections describe per-component handlers that have no
 // table to read from; they are hand-maintained, but at least in one place.
 const PANEL_ROWS: ShortcutRow[] = [
@@ -149,7 +172,6 @@ const PANEL_ROWS: ShortcutRow[] = [
   { keys: "Tab · Shift+Tab", titleKey: "shortcut.panels.trap" },
   { keys: "Enter · Space", titleKey: "shortcut.panels.activate" },
   { keys: "j · k · ↑ · ↓ · g · G", titleKey: "shortcut.panels.navigate" },
-  { keys: "[ · ]", titleKey: "shortcut.panels.diffStep" },
   { keys: "Tab · ← → ↑ ↓ · Enter", titleKey: "shortcut.panels.resizer" },
   { keys: "ContextMenu · Shift+F10", titleKey: "shortcut.panels.launcherMenu" },
   { keys: "Enter · Esc", titleKey: "shortcut.panels.confirm" },
@@ -166,6 +188,8 @@ export function buildShortcutDocs(isMac: boolean): ShortcutSection[] {
     prefixSection(isMac),
     directSection(isMac),
     sidebarSection(),
+    gitPanelSection(),
+    diffSection(),
     { titleKey: "shortcut.section.panels", rows: PANEL_ROWS },
     { titleKey: "shortcut.section.terminal", rows: TERMINAL_ROWS },
   ];
