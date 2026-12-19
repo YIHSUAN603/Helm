@@ -339,6 +339,48 @@ Use Ctrl+A g to reach the sidebar. Rename fields keep their text editing shortcu
 | `Enter · Space` | Select the focused Space, toggle the idle group, or open the focused terminal |
 | `h · ←` | Return from the terminals to the Space list |
 
+### Git panel
+
+Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commit message or the drop-downs; Esc in the commit message returns to the file list, and Esc there closes the panel.
+
+| Key | Action |
+| --- | --- |
+| `j · k · ↑ · ↓ · g · G` | Move through a list or menu |
+| `Enter · Space` | Activate the focused row |
+| `s` | Stage the focused file |
+| `u` | Unstage the focused file |
+| `-` | Toggle staging for the focused file |
+| `{` | Jump to the previous section |
+| `}` | Jump to the next section |
+| `c` | Focus the commit message |
+| `w` | Focus the worktree picker |
+| `b` | Focus the branch picker |
+| `o` | Open the current worktree in a Space |
+| `R · F5` | Refresh Git status |
+| `⌘/Ctrl+Enter` | Commit from the commit message |
+| `Enter` | Switch to the chosen branch from the branch picker |
+| `Esc` | Return from the commit message to the file list |
+
+### Diff viewer
+
+| Key | Action |
+| --- | --- |
+| `j · ↓` | Scroll down one line |
+| `k · ↑` | Scroll up one line |
+| `PageDown · Space` | Scroll down one page |
+| `PageUp` | Scroll up one page |
+| `g · Home` | Scroll to the top |
+| `G · End` | Scroll to the bottom |
+| `n` | Jump to the next hunk |
+| `p` | Jump to the previous hunk |
+| `[` | Previous changed file |
+| `]` | Next changed file |
+| `s` | Stage the current file |
+| `u` | Unstage the current file |
+| `R` | Reload the diff |
+| `a` | Show every line past the limit |
+| `Esc` | Close the panel or overlay, restoring focus |
+
 ### Panels and overlays
 
 | Key | Action |
@@ -347,7 +389,6 @@ Use Ctrl+A g to reach the sidebar. Rename fields keep their text editing shortcu
 | `Tab · Shift+Tab` | Move within a dialog (focus stays inside) |
 | `Enter · Space` | Activate the focused row |
 | `j · k · ↑ · ↓ · g · G` | Move through a list or menu |
-| `[ · ]` | Previous / next changed file in the diff view |
 | `Tab · ← → ↑ ↓ · Enter` | Focus a split divider, resize it, Enter resets to 50/50 |
 | `ContextMenu · Shift+F10` | Open the launcher menu on a pane's split button |
 | `Enter · Esc` | Confirm / cancel a pending confirmation |
