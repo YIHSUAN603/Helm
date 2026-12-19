@@ -1,8 +1,10 @@
 import { pickFolder } from "../ipc/dialog";
+import { focusActiveTerminal } from "../focus/focusUtils";
 import { initialSessionTracker } from "../store/initialSession";
+import { findWorkspaceByFolder } from "../store/launchFolder";
 import { useSessionStore } from "../store/sessions";
-import { useWorkspaceStore } from "../store/workspaces";
-import { newSession } from "./actions";
+import { expandWorkspace, useWorkspaceStore } from "../store/workspaces";
+import { newSession, openFolderSession } from "./actions";
 
 /** Both sidebar folder entry points share the same initialization behavior. */
 export async function chooseWorkspaceFolder(workspaceId: string): Promise<void> {
@@ -31,4 +33,21 @@ export function completeFolderSession(sessionId: string, requestedFolderStarted:
   if (originalId) {
     useSessionStore.getState().closeSession(originalId);
   }
+}
+
+export function openWorktreeSpace(path: string): string {
+  const existing = findWorkspaceByFolder(
+    useWorkspaceStore.getState().workspaces,
+    path,
+    navigator.platform.startsWith("Win"),
+  );
+  const sessions = useSessionStore.getState();
+  if (!existing || !sessions.sessions.some((session) => session.workspaceId === existing.id)) {
+    return openFolderSession(path);
+  }
+
+  sessions.selectWorkspace(existing.id);
+  expandWorkspace(existing.id);
+  requestAnimationFrame(() => focusActiveTerminal());
+  return existing.id;
 }

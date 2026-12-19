@@ -258,6 +258,9 @@ async function runSend(
   target: Session,
   callerId: string,
 ): Promise<CtlResponse> {
+  if (target.frozen) {
+    return fail({ code: "invalid_state", message: "Open a shell in this restored pane before sending input" });
+  }
   if (target.status === "exited") {
     return fail({ code: "invalid_state", message: "This session's terminal has exited" });
   }

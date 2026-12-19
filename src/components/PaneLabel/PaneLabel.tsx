@@ -25,6 +25,7 @@ function isContextMenuKey(e: React.KeyboardEvent): boolean {
 export const PaneLabel = memo(function PaneLabel({ session }: { session: Session }) {
   const t = useT();
   const closeSession = useSessionStore((s) => s.closeSession);
+  const startRestoredShell = useSessionStore((s) => s.startRestoredShell);
   // zoom 只對分割群組成員有意義（未分組的 pane 本來就全幅）。
   const grouped = useLayoutStore((s) => findTreeBySession(s.trees, session.id) !== null);
   const zoomed = useLayoutStore((s) => s.zoomedId === session.id);
@@ -82,9 +83,19 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
     <div className="pane-label">
       <span className={`status-dot ${statusDotClass(session)}`} />
       <span className="pane-title">{session.title}</span>
-      {/* 誠實標示：這個 pane 的畫面是上次的記錄，shell 是新開的。放在
-          .pane-actions 之外，才不會跟著 hover 才顯示。 */}
-      {session.restored && (
+      {session.frozen ? (
+        <button
+          type="button"
+          className="pane-badge pane-badge-start"
+          title={t("pane.snapshotHint")}
+          onClick={() => {
+            useSessionStore.getState().setActive(session.id);
+            startRestoredShell(session.id);
+          }}
+        >
+          {t("pane.startShell")}
+        </button>
+      ) : session.restored && (
         <span className="pane-badge" title={t("pane.restoredHint")}>
           {t("pane.restored")}
         </span>
@@ -108,7 +119,7 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
         </span>
       )}
       <span className="pane-actions">
-        <ResumeButton session={session} />
+        {!session.frozen && <ResumeButton session={session} />}
         {grouped && !zoomed && (
           <button
             title={t("pane.zoom")}

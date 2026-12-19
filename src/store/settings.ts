@@ -99,7 +99,6 @@ const KEYS = {
   sessionBrief: "helm.sessionBrief",
   restoreSessions: "helm.restoreSessions",
   restoreScrollback: "helm.restoreScrollback",
-  resumeAgentsOnLaunch: "helm.resumeAgentsOnLaunch",
   backgroundImage: "helm.backgroundImage",
   backgroundDim: "helm.backgroundDim",
   ctlEnabled: "helm.ctlEnabled",
@@ -141,7 +140,6 @@ interface SettingsState {
   restoreScrollback: boolean;
   // 還原後自動對每個 agent pane 送出 resume 指令。預設關閉：一次 resume 8 個
   // pane 會燒 token、可能撞 rate limit，且目錄搬過就滿螢幕失敗訊息。
-  resumeAgentsOnLaunch: boolean;
   // 自訂背景圖：檔案絕對路徑（""=無），與遮罩強度 0-100（越大畫面越暗，維持文字可讀）。
   backgroundImage: string;
   backgroundDim: number;
@@ -173,7 +171,6 @@ interface SettingsState {
   setSessionBrief: (v: boolean) => void;
   setRestoreSessions: (v: boolean) => void;
   setRestoreScrollback: (v: boolean) => void;
-  setResumeAgentsOnLaunch: (v: boolean) => void;
   setBackgroundImage: (v: string) => void;
   setBackgroundDim: (v: number) => void;
   setCtlEnabled: (v: boolean) => void;
@@ -249,7 +246,6 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   sessionBrief: initialBool(KEYS.sessionBrief),
   restoreSessions: initialBool(KEYS.restoreSessions),
   restoreScrollback: initialBool(KEYS.restoreScrollback),
-  resumeAgentsOnLaunch: initialBoolOff(KEYS.resumeAgentsOnLaunch),
   backgroundImage: localStorage.getItem(KEYS.backgroundImage) || "",
   backgroundDim: initialBackgroundDim(),
   ctlEnabled: initialBool(KEYS.ctlEnabled),
@@ -339,10 +335,6 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setRestoreScrollback: (v) => {
     localStorage.setItem(KEYS.restoreScrollback, String(v));
     set({ restoreScrollback: v });
-  },
-  setResumeAgentsOnLaunch: (v) => {
-    localStorage.setItem(KEYS.resumeAgentsOnLaunch, String(v));
-    set({ resumeAgentsOnLaunch: v });
   },
   setBackgroundImage: (v) => {
     localStorage.setItem(KEYS.backgroundImage, v);

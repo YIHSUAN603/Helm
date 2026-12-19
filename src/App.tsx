@@ -9,7 +9,7 @@ import {
   type CSSProperties,
 } from "react";
 import { Terminal } from "./components/Terminal/Terminal";
-import { completeFolderSession } from "./commands/workspaceFolder";
+import { completeFolderSession, openWorktreeSpace } from "./commands/workspaceFolder";
 import { SessionSidebar } from "./components/SessionSidebar/SessionSidebar";
 import { ApprovalPanel } from "./components/ApprovalPanel/ApprovalPanel";
 import { Toolbar } from "./components/Toolbar/Toolbar";
@@ -131,24 +131,21 @@ import "./App.css";
 // 只在整個 app 生命週期做一次啟動流程。
 let bootstrapped = false;
 
-// 關窗流程已經在跑（onCloseRequested 的 destroy() 不會再觸發自己，但使用者連按
-// 兩次關閉鈕會，第二次不該再 flush 一輪 —— 但仍然要 destroy，見下方註解）。
-let closingWindow = false;
+let closingWindow: Promise<void> | undefined;
 
 /** flush 的上限。寫檔卡住不該讓使用者關不掉 app。 */
 const CLOSE_FLUSH_TIMEOUT_MS = 2_000;
 
 /**
  * 關窗前把快照寫出去。用 destroy() 而非 close()，否則這個 handler 會再觸發一次。
- * 已知不覆蓋 ⌘Q / app terminate / crash（JS 攔不住那條路），所以快照的設計是
- * 「過期仍正確」而非「必須最新」。
+ * 原生 Quit 選單也會要求關閉視窗。強制結束或崩潰時則使用最近一次成功寫入的快照。
  *
  * **這個 handler 的每一條路徑都必須走到 destroy()**：Rust 端只要看到視窗有
  * `tauri://close-requested` 的 JS listener 就無條件攔下關窗（tauri
  * `manager/window.rs` 的 `has_js_listener` → `prevent_close`，跟我們有沒有
  * preventDefault 無關），所以任何提早 return 或未接的 rejection 都不是「這次沒
  * flush」而是「視窗從此關不掉」。flush 因此包在 catch + timeout 裡，重複的關窗
- * 請求也只跳過 flush、照樣 destroy。
+ * 請求共用同一輪 flush 和 destroy。
  *
  * destroy() 另外需要 capability `core:window:allow-destroy`（不在
  * `core:window:default` 裡）—— 少了它就是上述死結，見 capabilities/default.json。
@@ -164,23 +161,24 @@ function installCloseFlush(): void {
     void win
       .onCloseRequested(async (e) => {
         e.preventDefault();
-        if (!closingWindow) {
-          closingWindow = true;
-          await Promise.race([
-            (async () => {
-              await flushSnapshot();
-              await flushScrollback();
-              await flushCompanion();
-            })().catch(() => {}),
-            new Promise((resolve) => setTimeout(resolve, CLOSE_FLUSH_TIMEOUT_MS)),
-          ]);
-        }
-        try {
-          await win.destroy();
-        } catch (err) {
-          // 走到這裡代表視窗關不掉，而畫面上只會「沒反應」—— 留下痕跡才查得到。
-          console.error("[helm] window.destroy() failed; window cannot close:", err);
-        }
+        closingWindow ??= (async () => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              Promise.allSettled([flushSnapshot(), flushScrollback(), flushCompanion()]),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, CLOSE_FLUSH_TIMEOUT_MS);
+              }),
+            ]);
+            await win.destroy();
+          } catch (err) {
+            console.error("[helm] window.destroy() failed; window cannot close:", err);
+          } finally {
+            clearTimeout(timer);
+            closingWindow = undefined;
+          }
+        })();
+        await closingWindow;
       })
       .catch(() => {});
   } catch {
@@ -684,6 +682,7 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
       <SessionBrief session={s} />
       <Terminal
         id={s.id}
+        frozen={s.frozen}
         focused={active}
         visible={rect !== undefined}
         cwd={s.cwd}
@@ -794,7 +793,7 @@ function App() {
       if (!area) return;
       const { candidates, activeId: fallbackId } = dropStateRef.current;
       const target = resolveDropTarget(toAreaPoint(x, y, area), candidates, fallbackId);
-      if (!target) return; // 一個 session 都沒有：無處可寫
+      if (!target || useSessionStore.getState().sessions.find((s) => s.id === target)?.frozen) return;
       const input = buildDropInput(paths, IS_WINDOWS ? "windows" : "posix");
       if (!input) return; // 全是空路徑：不要送出空輸入
       // 拖放同時把該 pane 帶到前景，跟點擊 pane 的行為一致 —— 否則使用者拖完
@@ -919,10 +918,9 @@ function App() {
       void loadJournalEntries().then((history) => {
         useNotificationsStore.getState().hydrate(history);
       });
-      // 還原上次的 session 與分割佈局（PTY 一律是新的，pane 會標 restored）。
+      // 還原上次的 session 與分割佈局。保存畫面時，使用者可在 pane 內開啟新的 shell。
       // 沒有快照 / 讀取失敗 / 關掉設定時走原本的「開一個新 session」。
-      // 必須在 initRegistry 之後：restore 出來的 agent pane 需要 profile 才能
-      // 決定 streamEnabled 與 resume 指令。
+      // 必須在 initRegistry 之後：還原的 pane 需要 agent profile 才能顯示相關操作。
       const restored = await restoreFromSnapshot();
       // 從資料夾啟動（`helm .`、檔案總管右鍵）：在該資料夾開一個 session。
       // 必須在「沒有快照就開新 session」之前判斷，否則冷啟動會多開一個空的。
@@ -994,41 +992,43 @@ function App() {
       <WorkspaceChanges>
         <main className="app-body">
           <Toolbar />
-          {/* 同一組 pane 始終掛載；可見性只靠 data 屬性 + inline style 切換，避免重建終端。
-              群組樹只算幾何，rect 以 inline style 套在平鋪 pane 上（不在群組中的隱藏）；
-              未分組的 active session 拿全幅 rect（data-solo 只去除邊框，標題列一律顯示）。 */}
-          <div className="terminal-area" data-focus-region="terminal" ref={terminalAreaRef}>
-            {sessions.map((s) => {
-              const rect =
-                layout.leaves.get(s.id) ??
-                (layoutRoot === null && s.id === activeId ? FULL_RECT : undefined);
-              return (
-                <Pane
-                  key={s.id}
-                  session={s}
-                  rect={rect}
-                  active={s.id === activeId}
-                  solo={(layoutRoot === null || zoomed) && s.id === activeId}
-                />
-              );
-            })}
-            {layoutRoot !== null && <SplitResizers resizers={layout.resizers} />}
-            {activeId === null && (
-              <div className="empty-space">
-                <button
-                  type="button"
-                  className="empty-space-create"
-                  data-region-entry
-                  onClick={() => newSession()}
-                >
-                  {t("app.openFirstTerminal")}
-                </button>
-              </div>
-            )}
-            <ApprovalPanel />
-            <ChangedFilesPanel />
-            <NotificationCenter />
-            <IntegrationHint />
+          <div className="app-content">
+            {/* 同一組 pane 始終掛載；可見性只靠 data 屬性 + inline style 切換，避免重建終端。
+                群組樹只算幾何，rect 以 inline style 套在平鋪 pane 上（不在群組中的隱藏）；
+                未分組的 active session 拿全幅 rect（data-solo 只去除邊框，標題列一律顯示）。 */}
+            <div className="terminal-area" data-focus-region="terminal" ref={terminalAreaRef}>
+              {sessions.map((s) => {
+                const rect =
+                  layout.leaves.get(s.id) ??
+                  (layoutRoot === null && s.id === activeId ? FULL_RECT : undefined);
+                return (
+                  <Pane
+                    key={s.id}
+                    session={s}
+                    rect={rect}
+                    active={s.id === activeId}
+                    solo={(layoutRoot === null || zoomed) && s.id === activeId}
+                  />
+                );
+              })}
+              {layoutRoot !== null && <SplitResizers resizers={layout.resizers} />}
+              {activeId === null && (
+                <div className="empty-space">
+                  <button
+                    type="button"
+                    className="empty-space-create"
+                    data-region-entry
+                    onClick={() => newSession()}
+                  >
+                    {t("app.openFirstTerminal")}
+                  </button>
+                </div>
+              )}
+              <ApprovalPanel />
+              <NotificationCenter />
+              <IntegrationHint />
+            </div>
+            <ChangedFilesPanel onOpenWorktree={openWorktreeSpace} />
           </div>
         </main>
       </WorkspaceChanges>

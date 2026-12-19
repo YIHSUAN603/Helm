@@ -1,10 +1,8 @@
 // 冷還原（cold restore）的協調層：把 session 清單 + 分割佈局寫成磁碟快照，
 // 啟動時讀回來重建 pane。
 //
-// 分層原則：Helm 只還原「durable workspace state」（佈局、cwd、標題、agent
-// 身分），不假裝復活行程 —— 還原出來的 pane 一律是新的 PTY 並標上 restored，
-// agent 的對話交給它自己的 resume 指令（W-06）。這條界線是刻意的：看起來還原
-// 了其實沒有，比明白說「這是上次的記錄」傷害大得多。
+// 這裡還原佈局、cwd、標題與 agent 身分。終端畫面由各 pane 的快照讀取，
+// 使用者主動開啟新 shell 後才建立 PTY。省略畫面還原時，直接建立新 shell。
 //
 // 純粹的部分（格式、驗證、不變量修復）全在 sessionSnapshotSchema.ts，本檔只
 // 負責 I/O、store 讀寫與寫檔時機。
@@ -13,6 +11,7 @@ import { useLayoutStore } from "./layout";
 import { useSettingsStore } from "./settings";
 import { useWorkspaceStore } from "./workspaces";
 import { useFolderStatusStore } from "./folderStatus";
+import { useUiStore } from "./ui";
 import {
   normalizeSnapshot,
   projectSnapshot,
@@ -20,7 +19,6 @@ import {
   sessionsPersistEqual,
   type SnapshotSession,
 } from "./sessionSnapshotSchema";
-import { resumeCommandForRestore } from "../commands/actions";
 import { readAppFile, writeAppFile, SNAPSHOT_FILE } from "../ipc/appStore";
 import { getVersion } from "@tauri-apps/api/app";
 
@@ -44,6 +42,8 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let dirtySince = 0;
 /** 診斷用：寫檔時記下 app 版本。取不到就不寫這個欄位。 */
 let appVersion: string | undefined;
+// 定時寫檔、失焦和退出可能接連觸發。依擷取順序寫入，避免舊狀態覆蓋新狀態。
+let pendingWrite = Promise.resolve();
 /**
  * sessionId → 上次的啟動指令。還原時刻意不寫回 Session.launchCommand（見
  * schema 的 lastLaunchCommand），所以得在這裡接住，否則重開兩次就遺失。
@@ -58,16 +58,24 @@ async function writeSnapshotNow(): Promise<void> {
   }
   dirtySince = 0;
   if (!persistEnabled) return;
-  const { sessions, activeId } = useSessionStore.getState();
+  const { sessions, activeId, emptyWorkspaceId } = useSessionStore.getState();
+  const { trees, zoomedId } = useLayoutStore.getState();
   const snap = projectSnapshot({
     sessions,
-    trees: useLayoutStore.getState().trees,
+    trees,
     activeId,
+    emptyWorkspaceId,
+    zoomedId,
+    sidebarHidden: useUiStore.getState().sidebarHidden,
     savedAt: Date.now(),
     appVersion,
     carriedLaunchCommands,
   });
-  await writeAppFile(SNAPSHOT_FILE, JSON.stringify(snap));
+  const contents = JSON.stringify(snap);
+  pendingWrite = pendingWrite.then(async () => {
+    await writeAppFile(SNAPSHOT_FILE, contents);
+  });
+  await pendingWrite;
 }
 
 /**
@@ -86,7 +94,7 @@ function scheduleWrite(): void {
 }
 
 /** 快照裡的一筆 → 執行期 Session。差異就是那條分層原則的全部內容。 */
-function toSession(s: SnapshotSession): Session {
+function toSession(s: SnapshotSession, frozen: boolean): Session {
   return {
     id: s.id, // 絕不重新產生：它同時是 PTY key、HELM_SESSION_ID 與 hook 路由 key
     title: s.title,
@@ -106,21 +114,7 @@ function toSession(s: SnapshotSession): Session {
     tasks: s.tasks,
     note: s.note,
     briefPinned: s.briefPinned,
-    // launchCommand 預設留空：把上次的啟動指令寫回去，Terminal.tsx 的主 effect
-    // 就會把它送進新開的 PTY，無聲重跑一次 agent。原值留在 carriedLaunchCommands。
-    //
-    // 唯一的例外是使用者自己開了「啟動時自動接續」：那時放的是**接續**指令
-    // （resumeCommandForRestore 會擋掉 relaunch，只回真的接得回對話的那種），
-    // 而且必須在 pane 掛載前就放好 —— 那條路徑順便免費繼承 Terminal.tsx 的
-    // `if (launchCommand && launched)` 護欄：cwd 落回 $HOME 時不送指令。
-    // 這對 resume 不是錦上添花而是正確性本身，因為 claude --resume 是以目錄為
-    // scope 的，在錯的目錄接續等於指向錯的 repo。
-    launchCommand:
-      resumeCommandForRestore({
-        agentId: s.agentId,
-        agentSessionIds: s.agentSessionIds,
-        launchCommand: s.lastLaunchCommand,
-      }) ?? undefined,
+    frozen,
     restored: true,
   };
 }
@@ -150,21 +144,24 @@ export async function restoreFromSnapshot(): Promise<boolean> {
   if (!snap) return false;
 
   const workspaceIds = useWorkspaceStore.getState().workspaces.map((w) => w.id);
-  const { sessions, activeId, groups, repairs } = reconcileSnapshot(snap, workspaceIds);
-  if (sessions.length === 0) return false;
+  const { sessions, activeId, emptyWorkspaceId, groups, zoomedId, sidebarHidden, repairs } =
+    reconcileSnapshot(snap, workspaceIds);
+  if (sessions.length === 0 && emptyWorkspaceId === null) return false;
   if (repairs.length > 0) {
     console.warn(`[helm] ${SNAPSHOT_FILE} repaired on restore:`, repairs);
   }
 
   carriedLaunchCommands = {};
+  const frozen = useSettingsStore.getState().restoreScrollback;
   const restored = sessions.map((s) => {
     if (s.lastLaunchCommand) carriedLaunchCommands[s.id] = s.lastLaunchCommand;
-    return toSession(s);
+    return toSession(s, frozen);
   });
 
   // 先擺好版面再放 session：反過來會有一個 frame 是「pane 都在但幾何還沒到」。
-  useLayoutStore.getState().restoreTrees(groups);
-  useSessionStore.getState().restoreSessions({ sessions: restored, activeId });
+  useUiStore.getState().setSidebarHidden(sidebarHidden);
+  useLayoutStore.getState().restoreTrees(groups, zoomedId);
+  useSessionStore.getState().restoreSessions({ sessions: restored, activeId, emptyWorkspaceId });
 
   // 上次的資料夾可能已經不在（磁碟未掛載、專案搬走）。fire-and-forget，只驅動
   // 側欄把路徑劃掉；Terminal.tsx 自己會落回 $HOME。
@@ -195,13 +192,20 @@ export function startSessionPersistence(): void {
   useSessionStore.subscribe((s, prev) => {
     // 只比持久化欄位：cost/token/changedFiles/agentState 每秒都在動，算進去就
     // 等於把寫檔掛在 PTY 輸出頻率上。
-    if (s.activeId === prev.activeId && sessionsPersistEqual(s.sessions, prev.sessions)) return;
+    if (
+      s.activeId === prev.activeId &&
+      s.emptyWorkspaceId === prev.emptyWorkspaceId &&
+      sessionsPersistEqual(s.sessions, prev.sessions)
+    ) return;
     scheduleWrite();
   });
   useLayoutStore.subscribe((s, prev) => {
     // trees 只在 commit / drop / restoreTrees 被整個換掉，參照比較就是精準判定。
-    if (s.trees === prev.trees) return;
+    if (s.trees === prev.trees && s.zoomedId === prev.zoomedId) return;
     scheduleWrite();
+  });
+  useUiStore.subscribe((s, prev) => {
+    if (s.sidebarHidden !== prev.sidebarHidden) scheduleWrite();
   });
 
   // 冷啟動出來的那個新 session 也要進檔案，否則「開了就關」的一輪什麼都沒存。

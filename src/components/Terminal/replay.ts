@@ -156,7 +156,7 @@ const REPLAY_BANNER_MARKS = [
   // en
   "history from your last session",
   "static record above",
-  "to resume",
+  "to resume", // 舊版的 resume 提示；仍保留以自癒既有檔案
   // zh-TW
   "上次啟動的畫面",
   "以上為靜態記錄",
@@ -217,8 +217,6 @@ export interface ReplayFrame {
   lines: readonly string[];
   header: string;
   footer: string;
-  /** 有 agent 且能接續時的提示（`terminal.replayResumeHint`）。 */
-  resumeHint?: string;
 }
 
 /**
@@ -234,7 +232,6 @@ export function buildReplayText(frame: ReplayFrame): string {
   let out = dim(frame.header);
   for (const line of frame.lines) out += dim(line);
   out += dim(frame.footer);
-  if (frame.resumeHint) out += dim(frame.resumeHint);
   return out;
 }
 
@@ -256,26 +253,6 @@ export function relativeAge(
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return { value: hours, unit: "hour" };
   return { value: Math.floor(hours / 24), unit: "day" };
-}
-
-export interface ResumeCandidate {
-  agentId?: string | null;
-  agentLabel?: string;
-  agentSessionIds?: readonly string[];
-}
-
-/**
- * 重播要不要附上「可以接續」的提示，以及提示裡的名字。
- *
- * 條件刻意嚴格：要有 agent，**而且**要有 agent 自己回報過的 session id ——
- * 沒有 id 就沒有東西可以 resume，喊了只是騙人。這也讓本支線不必 import 冷還原
- * 或 resume 那兩條線的任何東西：它們沒接上時 agentSessionIds 一定是空的，提示
- * 自動不出現。
- */
-export function resumeLabel(session: ResumeCandidate | undefined | null): string | null {
-  if (!session?.agentId) return null;
-  if (!session.agentSessionIds || session.agentSessionIds.length === 0) return null;
-  return session.agentLabel ?? session.agentId;
 }
 
 /** 廉價的 dirty 判斷指紋（不抽文字）。 */

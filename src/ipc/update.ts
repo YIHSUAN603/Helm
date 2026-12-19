@@ -19,9 +19,14 @@ export async function checkForUpdate(): Promise<Update | null> {
   }
 }
 
-/** 下載並安裝更新（不重啟，見 relaunchApp）。 */
-export async function downloadAndInstallUpdate(update: Update): Promise<void> {
-  await update.downloadAndInstall();
+/** Windows 安裝程式可能直接結束 Helm，因此存檔必須在下載完成、安裝開始前執行。 */
+export async function downloadAndInstallUpdate(
+  update: Update,
+  beforeInstall: () => Promise<void>,
+): Promise<void> {
+  await update.download();
+  await beforeInstall();
+  await update.install();
 }
 
 /**

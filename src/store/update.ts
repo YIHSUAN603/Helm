@@ -4,6 +4,7 @@ import type { Update } from "@tauri-apps/plugin-updater";
 import { downloadAndInstallUpdate, relaunchApp } from "../ipc/update";
 import { flushSnapshot } from "./sessionSnapshot";
 import { flushScrollback } from "../components/Terminal/scrollback";
+import { flushCompanion } from "./companion";
 
 export type UpdatePhase =
   | "idle"
@@ -51,7 +52,7 @@ const RELAUNCH_FLUSH_TIMEOUT_MS = 2_000;
  */
 async function flushBeforeRelaunch(): Promise<void> {
   await Promise.race([
-    Promise.all([flushSnapshot(), flushScrollback()]).catch(() => {}),
+    Promise.allSettled([flushSnapshot(), flushScrollback(), flushCompanion()]),
     new Promise((resolve) => setTimeout(resolve, RELAUNCH_FLUSH_TIMEOUT_MS)),
   ]);
 }
@@ -64,7 +65,7 @@ export async function installPendingUpdate(): Promise<void> {
   }
   try {
     setPhase("downloading", pendingUpdate.version);
-    await downloadAndInstallUpdate(pendingUpdate);
+    await downloadAndInstallUpdate(pendingUpdate, flushBeforeRelaunch);
     setPhase("relaunching", pendingUpdate.version);
     await flushBeforeRelaunch();
     await relaunchApp();

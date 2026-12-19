@@ -295,7 +295,7 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | `1…9` | Switch to Session 1–9 |
 | `g` | Focus Sidebar |
 | `w` | New Workspace |
-| `f` | Changed Files Panel |
+| `f` | Git Panel |
 | `e` | Toggle Sidebar |
 | `b` | Notifications |
 | `m` | Session brief |

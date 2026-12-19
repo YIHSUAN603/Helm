@@ -60,7 +60,7 @@ const LABELS_ZH_TW: MenuLabels = MenuLabels {
     toggle_zoom: "放大／還原 Pane",
     view: "檢視",
     palette: "命令面板",
-    toggle_files: "檔案變更面板",
+    toggle_files: "Git 面板",
     toggle_notifications: "通知中心",
     toggle_sidebar: "切換側欄",
     toggle_theme: "切換主題",
@@ -86,7 +86,7 @@ const LABELS_EN: MenuLabels = MenuLabels {
     toggle_zoom: "Zoom / Restore Pane",
     view: "View",
     palette: "Command Palette",
-    toggle_files: "Changed Files Panel",
+    toggle_files: "Git Panel",
     toggle_notifications: "Notifications",
     toggle_sidebar: "Toggle Sidebar",
     toggle_theme: "Toggle Theme",
@@ -172,12 +172,41 @@ fn build_menu(app: &AppHandle, language: &str) -> tauri::Result<Menu<tauri::Wry>
         .build()?;
 
     let menu = Menu::default(app)?;
+    // The stock Quit item calls AppKit terminate: (Windows posts WM_QUIT).
+    // Neither gives the webview its usual window-close notification.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    replace_quit_item(app, &menu)?;
     menu.append(&session_menu)?;
     menu.append(&layout_menu)?;
     menu.append(&view_menu)?;
     menu.append(&approval_menu)?;
     menu.append(&help_menu)?;
     Ok(menu)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn replace_quit_item(app: &AppHandle, menu: &Menu<tauri::Wry>) -> tauri::Result<()> {
+    use tauri::menu::PredefinedMenuItem;
+
+    // Menu::default puts Quit in its first submenu (the app menu on macOS,
+    // File on Windows). Predefined items have generated IDs, so match its
+    // platform-provided title and preserve it on the replacement.
+    let title = PredefinedMenuItem::quit(app, None)?.text()?;
+    if let Some(submenu) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+        for (index, item) in submenu.items()?.iter().enumerate() {
+            if let Some(predefined) = item.as_predefined_menuitem() {
+                if predefined.text()? == title {
+                    let quit = MenuItemBuilder::with_id("helm-quit", &title);
+                    #[cfg(target_os = "macos")]
+                    let quit = quit.accelerator("Cmd+Q");
+                    submenu.remove(predefined)?;
+                    submenu.insert(&quit.build(app)?, index)?;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 前端切換顯示語言時呼叫，依語言重建並套用原生應用選單。
@@ -213,6 +242,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
         launch::handle_second_instance(app, args, cwd);
     }));
+    let close_deadline = std::sync::Once::new();
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -222,6 +252,22 @@ pub fn run() {
         .manage(HookServer::default())
         .manage(CtlState::default())
         .manage(startup_folder)
+        .on_window_event(move |window, event| {
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                // JS normally destroys the sole window after flushing. If the
+                // renderer hangs, its registered close listener can otherwise
+                // prevent even repeated attempts to quit.
+                close_deadline.call_once(|| {
+                    let app = window.app_handle().clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(4));
+                        app.exit(0);
+                    });
+                });
+            }
+        })
         .setup(|app| {
             // Hook 事件接收器（同時服務 helm-ctl 的 /ctl）：失敗不擋啟動（agent 偵測
             // 退回 viewport 掃描；port 維持 0，PTY 不注入 hook 與 helm-ctl 的變數）。
@@ -242,7 +288,14 @@ pub fn run() {
                 let id = event.id().as_ref();
                 // 只轉發自家命令 id（一律含冒號的 namespace:action 形式），
                 // 避免 macOS 預設選單項誤觸發；新增命名空間不必再改這裡。
-                if id.contains(':') {
+                if id == "helm-quit" {
+                    if let Some(window) = app.get_webview_window("main") {
+                        if window.close().is_ok() {
+                            return;
+                        }
+                    }
+                    app.exit(0);
+                } else if id.contains(':') {
                     let _ = app.emit("app://shortcut", id);
                 }
             });
@@ -273,6 +326,11 @@ pub fn run() {
             fonts::list_monospace_fonts,
             git::git_diff_file,
             git::git_changed_files,
+            git::git_worktrees,
+            git::git_switch_branch,
+            git::git_worktree_status,
+            git::git_stage_file,
+            git::git_commit_staged,
             paths::dir_exists,
             launch::launch_folder,
             notify::notify_session,

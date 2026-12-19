@@ -274,7 +274,6 @@ function SettingsDialogInner() {
   const sessionBrief = useSettingsStore((s) => s.sessionBrief);
   const restoreSessions = useSettingsStore((s) => s.restoreSessions);
   const restoreScrollback = useSettingsStore((s) => s.restoreScrollback);
-  const resumeAgentsOnLaunch = useSettingsStore((s) => s.resumeAgentsOnLaunch);
   const backgroundImage = useSettingsStore((s) => s.backgroundImage);
   const backgroundDim = useSettingsStore((s) => s.backgroundDim);
   const setFontFamily = useSettingsStore((s) => s.setFontFamily);
@@ -296,7 +295,6 @@ function SettingsDialogInner() {
   const setSessionBrief = useSettingsStore((s) => s.setSessionBrief);
   const setRestoreSessions = useSettingsStore((s) => s.setRestoreSessions);
   const setRestoreScrollback = useSettingsStore((s) => s.setRestoreScrollback);
-  const setResumeAgentsOnLaunch = useSettingsStore((s) => s.setResumeAgentsOnLaunch);
   const setBackgroundImage = useSettingsStore((s) => s.setBackgroundImage);
   const setBackgroundDim = useSettingsStore((s) => s.setBackgroundDim);
 
@@ -624,15 +622,6 @@ function SettingsDialogInner() {
                     checked={restoreScrollback}
                     disabled={!restoreSessions}
                     onChange={(e) => setRestoreScrollback(e.target.checked)}
-                  />
-                </label>
-                <label className="settings-row settings-subrow">
-                  <span>{t("settings.resumeAgentsOnLaunch")}</span>
-                  <input
-                    type="checkbox"
-                    checked={resumeAgentsOnLaunch}
-                    disabled={!restoreSessions}
-                    onChange={(e) => setResumeAgentsOnLaunch(e.target.checked)}
                   />
                 </label>
                 <ForgetSavedWorkspace />

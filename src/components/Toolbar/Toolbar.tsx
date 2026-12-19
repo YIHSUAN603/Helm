@@ -79,7 +79,7 @@ export function Toolbar() {
     workspaceChangedFileCount(s.sessions, focusedWorkspaceId(s)),
   );
   const changedCount = gitChanges?.status === "ok"
-    ? gitChanges.files.length
+    ? new Set(gitChanges.files.map(({ path }) => path)).size
     : agentChangedCount;
   const active = useSessionStore(
     useShallow((s) => {
@@ -233,9 +233,8 @@ export function Toolbar() {
         type="button"
         className={`tb-files tb-git ${filesOpen ? "on" : ""}`}
         aria-expanded={filesOpen}
-        data-popover-toggle="files"
         aria-controls={filesOpen ? "workspace-changes" : undefined}
-        aria-label={changedCount > 0 ? t("toolbar.changedFilesLabel", { count: changedCount }) : t("toolbar.changedFilesAction")}
+        aria-label={changedCount > 0 ? t("toolbar.changedFilesLabel", { count: changedCount }) : t("files.gitTitle")}
         onClick={toggleFiles}
         title={t("toolbar.changedFiles")}
       >

@@ -93,6 +93,10 @@ export interface SessionSnapshot {
   sessions: SnapshotSession[];
   /** 分割群組，陣列且不含 node id / group id（見 SnapshotNode）。 */
   groups: SnapshotNode[];
+  /** Explicit empty workspace selection (also represents an empty workspace view). */
+  emptyWorkspaceId?: string | null;
+  sidebarHidden?: boolean;
+  zoomedId?: string | null;
 }
 
 /** projectSnapshot 讀得到的欄位（結構型別，store 的 Session 可直接餵進來）。 */
@@ -131,6 +135,9 @@ export interface ProjectSnapshotInput {
    * 這裡接下去，否則重開兩次這筆資訊就沒了。
    */
   carriedLaunchCommands?: Readonly<Record<string, string>>;
+  emptyWorkspaceId?: string | null;
+  sidebarHidden?: boolean;
+  zoomedId?: string | null;
 }
 
 /** 把 LayoutNode 剝成不含 node id 的 SnapshotNode（逐欄重建，不夾帶多餘欄位）。 */
@@ -190,6 +197,9 @@ export function projectSnapshot(input: ProjectSnapshotInput): SessionSnapshot {
     activeId: input.activeId,
     sessions,
     groups: Object.values(input.trees).map(toSnapshotNode),
+    emptyWorkspaceId: input.emptyWorkspaceId ?? null,
+    sidebarHidden: input.sidebarHidden ?? false,
+    zoomedId: input.zoomedId ?? null,
   };
   if (input.appVersion !== undefined) snap.appVersion = input.appVersion;
   return snap;
@@ -319,10 +329,8 @@ function normalizeNode(raw: unknown, depth: number): SnapshotNode | null {
  */
 export function normalizeSnapshot(raw: unknown): SessionSnapshot | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const { version, savedAt, appVersion, activeId, sessions, groups } = raw as Record<
-    string,
-    unknown
-  >;
+  const { version, savedAt, appVersion, activeId, sessions, groups, emptyWorkspaceId, sidebarHidden, zoomedId } =
+    raw as Record<string, unknown>;
   if (version !== SNAPSHOT_VERSION) return null;
   if (!Array.isArray(sessions)) return null;
 
@@ -350,6 +358,11 @@ export function normalizeSnapshot(raw: unknown): SessionSnapshot | null {
     sessions: outSessions,
     groups: outGroups,
   };
+  if (emptyWorkspaceId === null || (typeof emptyWorkspaceId === "string" && emptyWorkspaceId !== "")) {
+    snap.emptyWorkspaceId = emptyWorkspaceId;
+  }
+  if (typeof sidebarHidden === "boolean") snap.sidebarHidden = sidebarHidden;
+  if (zoomedId === null || (typeof zoomedId === "string" && zoomedId !== "")) snap.zoomedId = zoomedId;
   if (typeof appVersion === "string") snap.appVersion = appVersion;
   return snap;
 }
@@ -361,6 +374,9 @@ export interface ReconciledSnapshot {
   groups: LayoutNode[];
   /** 開發者可讀的修復記錄（只進 console，不進 UI，故不需 i18n）。 */
   repairs: string[];
+  emptyWorkspaceId: string | null;
+  sidebarHidden: boolean;
+  zoomedId: string | null;
 }
 
 /**
@@ -461,9 +477,27 @@ export function reconcileSnapshot(
     repairs.push(`activeId ${activeId} is gone`);
     activeId = null;
   }
-  if (activeId === null) activeId = sessions.length > 0 ? sessions[0].id : null;
+  // Preserve an explicit empty-workspace selection even when other workspaces have
+  // sessions. The target must still exist and have no surviving sessions of its own.
+  const emptyWorkspaceId = activeId === null && snap.emptyWorkspaceId && known.has(snap.emptyWorkspaceId) &&
+      !sessions.some((s) => s.workspaceId === snap.emptyWorkspaceId)
+    ? snap.emptyWorkspaceId
+    : null;
+  if (snap.emptyWorkspaceId && emptyWorkspaceId === null) {
+    repairs.push(`invalid empty workspace selection ${snap.emptyWorkspaceId}`);
+  }
+  if (activeId === null && emptyWorkspaceId === null) activeId = sessions[0]?.id ?? null;
+  // A zoom is meaningful only for the active session inside a surviving split group.
+  const savedZoom = snap.zoomedId;
+  const zoomedId = savedZoom && savedZoom === activeId &&
+      groups.some((group) => collectSessionIds(group).includes(savedZoom))
+    ? savedZoom
+    : null;
 
-  return { sessions, activeId, groups, repairs };
+  return {
+    sessions, activeId, groups, repairs, emptyWorkspaceId, zoomedId,
+    sidebarHidden: snap.sidebarHidden ?? false,
+  };
 }
 
 function sameStringArray(a?: readonly string[], b?: readonly string[]): boolean {

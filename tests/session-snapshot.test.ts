@@ -92,12 +92,33 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
   check("round-trip 完全等值", deep(back, snap));
   check("round-trip 保留 version", back?.version === SNAPSHOT_VERSION);
   check("round-trip 保留 activeId", back?.activeId === "s2");
+  check("round-trip 保留 sidebar/zoom UI 狀態", back?.sidebarHidden === false && back.zoomedId === null);
   check(
     "round-trip 保留 agentSessionIds",
     deep(back?.sessions[0].agentSessionIds, ["a1", "a2"]),
   );
   check("round-trip 保留 titleLocked", back?.sessions[0].titleLocked === true);
   check("round-trip 保留分割樹", deep(back?.groups, snap.groups));
+}
+
+// The last workspace view survives even when it contains no sessions; invalid
+// workspace ids and zooms that are not the active grouped pane are discarded.
+{
+  const empty = projectSnapshot({ sessions: [], trees: {}, activeId: null, emptyWorkspaceId: "ws-a", sidebarHidden: true, savedAt: 0 });
+  const restoredEmpty = reconcileSnapshot(roundTrip(empty)!, ["default", "ws-a"]);
+  check("empty workspace view is restored", restoredEmpty.activeId === null && restoredEmpty.emptyWorkspaceId === "ws-a");
+  check("sidebar hidden state is restored", restoredEmpty.sidebarHidden);
+  check("removed empty workspace is rejected", reconcileSnapshot(roundTrip(empty)!, ["default"]).emptyWorkspaceId === null);
+  const emptyWhileOthersRun = projectSnapshot({ sessions: [sess("other", { workspaceId: "default" })], trees: {}, activeId: null, emptyWorkspaceId: "ws-a", savedAt: 0 });
+  const preserved = reconcileSnapshot(roundTrip(emptyWhileOthersRun)!, ["default", "ws-a"]);
+  check("empty workspace selection survives sessions elsewhere", preserved.activeId === null && preserved.emptyWorkspaceId === "ws-a");
+  const occupied = projectSnapshot({ sessions: [sess("in-target", { workspaceId: "ws-a" })], trees: {}, activeId: null, emptyWorkspaceId: "ws-a", savedAt: 0 });
+  const repairedOccupied = reconcileSnapshot(roundTrip(occupied)!, ["default", "ws-a"]);
+  check("workspace containing sessions is not treated as empty", repairedOccupied.emptyWorkspaceId === null && repairedOccupied.activeId === "in-target");
+  const grouped = projectSnapshot({ sessions: [sess("a"), sess("b")], trees: { g: treeOf(["a", "b"]) }, activeId: "a", zoomedId: "b", savedAt: 0 });
+  check("zoom is rejected unless it targets active session", reconcileSnapshot(roundTrip(grouped)!, ["default"]).zoomedId === null);
+  const legacy = normalizeSnapshot({ version: SNAPSHOT_VERSION, sessions: [], activeId: null });
+  check("legacy snapshots default UI fields", legacy?.sidebarHidden === undefined && legacy?.zoomedId === undefined);
 }
 
 // ----------------------------------------------------- 模擬一次完整的重啟

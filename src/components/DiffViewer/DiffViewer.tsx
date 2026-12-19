@@ -1,4 +1,4 @@
-// Read-only diff overlay for one changed file (worktree vs HEAD).
+// Read-only diff overlay for one changed file.
 // Display-only: all the logic worth testing lives in the pure modules
 // src/diff/diffTarget.ts and src/diff/parseUnifiedDiff.ts.
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -45,7 +45,8 @@ export function DiffViewer() {
 
   const sessionId = target?.sessionId;
   const path = target?.path;
-  const requestKey = JSON.stringify([sessionId ?? target?.repoRoot, path, reloadNonce]);
+  const scope = target && target.repoRoot !== undefined ? target.scope : undefined;
+  const requestKey = JSON.stringify([sessionId ?? target?.repoRoot, path, scope, reloadNonce]);
 
   // Snapshot the session's file list for prev/next: a live subscription would
   // re-render the overlay on every streaming edit, for no benefit.
@@ -67,7 +68,7 @@ export function DiffViewer() {
   const base = useMemo(() => {
     if (!target) return null;
     if (target.repoRoot !== undefined) {
-      return { baseDir: target.repoRoot, path: `./${target.path}` };
+      return { baseDir: target.repoRoot, path: target.scope ? target.path : `./${target.path}` };
     }
     const sess = useSessionStore.getState().sessions.find((s) => s.id === target.sessionId);
     return resolveDiffBase(target, sess, defaultCwd);
@@ -77,7 +78,7 @@ export function DiffViewer() {
   useEffect(() => {
     if (!base || base.reason) return;
     let cancelled = false;
-    void gitDiffFile({ baseDir: base.baseDir, path: base.path }).then((r) => {
+    void gitDiffFile({ baseDir: base.baseDir, path: base.path, ...(scope ? { scope } : {}) }).then((r) => {
       // A fast prev/next must not apply a stale result.
       if (!cancelled) setFetched({ key: requestKey, result: r });
     });
@@ -86,7 +87,7 @@ export function DiffViewer() {
     };
     // `base` already folds in the session's cwd, read once above; a session's
     // cwd does not change after creation, so it needs no dependency of its own.
-  }, [base, requestKey]);
+  }, [base, requestKey, scope]);
 
   useEffect(() => {
     cardRef.current?.focus();
@@ -165,7 +166,9 @@ export function DiffViewer() {
               <span className="diff-stat-del">−{parsed.removed}</span>
             </span>
           )}
-          <span className="diff-baseline">{t("diff.baseline")}</span>
+          <span className="diff-baseline">
+            {t(scope === "unstaged" ? "diff.baselineIndex" : scope === "staged" ? "diff.baselineStaged" : "diff.baseline")}
+          </span>
           {siblings.length > 1 && (
             <>
               <button className="icon-btn" aria-label={t("diff.prev")} title={t("diff.prev")} onClick={() => step(-1)}>

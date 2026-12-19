@@ -1,16 +1,6 @@
-// Read-only Git status and file diffs for the Changed Files panel.
-//
-// Read-only by construction: only `rev-parse`, `diff`, and `status` are ever
-// run. Untracked files get a synthesized patch rather than `git add -N`,
-// which would write to the index.
-//
-// The anchor is the file's own directory, not the session's cwd: `session.cwd`
-// is a creation-time snapshot that goes stale the moment the user cds, and is
-// absent entirely when the workspace has no folder. (Reading the PTY child's
-// real cwd would be more precise still, but needs three platform-specific
-// implementations — macOS libproc, /proc on Linux, NtQueryInformationProcess
-// on Windows — for a case the file's own absolute path already covers.)
-//
+// Repository discovery and diffs are read-only. Explicit stage, commit, and
+// branch switch requests require the selected worktree root.
+// Unscoped diffs for agent activity still anchor on the file's own directory.
 // Shelling out to `git` rather than linking git2/gix keeps the release binary
 // small, which [profile.release] in Cargo.toml explicitly optimizes for.
 use std::io::Read;
@@ -24,21 +14,37 @@ const PATCH_CAP: usize = 512 * 1024;
 const BINARY_SNIFF: usize = 8000;
 
 #[derive(serde::Serialize)]
-pub struct GitChangedFile {
-    path: String,
-    op: &'static str,
+#[serde(rename_all = "camelCase", tag = "status")]
+pub enum GitResult<T> {
+    Ok(T),
+    NotARepo,
+    NoGit,
 }
 
 #[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase", tag = "status")]
-pub enum GitChanges {
-    Ok {
-        #[serde(rename = "repoRoot")]
-        repo_root: String,
-        files: Vec<GitChangedFile>,
-    },
-    NotARepo,
-    NoGit,
+pub struct GitChangedFile {
+    path: String,
+    op: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    staged: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unstaged: Option<&'static str>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitChanges {
+    repo_root: String,
+    files: Vec<GitChangedFile>,
+}
+
+fn file_op(code: u8) -> Option<&'static str> {
+    match code {
+        b' ' => None,
+        b'A' => Some("added"),
+        b'D' => Some("deleted"),
+        _ => Some("modified"),
+    }
 }
 
 fn parse_changed_files(out: &[u8]) -> Result<Vec<GitChangedFile>, String> {
@@ -48,64 +54,389 @@ fn parse_changed_files(out: &[u8]) -> Result<Vec<GitChangedFile>, String> {
             let [index, worktree, b' ', path @ ..] = row else {
                 return Err("Invalid Git status record".into());
             };
-            let op = match (*index, *worktree) {
-                (b'?', b'?') => "untracked",
-                (b'A' | b'D', b'A' | b'D') | (b'U', _) | (_, b'U') => "conflicted",
-                (_, b'D') | (b'D', b' ') => "deleted",
-                (b'A', _) => "added",
-                _ => "modified",
+            let (staged, unstaged) = match (*index, *worktree) {
+                (b'?', b'?') => (None, Some("untracked")),
+                (b'A', b'A') | (b'D', b'D') | (b'U', _) | (_, b'U') => (None, Some("conflicted")),
+                (x, y) => (file_op(x), file_op(y)),
+            };
+            let op = match (staged, unstaged) {
+                (_, Some("deleted")) => "deleted",
+                (Some(index), _) => index,
+                (_, Some(working)) => working,
+                _ => return Err("Empty Git status record".into()),
             };
             Ok(GitChangedFile {
-                path: String::from_utf8_lossy(path).into_owned(),
+                // Never round-trip a lossy name into a stage request.
+                path: std::str::from_utf8(path).map_err(|e| e.to_string())?.into(),
                 op,
+                staged,
+                unstaged,
             })
         })
         .collect()
 }
 
-fn read_git_changes(base_dir: &str) -> Result<GitChanges, String> {
-    let home = crate::pty::dirs_home();
-    let dir = expand_tilde(base_dir, home.as_deref());
+fn in_repo<T>(
+    base_dir: &str,
+    read: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<GitResult<T>, String> {
+    let dir = expand_tilde(base_dir, crate::pty::dirs_home().as_deref());
     if !dir.is_dir() {
         return Err("Git working directory is unavailable".into());
     }
     let root_out = match git(&dir).args(["rev-parse", "--show-toplevel"]).output() {
         Ok(out) => out,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(GitChanges::NoGit),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(GitResult::NoGit),
         Err(error) => return Err(format!("git failed: {error}")),
     };
     if !root_out.status.success() {
-        return Ok(GitChanges::NotARepo);
+        return Ok(GitResult::NotARepo);
     }
-    let root = String::from_utf8_lossy(&root_out.stdout);
-    let repo_root = git_output_path(&root);
-    let status = git(Path::new(repo_root))
-        .args([
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--no-renames",
-        ])
+    let root = std::str::from_utf8(&root_out.stdout).map_err(|e| e.to_string())?;
+    read(git_output_path(root)).map(GitResult::Ok)
+}
+
+fn checked_git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = git(root)
+        .args(args)
         .output()
-        .map_err(|error| format!("git status failed: {error}"))?;
-    if !status.status.success() {
+        .map_err(|e| format!("git {} failed: {e}", args[0]))?;
+    if !out.status.success() {
+        // 'nothing to commit' is written to stdout.
+        let details = if out.stderr.is_empty() {
+            &out.stdout
+        } else {
+            &out.stderr
+        };
         return Err(format!(
-            "git status failed: {}",
-            String::from_utf8_lossy(&status.stderr)
+            "git {} failed: {}",
+            args[0],
+            String::from_utf8_lossy(details).trim()
         ));
     }
-    Ok(GitChanges::Ok {
-        repo_root: repo_root.into(),
-        files: parse_changed_files(&status.stdout)?,
+    Ok(out.stdout)
+}
+
+fn status_files(root: &Path, path: Option<&str>) -> Result<Vec<GitChangedFile>, String> {
+    let mut args = vec![
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+    ];
+    if let Some(path) = path {
+        args.extend(["--", path]);
+    }
+    parse_changed_files(&checked_git(root, &args)?)
+}
+
+fn read_git_changes(base_dir: &str, require_root: bool) -> Result<GitResult<GitChanges>, String> {
+    in_repo(base_dir, |root| {
+        if require_root {
+            validate_root(base_dir, root)?;
+        }
+        Ok(GitChanges {
+            repo_root: root.into(),
+            files: status_files(Path::new(root), None)?,
+        })
     })
 }
 
 #[tauri::command]
-pub async fn git_changed_files(base_dir: String) -> Result<GitChanges, String> {
-    tauri::async_runtime::spawn_blocking(move || read_git_changes(&base_dir))
+pub async fn git_changed_files(base_dir: String) -> Result<GitResult<GitChanges>, String> {
+    tauri::async_runtime::spawn_blocking(move || read_git_changes(&base_dir, false))
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_worktree_status(base_dir: String) -> Result<GitResult<GitChanges>, String> {
+    tauri::async_runtime::spawn_blocking(move || read_git_changes(&base_dir, true))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Worktree {
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head: Option<String>,
+    is_main: bool,
+    locked: bool,
+    prunable: bool,
+    bare: bool,
+    detached: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitWorktrees {
+    current_root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    primary_branch: Option<String>,
+    worktrees: Vec<Worktree>,
+    branches: Vec<String>,
+}
+
+fn parse_worktrees(out: &[u8]) -> Result<Vec<Worktree>, String> {
+    let mut trees = Vec::new();
+    // With -z each field (including the blank separator) ends in a NUL.
+    for field in std::str::from_utf8(out)
+        .map_err(|e| e.to_string())?
+        .split('\0')
+        .filter(|s| !s.is_empty())
+    {
+        let (key, value) = field.split_once(' ').unwrap_or((field, ""));
+        if key == "worktree" {
+            trees.push(Worktree {
+                path: value.into(),
+                is_main: trees.is_empty(),
+                ..Default::default()
+            });
+            continue;
+        }
+        let tree = trees.last_mut().ok_or("Invalid Git worktree record")?;
+        match key {
+            "HEAD" if !value.chars().all(|c| c == '0') => tree.head = Some(value.into()),
+            "branch" => tree.branch = value.strip_prefix("refs/heads/").map(str::to_owned),
+            "bare" => tree.bare = true,
+            "detached" => tree.detached = true,
+            "locked" => tree.locked = true,
+            "prunable" => tree.prunable = true,
+            _ => {}
+        }
+    }
+    Ok(trees)
+}
+
+fn local_branches(root: &Path) -> Result<Vec<String>, String> {
+    let output = checked_git(
+        root,
+        &[
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname:strip=2)",
+            "refs/heads/",
+        ],
+    )?;
+    Ok(output
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| std::str::from_utf8(line).ok())
+        .map(str::to_owned)
+        .collect())
+}
+
+fn primary_branch(root: &Path, trees: &[Worktree], branches: &[String]) -> Option<String> {
+    if let Ok(out) = checked_git(
+        root,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    ) {
+        if let Some(branch) = std::str::from_utf8(&out)
+            .ok()?
+            .trim_end()
+            .strip_prefix("refs/remotes/origin/")
+        {
+            return Some(branch.to_owned());
+        }
+    }
+    // An unborn main/master appears in worktree list but has no ref yet.
+    ["main", "master"]
+        .into_iter()
+        .find(|name| {
+            branches.iter().any(|branch| branch == name)
+                || trees
+                    .iter()
+                    .any(|tree| tree.branch.as_deref() == Some(*name))
+        })
+        .map(str::to_owned)
+}
+
+fn read_worktrees(base_dir: &str) -> Result<GitResult<GitWorktrees>, String> {
+    in_repo(base_dir, |current_root| {
+        let root = Path::new(current_root);
+        let worktrees = parse_worktrees(&checked_git(
+            root,
+            &["worktree", "list", "--porcelain", "-z"],
+        )?)?;
+        let branches = local_branches(root)?;
+        Ok(GitWorktrees {
+            current_root: current_root.into(),
+            primary_branch: primary_branch(root, &worktrees, &branches),
+            worktrees,
+            branches,
+        })
+    })
+}
+
+#[tauri::command]
+pub async fn git_worktrees(base_dir: String) -> Result<GitResult<GitWorktrees>, String> {
+    tauri::async_runtime::spawn_blocking(move || read_worktrees(&base_dir))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+// A stale worktree path must never fall back to a containing repository.
+fn selected_root(base_dir: &str) -> Result<PathBuf, String> {
+    match in_repo(base_dir, |root| validate_root(base_dir, root))? {
+        GitResult::Ok(path) => Ok(path),
+        GitResult::NoGit => Err("Git is unavailable".into()),
+        GitResult::NotARepo => Err("Not a Git worktree".into()),
+    }
+}
+
+fn switch_branch(base_dir: &str, branch: &str) -> Result<(), String> {
+    let root = selected_root(base_dir)?;
+    if branch.starts_with('-') {
+        return Err("Expected a local branch name".into());
+    }
+    checked_git(
+        &root,
+        &["show-ref", "--verify", &format!("refs/heads/{branch}")],
+    )?;
+    checked_git(
+        &root,
+        &[
+            "switch",
+            "--no-guess",
+            "--no-overwrite-ignore",
+            "--no-recurse-submodules",
+            "--",
+            branch,
+        ],
+    )?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn git_switch_branch(base_dir: String, branch: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || switch_branch(&base_dir, &branch))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn validate_root(base_dir: &str, actual: &str) -> Result<PathBuf, String> {
+    let root = Path::new(base_dir);
+    if !root.is_absolute() || !root.join(".git").exists() {
+        return Err("Expected an absolute Git worktree root".into());
+    }
+    let canonical = root.canonicalize().map_err(|e| e.to_string())?;
+    if canonical
+        != Path::new(actual)
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+    {
+        return Err("Git worktree root changed".into());
+    }
+    Ok(crate::launch::strip_unc(canonical))
+}
+
+fn validate_relative(path: &str) -> Result<(), String> {
+    if path.is_empty()
+        || !Path::new(path)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("Expected a worktree-relative file path".into());
+    }
+    Ok(())
+}
+
+fn stage_file(base_dir: &str, path: &str, staged: bool) -> Result<(), String> {
+    validate_relative(path)?;
+    let root = selected_root(base_dir)?;
+    // Even literal pathspecs can select whole directories. Recheck the exact
+    // status record before writing, including for files that have disappeared.
+    let files = status_files(&root, Some(path))?;
+    if files.iter().any(|file| file.path != path)
+        || !files.iter().any(|file| {
+            if staged {
+                file.unstaged.is_some()
+            } else {
+                file.staged.is_some()
+            }
+        })
+    {
+        return Err("File status changed. Refresh and try again.".into());
+    }
+    if staged {
+        checked_git(&root, &["add", "--", path])?;
+    } else {
+        // Path-limited reset leaves the file on disk, even before the first commit.
+        checked_git(&root, &["reset", "--quiet", "--", path])?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn git_stage_file(base_dir: String, path: String, staged: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || stage_file(&base_dir, &path, staged))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn commit_staged(
+    base_dir: &str,
+    message: &str,
+    expected_branch: Option<&str>,
+    expected_detached_head: Option<&str>,
+) -> Result<(), String> {
+    if message.trim().is_empty() {
+        return Err("A commit message is required".into());
+    }
+    let root = selected_root(base_dir)?;
+    if let Some(expected) = expected_detached_head {
+        // Resolve both the object ID and the ref in one invocation. A branch
+        // checked out at exactly the same commit must still fail this guard.
+        let head = checked_git(
+            &root,
+            &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
+        )?;
+        if expected_branch.is_some()
+            || !std::str::from_utf8(&head)
+                .map_err(|e| e.to_string())?
+                .lines()
+                .eq([expected, "HEAD"])
+        {
+            return Err("Detached HEAD changed. Refresh and try again.".into());
+        }
+    } else {
+        // symbolic-ref also works on an unborn local branch.
+        let head = checked_git(&root, &["symbolic-ref", "HEAD"])?;
+        let branch = std::str::from_utf8(&head)
+            .map_err(|e| e.to_string())?
+            .trim_end()
+            .strip_prefix("refs/heads/")
+            .ok_or("Expected a local branch")?;
+        if expected_branch.is_some_and(|expected| expected != branch) {
+            return Err("Git branch changed. Refresh and try again.".into());
+        }
+    }
+    checked_git(&root, &["commit", "-m", message])?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn git_commit_staged(
+    base_dir: String,
+    message: String,
+    expected_branch: Option<String>,
+    expected_detached_head: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        commit_staged(
+            &base_dir,
+            &message,
+            expected_branch.as_deref(),
+            expected_detached_head.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[derive(serde::Serialize)]
@@ -243,18 +574,6 @@ fn read_untracked_patch(rel: &str, reader: impl Read) -> std::io::Result<(String
     Ok((patch, source_cut || patch_cut))
 }
 
-/// Classify `git status --porcelain` output for a single path.
-fn classify_porcelain(out: &str) -> &'static str {
-    let line = out.lines().next().unwrap_or("").trim_start();
-    if line.starts_with("??") {
-        "untracked"
-    } else if line.is_empty() {
-        "clean"
-    } else {
-        "changed"
-    }
-}
-
 /// A `git` invocation with the ambient environment neutralized.
 /// Every path is a separate argv element after `--`; nothing is ever
 /// interpolated into a shell string (same discipline as notify.rs's osascript).
@@ -273,6 +592,9 @@ fn git(dir: &Path) -> Command {
         // A stray variable inherited from Helm's own launch environment could
         // otherwise point git at an entirely different repository.
         .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE");
     cmd
@@ -344,38 +666,70 @@ fn existing_ancestor(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Diff one file against HEAD. Async so a cold FS, a network mount, or a huge
-/// repository cannot block the UI thread (same reasoning as fonts.rs).
-#[tauri::command]
-pub async fn git_diff_file(base_dir: Option<String>, path: String) -> Result<GitDiff, String> {
-    let Some(abs) = resolve_abs(base_dir.as_deref(), &path) else {
-        return Ok(GitDiff::status("missing", path));
-    };
-    let Some(anchor) = existing_ancestor(&abs) else {
-        return Ok(GitDiff::status("missing", path));
-    };
+#[derive(Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiffScope {
+    Staged,
+    Unstaged,
+}
 
-    let root_out = match git(&anchor).args(["rev-parse", "--show-toplevel"]).output() {
-        Ok(o) => o,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(GitDiff::status("no_git", path));
+#[tauri::command]
+pub async fn git_diff_file(
+    base_dir: Option<String>,
+    path: String,
+    scope: Option<DiffScope>,
+) -> Result<GitDiff, String> {
+    tauri::async_runtime::spawn_blocking(move || read_diff(base_dir.as_deref(), path, scope))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn read_diff(
+    base_dir: Option<&str>,
+    path: String,
+    scope: Option<DiffScope>,
+) -> Result<GitDiff, String> {
+    let (root, rel) = if scope.is_some() {
+        // The viewer prefixes repository paths with "./" so a literal "~"
+        // directory cannot trigger home expansion in the original viewer.
+        let path = path.strip_prefix("./").unwrap_or(&path);
+        validate_relative(path)?;
+        (
+            selected_root(base_dir.ok_or("Missing Git worktree root")?)?,
+            path.to_owned(),
+        )
+    } else {
+        let Some(abs) = resolve_abs(base_dir, &path) else {
+            return Ok(GitDiff::status("missing", path));
+        };
+        let Some(anchor) = existing_ancestor(&abs) else {
+            return Ok(GitDiff::status("missing", path));
+        };
+
+        let root_out = match git(&anchor).args(["rev-parse", "--show-toplevel"]).output() {
+            Ok(o) => o,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(GitDiff::status("no_git", path));
+            }
+            Err(e) => return Err(format!("git failed: {e}")),
+        };
+        if !root_out.status.success() {
+            return Ok(GitDiff::status("not_a_repo", path));
         }
-        Err(e) => return Err(format!("git failed: {e}")),
+        // Canonicalize git's answer too, so both sides of the strip_prefix below
+        // are in the same spelling: `abs` went through canonicalize, and a
+        // symlinked or 8.3-shortened checkout would otherwise disagree with it.
+        let raw_root = PathBuf::from(git_output_path(&String::from_utf8_lossy(&root_out.stdout)));
+        let root = crate::launch::strip_unc(raw_root.canonicalize().unwrap_or(raw_root));
+        let Some(rel) = to_repo_relative(&root, &abs) else {
+            return Ok(GitDiff::status("not_a_repo", path));
+        };
+        (root, rel)
     };
-    if !root_out.status.success() {
-        return Ok(GitDiff::status("not_a_repo", path));
-    }
-    // Canonicalize git's answer too, so both sides of the strip_prefix below
-    // are in the same spelling: `abs` went through canonicalize, and a
-    // symlinked or 8.3-shortened checkout would otherwise disagree with it.
-    let raw_root = PathBuf::from(git_output_path(&String::from_utf8_lossy(&root_out.stdout)));
-    let root = crate::launch::strip_unc(raw_root.canonicalize().unwrap_or(raw_root));
-    let Some(rel) = to_repo_relative(&root, &abs) else {
-        return Ok(GitDiff::status("not_a_repo", path));
-    };
+    let abs = root.join(&rel);
     let root_str = root.to_string_lossy().into_owned();
 
-    let diff_args = [
+    let mut diff_args = vec![
         "diff",
         "--no-color",
         // Without these, a repo-local diff.external or a .gitattributes
@@ -385,27 +739,23 @@ pub async fn git_diff_file(base_dir: Option<String>, path: String) -> Result<Git
         "--no-textconv",
         "--find-renames",
         "--unified=3",
-        "HEAD",
     ];
+    match scope {
+        Some(DiffScope::Staged) => diff_args.push("--cached"),
+        Some(DiffScope::Unstaged) => {}
+        None => diff_args.push("HEAD"),
+    }
     let (mut patch, mut truncated, ok) =
         run_diff_capped(&root, &diff_args, &rel).map_err(|e| format!("git diff failed: {e}"))?;
-    if !ok && patch.is_empty() {
-        // Repository with no commits yet: HEAD does not resolve, so compare
-        // against the index instead. Retrying costs nothing in the common
-        // case, unlike a `rev-parse --verify HEAD` on every single open.
-        let cached = [
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--find-renames",
-            "--unified=3",
-            "--cached",
-        ];
-        let r =
-            run_diff_capped(&root, &cached, &rel).map_err(|e| format!("git diff failed: {e}"))?;
-        patch = r.0;
-        truncated = r.1;
+    if !ok {
+        if scope.is_some() {
+            return Err("git diff failed".into());
+        }
+        // Preserve the combined viewer's fallback for a repository without HEAD.
+        diff_args.pop();
+        diff_args.push("--cached");
+        (patch, truncated, _) = run_diff_capped(&root, &diff_args, &rel)
+            .map_err(|e| format!("git diff failed: {e}"))?;
     }
 
     if !patch.is_empty() {
@@ -419,14 +769,11 @@ pub async fn git_diff_file(base_dir: Option<String>, path: String) -> Result<Git
     }
 
     // Empty patch: either untracked, unchanged, or gone.
-    let status_out = git(&root)
-        .args(["status", "--porcelain=v1", "--untracked-files=all", "--"])
-        .arg(&rel)
-        .output()
-        .map_err(|e| format!("git status failed: {e}"))?;
-    let porcelain = String::from_utf8_lossy(&status_out.stdout);
-
-    if classify_porcelain(&porcelain) == "untracked" {
+    if scope != Some(DiffScope::Staged)
+        && status_files(&root, Some(&rel))?
+            .iter()
+            .any(|file| file.path == rel && file.unstaged == Some("untracked"))
+    {
         let metadata = std::fs::symlink_metadata(&abs).map_err(|e| format!("stat failed: {e}"))?;
         let read_error = |error| format!("read file failed: {error}");
         let (capped, cut) = if metadata.is_symlink() {
@@ -460,6 +807,226 @@ pub async fn git_diff_file(base_dir: Option<String>, path: String) -> Result<Git
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_fields_preserve_spaces_and_newlines() {
+        let trees = parse_worktrees(b"worktree /main\0bare\0\0worktree /a b\nc\0HEAD abc\0detached\0locked reason\0\0worktree /gone\0branch refs/heads/topic/a\0prunable missing\0\0").unwrap();
+        assert!(trees[0].is_main && trees[0].bare);
+        assert_eq!(trees[1].path, "/a b\nc");
+        assert_eq!(trees[1].head.as_deref(), Some("abc"));
+        assert!(trees[1].detached && trees[1].locked && !trees[1].is_main);
+        assert_eq!(trees[2].branch.as_deref(), Some("topic/a"));
+        assert!(trees[2].prunable);
+    }
+
+    struct TestRepo(PathBuf);
+
+    impl Drop for TestRepo {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    impl TestRepo {
+        fn init(name: &str, branch: &str) -> Option<Self> {
+            let dir = std::env::temp_dir().join(format!("helm-git-{name}-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let repo = Self(dir);
+            let setup = git(&repo.0)
+                .args(["init", "--quiet", "-b", branch])
+                .status();
+            if matches!(&setup, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                return None;
+            }
+            assert!(setup.unwrap().success());
+            for (key, value) in [
+                ("user.name", "Helm Test"),
+                ("user.email", "test@example.invalid"),
+                ("commit.gpgSign", "false"),
+                ("core.hooksPath", "no-test-hooks"),
+            ] {
+                checked_git(&repo.0, &["config", key, value]).unwrap();
+            }
+            Some(repo)
+        }
+    }
+
+    #[test]
+    fn unborn_branch_supports_literal_stage_unstage_and_recreated_deletion() {
+        let Some(repo) = TestRepo::init("unborn", "topic") else {
+            return;
+        };
+        let dir = &repo.0;
+        let root = dir.to_str().unwrap();
+        let GitResult::Ok(list) = read_worktrees(root).unwrap() else {
+            panic!()
+        };
+        assert!(list.primary_branch.is_none());
+        #[cfg(unix)]
+        let file = ":(glob)*\n[1]";
+        #[cfg(windows)]
+        let file = "-file[1]";
+        std::fs::write(dir.join(file), "one\n").unwrap();
+        std::fs::create_dir(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("folder/other"), "other\n").unwrap();
+        for invalid in ["", ".", "..", "folder", "../other", root] {
+            assert!(stage_file(root, invalid, true).is_err());
+        }
+        stage_file(root, file, true).unwrap();
+        let diff = |scope| read_diff(Some(root), format!("./{file}"), Some(scope)).unwrap();
+        assert!(diff(DiffScope::Staged).patch.contains("+one"));
+        assert_eq!(diff(DiffScope::Unstaged).status, "unchanged");
+        stage_file(root, file, false).unwrap();
+        assert_eq!(diff(DiffScope::Staged).status, "unchanged");
+        assert_eq!(diff(DiffScope::Unstaged).status, "untracked");
+        stage_file(root, file, true).unwrap();
+        assert!(commit_staged(root, "  ", Some("topic"), None).is_err());
+        assert!(commit_staged(root, "stale", Some("other"), None).is_err());
+        commit_staged(root, "initial", Some("topic"), None).unwrap();
+        assert_eq!(status_files(dir, None).unwrap()[0].path, "folder/other");
+        std::fs::remove_file(dir.join(file)).unwrap();
+        stage_file(root, file, true).unwrap();
+        std::fs::write(dir.join(file), "two\n").unwrap();
+        let files = status_files(dir, Some(file)).unwrap();
+        assert!(files.iter().any(|f| f.staged == Some("deleted")));
+        assert!(files.iter().any(|f| f.unstaged == Some("untracked")));
+        assert!(diff(DiffScope::Staged).patch.contains("-one"));
+        assert!(diff(DiffScope::Unstaged).patch.contains("+two"));
+    }
+
+    #[test]
+    fn linked_worktree_commits_only_its_index_and_preserves_unstaged_edits() {
+        let Some(repo) = TestRepo::init("linked", "main") else {
+            return;
+        };
+        let dir = &repo.0;
+        let root = dir.to_str().unwrap();
+        let file = "file.txt";
+        std::fs::write(dir.join(file), "base\n").unwrap();
+        stage_file(root, file, true).unwrap();
+        commit_staged(root, "initial", Some("main"), None).unwrap();
+        checked_git(dir, &["worktree", "add", "-b", "topic", "linked tree"]).unwrap();
+        let linked = dir.join("linked tree");
+        let selected = linked.to_str().unwrap();
+        let GitResult::Ok(list) = read_worktrees(selected).unwrap() else {
+            panic!()
+        };
+        assert_eq!(list.primary_branch.as_deref(), Some("main"));
+        assert_eq!(list.worktrees.len(), 2);
+        assert_eq!(list.worktrees[1].path, list.current_root);
+        assert_eq!(list.worktrees[1].branch.as_deref(), Some("topic"));
+        checked_git(
+            dir,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            primary_branch(dir, &list.worktrees, &list.branches).as_deref(),
+            Some("trunk")
+        );
+        std::fs::write(dir.join(file), "main change\n").unwrap();
+        stage_file(root, file, true).unwrap();
+        std::fs::write(linked.join(file), "index\n").unwrap();
+        stage_file(selected, file, true).unwrap();
+        std::fs::write(linked.join(file), "disk\n").unwrap();
+        let status = serde_json::to_value(read_git_changes(selected, true).unwrap()).unwrap();
+        assert_eq!(status["status"], "ok");
+        assert_eq!(status["repoRoot"], list.current_root);
+        assert_eq!(status["files"][0]["staged"], "modified");
+        assert_eq!(status["files"][0]["unstaged"], "modified");
+        let patch = |scope| read_diff(Some(selected), file.into(), scope).unwrap().patch;
+        assert!(patch(Some(DiffScope::Staged)).contains("-base\n+index"));
+        assert!(patch(Some(DiffScope::Unstaged)).contains("-index\n+disk"));
+        assert!(patch(None).contains("-base\n+disk"));
+        commit_staged(selected, "partial", Some("topic"), None).unwrap();
+        assert_eq!(
+            checked_git(&linked, &["show", "HEAD:file.txt"]).unwrap(),
+            b"index\n"
+        );
+        assert_eq!(std::fs::read(linked.join(file)).unwrap(), b"disk\n");
+        assert_eq!(
+            checked_git(dir, &["show", "HEAD:file.txt"]).unwrap(),
+            b"base\n"
+        );
+        assert_eq!(
+            checked_git(dir, &["show", ":file.txt"]).unwrap(),
+            b"main change\n"
+        );
+        stage_file(selected, file, true).unwrap();
+        let branches = || checked_git(dir, &["show-ref", "--heads"]).unwrap();
+        let before = branches();
+        let head =
+            String::from_utf8(checked_git(&linked, &["rev-parse", "HEAD"]).unwrap()).unwrap();
+        let expected = Some(head.trim());
+        assert!(commit_staged(selected, "still on branch", None, expected).is_err());
+        checked_git(&linked, &["switch", "--detach"]).unwrap();
+        assert!(commit_staged(selected, "detached", None, None).is_err());
+        assert!(commit_staged(selected, "stale", None, Some("deadbeef")).is_err());
+        assert!(commit_staged(selected, "branch", Some("topic"), None).is_err());
+        commit_staged(selected, "detached", None, expected).unwrap();
+        assert_eq!(branches(), before);
+        assert_eq!(
+            checked_git(&linked, &["show", "HEAD:file.txt"]).unwrap(),
+            b"disk\n"
+        );
+    }
+
+    #[test]
+    fn switches_local_branches_in_the_selected_worktree_and_protects_local_files() {
+        let Some(repo) = TestRepo::init("switch", "main") else {
+            return;
+        };
+        let dir = &repo.0;
+        let root = dir.to_str().unwrap();
+        let file = "file.txt";
+        let ignored = "local.env";
+        std::fs::write(dir.join(file), "base\n").unwrap();
+        std::fs::write(dir.join(".gitignore"), "local.env\n").unwrap();
+        checked_git(dir, &["add", "--", file, ".gitignore"]).unwrap();
+        commit_staged(root, "initial", Some("main"), None).unwrap();
+        checked_git(dir, &["worktree", "add", "-b", "topic", "linked tree"]).unwrap();
+        checked_git(dir, &["switch", "-c", "target"]).unwrap();
+        std::fs::write(dir.join(file), "target\n").unwrap();
+        std::fs::write(dir.join(ignored), "tracked on target\n").unwrap();
+        checked_git(dir, &["add", "-f", "--", file, ignored]).unwrap();
+        commit_staged(root, "target changes", Some("target"), None).unwrap();
+        switch_branch(root, "main").unwrap();
+        checked_git(dir, &["tag", "test-tag"]).unwrap();
+
+        let linked = dir.join("linked tree");
+        let selected = linked.to_str().unwrap();
+        let branch = || checked_git(&linked, &["symbolic-ref", "--short", "HEAD"]).unwrap();
+        let GitResult::Ok(list) = read_worktrees(selected).unwrap() else {
+            panic!()
+        };
+        assert_eq!(list.branches, ["main", "target", "topic"]);
+        assert!(switch_branch(selected, "test-tag").is_err());
+        assert!(switch_branch(selected, "main").is_err());
+        assert_eq!(branch(), b"topic\n");
+
+        std::fs::write(linked.join(file), "local edit\n").unwrap();
+        assert!(switch_branch(selected, "target").is_err());
+        assert_eq!(std::fs::read(linked.join(file)).unwrap(), b"local edit\n");
+        std::fs::write(linked.join(file), "base\n").unwrap();
+
+        std::fs::write(linked.join(ignored), "local settings\n").unwrap();
+        assert!(switch_branch(selected, "target").is_err());
+        assert_eq!(
+            std::fs::read(linked.join(ignored)).unwrap(),
+            b"local settings\n"
+        );
+        assert_eq!(branch(), b"topic\n");
+        std::fs::remove_file(linked.join(ignored)).unwrap();
+
+        switch_branch(selected, "target").unwrap();
+        assert_eq!(branch(), b"target\n");
+        assert_eq!(std::fs::read(linked.join(file)).unwrap(), b"target\n");
+        assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"base\n");
+    }
 
     #[test]
     fn changed_files_keep_literal_paths_and_include_index_and_worktree_edits() {
@@ -497,9 +1064,11 @@ mod tests {
             .success());
         std::fs::write(dir.join("src/[new] file.txt"), "new\n").unwrap();
 
-        let result = read_git_changes(&dir.join("src").to_string_lossy()).unwrap();
+        let nested = dir.join("src");
+        assert!(read_git_changes(&nested.to_string_lossy(), true).is_err());
+        let result = read_git_changes(&nested.to_string_lossy(), false).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        let GitChanges::Ok { repo_root, files } = result else {
+        let GitResult::Ok(GitChanges { repo_root, files }) = result else {
             panic!("expected Git changes from a nested directory");
         };
         assert_eq!(Path::new(&repo_root).file_name(), dir.file_name());
@@ -680,12 +1249,5 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn porcelain_classification() {
-        assert_eq!(classify_porcelain("?? a.txt\n"), "untracked");
-        assert_eq!(classify_porcelain(" M a.txt\n"), "changed");
-        assert_eq!(classify_porcelain(""), "clean");
     }
 }

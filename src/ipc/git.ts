@@ -1,4 +1,4 @@
-// 前端呼叫 Rust 唯讀 git diff 的封裝層。
+// Git commands exposed by the Tauri backend.
 import { invoke } from "@tauri-apps/api/core";
 
 export interface GitChangedFile {
@@ -16,6 +16,65 @@ export async function gitChangedFiles(baseDir: string): Promise<GitChangesResult
   } catch {
     return { status: "error" };
   }
+}
+
+export interface GitWorktree {
+  path: string;
+  branch?: string;
+  head?: string;
+  isMain: boolean;
+  locked: boolean;
+  prunable: boolean;
+  bare: boolean;
+  detached: boolean;
+}
+
+type GitReadFailure = { status: "notARepo" | "noGit" | "error"; message?: string };
+
+export type GitWorktreesResult =
+  | { status: "ok"; currentRoot: string; primaryBranch?: string; worktrees: GitWorktree[]; branches: string[] }
+  | GitReadFailure;
+
+export interface GitWorktreeFile extends GitChangedFile {
+  staged?: GitChangedFile["op"];
+  unstaged?: GitChangedFile["op"];
+}
+
+export type GitWorktreeStatusResult =
+  | { status: "ok"; repoRoot: string; files: GitWorktreeFile[] }
+  | GitReadFailure;
+
+export async function gitWorktrees(baseDir: string): Promise<GitWorktreesResult> {
+  try {
+    return await invoke<GitWorktreesResult>("git_worktrees", { baseDir });
+  } catch (error) {
+    return { status: "error", message: String(error) };
+  }
+}
+
+export async function gitWorktreeStatus(baseDir: string): Promise<GitWorktreeStatusResult> {
+  try {
+    return await invoke<GitWorktreeStatusResult>("git_worktree_status", { baseDir });
+  } catch (error) {
+    return { status: "error", message: String(error) };
+  }
+}
+
+export function gitStageFile(baseDir: string, path: string, staged: boolean): Promise<void> {
+  return invoke("git_stage_file", { baseDir, path, staged });
+}
+
+export function gitSwitchBranch(baseDir: string, branch: string): Promise<void> {
+  return invoke("git_switch_branch", { baseDir, branch });
+}
+
+export function gitCommitStaged(
+  baseDir: string,
+  message: string,
+  expectedBranch?: string,
+  expectedDetachedHead?: string,
+): Promise<void> {
+  return invoke("git_commit_staged", { baseDir, message, expectedBranch, expectedDetachedHead });
 }
 
 /** Rust reports expected outcomes as statuses so they can be localized;
@@ -43,6 +102,7 @@ export interface GitDiffResult {
 export async function gitDiffFile(args: {
   baseDir?: string;
   path: string;
+  scope?: "staged" | "unstaged";
 }): Promise<GitDiffResult> {
   try {
     return await invoke<GitDiffResult>("git_diff_file", args);

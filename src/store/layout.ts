@@ -51,7 +51,7 @@ interface LayoutState {
   /**
    * 被 zoom 的 session（暫時佔滿整個 terminal-area，群組其他成員隱藏）。
    * 只在它同時是 active 時生效；切到別的 session、分割或群組變動都會解除
-   * （tmux 行為），所以不需要持久化，也不會在回到它時意外重新放大。
+   * （tmux 行為）；快照只保留當下 active 且仍在群組內的 zoom。
    */
   zoomedId: string | null;
   /** zoom ↔ 還原；未分組的 session 本來就是全螢幕，不做任何事。 */
@@ -69,7 +69,7 @@ interface LayoutState {
    * session 不重複、同 workspace）—— 那是 reconcileSnapshot 的責任，這裡只再
    * 擋一次「群組恆有 ≥2 leaf」，並重新產生群組 id。
    */
-  restoreTrees: (groups: LayoutNode[]) => void;
+  restoreTrees: (groups: LayoutNode[], zoomedId?: string | null) => void;
 }
 
 export const useLayoutStore = create<LayoutState>((set, get) => {
@@ -152,13 +152,13 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
 
     // commit / drop 之外的第三個寫入點，且是唯一一個整批置換 trees 的：只在
     // 啟動還原時跑一次，之後所有變動仍走 commit / drop。
-    restoreTrees: (groups) => {
+    restoreTrees: (groups, zoomedId = null) => {
       const trees: Record<string, LayoutNode> = {};
       for (const root of groups) {
         if (leafCount(root) < 2) continue;
         trees[crypto.randomUUID()] = root;
       }
-      set({ trees, zoomedId: null });
+      set({ trees, zoomedId: zoomedId && findTreeBySession(trees, zoomedId) ? zoomedId : null });
     },
 
     setRatio: (splitId, ratio) => {

@@ -106,10 +106,10 @@ export function attachRenderer(term: XTerm): RendererHandle {
  * 的裸 write 會把該寬度的斷行永久烙進 buffer（見 Terminal.tsx 的重播段落）。
  * 0 尺寸時保留現有格子，等 pane 顯示出來由 ResizeObserver 補 fit。
  */
-export function repaintAfterFontChange(term: XTerm, fit: FitAddon): void {
+export function repaintAfterFontChange(term: XTerm, fit: FitAddon | null): void {
   try {
     term.clearTextureAtlas();
-    if (hasSize(term)) fit.fit();
+    if (fit && hasSize(term)) fit.fit();
     term.refresh(0, term.rows - 1);
   } catch {
     /* ignore */

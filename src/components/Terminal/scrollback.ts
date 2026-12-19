@@ -1,16 +1,6 @@
-// Scrollback 快照：把每個 pane 的畫面內容存成純文字，重啟後重播成「靜態記錄」。
-//
-// 兩個關鍵設計，實作時不能改：
-// 1. **抓 buffer.normal，不抓 buffer.active。** agent 執行中 active 是 alt
-//    buffer —— 一張半畫好的全螢幕框、沒有捲動歷史、只有 CLI 自己能重建；存它
-//    只會得到髒畫面。normal 裡是 TUI 接手前 shell 印的東西，那才是我們的。
-// 2. **存純渲染文字，不用 addon-serialize。** Helm 對 OSC 9（桌面通知）、
-//    OSC 52（剪貼簿）、OSC 0/2（標題）都有 live handler，重播序列化後的控制
-//    序列會誤觸這些副作用。純文字一個都觸發不了。代價是還原的歷史沒有顏色 ——
-//    可接受，因為那段本來就要標成靜態記錄。
-//
-// 本檔只放副作用（檔案讀寫、定時器、term.write）；格式、重接、裁切等純邏輯全
-// 在 replay.ts，由 tests/terminal-replay.test.ts 直接測。
+// 每個 pane 一份快照。可見畫面從 active 擷取（含 alternate），另保留 normal
+// 的純文字歷史，供使用者明確啟動新 shell 時放進回捲區。
+import { captureScreen, parseTerminal, serializeTerminal, type SavedTerminal } from "./screenSnapshot";
 import type { Terminal as XTerm } from "@xterm/xterm";
 import { writeReplayBuffer } from "./replayBuffer";
 import {
@@ -30,10 +20,7 @@ import {
   buildSnapshotLines,
   fingerprintKey,
   mergeSnapshotLines,
-  parseSnapshot,
   relativeAge,
-  resumeLabel,
-  serializeSnapshot,
 } from "./replay";
 
 /** buffer.normal 的一列：邏輯行的重接（isWrapped）留給擷取端處理。 */
@@ -59,15 +46,14 @@ const IDLE_MS = 2000;
  */
 const SWEEP_MS = 15_000;
 
-/** 每個 pane 的擷取函式（Terminal.tsx 在 term.open() 後註冊）。 */
-const sources = new Map<string, () => BufferLine[]>();
-/**
- * 每個 pane 的 xterm 實例。**只用來算廉價指紋** —— 指紋要的是 buffer.normal 的
- * (列數, baseY, cursorY, cursorX)，那是擷取函式（回傳文字陣列）給不了的，而
- * 「先抽文字再比」正是這裡要避免的成本。生命週期跟著 sources 走：
- * unregisterScrollbackSource 一定在 Terminal.tsx 的 term.dispose() 之前呼叫。
- */
-const terms = new Map<string, XTerm>();
+interface Source {
+  term: XTerm;
+  revision: number;
+  read?: () => BufferLine[];
+  hasPendingWrites?: () => boolean;
+  frozen?: SavedTerminal;
+}
+const sources = new Map<string, Source>();
 
 interface PaneWatch {
   /** 上次看到的指紋。 */
@@ -115,9 +101,6 @@ export async function replayScrollback(
   onHistory?: (text: string) => void,
 ): Promise<number> {
   onHistory?.("");
-  // 同步登記（不能等到 await 之後）：effect 重跑時舊的 replayScrollback 可能還
-  // 在飛，晚一步寫入會用已 dispose 的舊 term 蓋掉新的。
-  terms.set(sessionId, term);
   // 已經重播過 → 這個 term 是重建出來的空 buffer，沒有歷史也沒有 floor。
   replaySkip.set(sessionId, 0);
   replayedLines.delete(sessionId);
@@ -126,25 +109,22 @@ export async function replayScrollback(
   if (!useSettingsStore.getState().restoreScrollback) return 0;
 
   try {
-    const text = await readAppFileOr(scrollbackFileName(sessionId), "");
-    const snapshot = parseSnapshot(text);
-    if (!snapshot) return 0;
+    const snapshot = await readSavedTerminal(sessionId);
+    if (!snapshot?.lines.length || sources.get(sessionId)?.term !== term) return 0;
     // 保留獨立的純文字入口，讓 alt-screen／清屏後仍能查看這次還原的紀錄。
     onHistory?.(snapshot.lines.join("\n"));
 
-    const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-    const label = resumeLabel(session);
     const replayText = buildReplayText({
       lines: snapshot.lines,
       header: t("terminal.replayHeader"),
       footer: footerWithAge(snapshot.savedAt),
-      resumeHint: label ? t("terminal.replayResumeHint", { label }) : undefined,
     });
     if (!replayText) return 0;
 
     // 歷史必須離開活動畫面，否則 Windows 新 PTY 的絕對游標座標會落在
     // 歷史內。等寫完與歸位後才量 floor，也涵蓋回捲上限造成的列淘汰。
     const floor = await writeReplayBuffer(term, replayText);
+    if (sources.get(sessionId)?.term !== term) return 0;
     replaySkip.set(sessionId, floor);
     replayedLines.set(sessionId, snapshot.lines);
     return floor;
@@ -169,21 +149,31 @@ function footerWithAge(savedAt: number): string {
   }
 }
 
-/**
- * 註冊這個 pane 的擷取函式。pull-based 是唯一能從 React 外面讀到 xterm buffer
- * 的方式（同 Terminal.tsx 既有的 latest-ref 風格）。Terminal.tsx 只負責把
- * buffer.normal 的列交出來，行重接/裁切/上限都在本模組。
- */
+export async function readSavedTerminal(sessionId: string): Promise<SavedTerminal | null> {
+  return parseTerminal(await readAppFileOr(scrollbackFileName(sessionId), ""));
+}
+
+/** Track parsed output even if the TUI always parks the cursor in the same
+ * cell. Parsing increments a counter only, never walks the grid. */
 export function registerScrollbackSource(
   sessionId: string,
+  term: XTerm,
   read: () => BufferLine[],
+  hasPendingWrites: () => boolean,
 ): void {
-  sources.set(sessionId, read);
+  const source = { term, read, hasPendingWrites, revision: 0 };
+  sources.set(sessionId, source);
+  term.onWriteParsed(() => { source.revision++; });
+}
+
+/** A frozen pane can scroll but must never overwrite its saved screen with
+ * an empty/loading xterm, a reflowed copy or a new timestamp. */
+export function registerFrozenSource(sessionId: string, term: XTerm, frozen: SavedTerminal): void {
+  if (frozen.screen) sources.set(sessionId, { term, frozen, revision: 0 });
 }
 
 export function unregisterScrollbackSource(sessionId: string): void {
   sources.delete(sessionId);
-  terms.delete(sessionId);
   watches.delete(sessionId);
 }
 
@@ -233,43 +223,55 @@ function tick(): void {
   }
 }
 
-/**
- * 廉價 dirty 指紋。刻意只讀 buffer.normal 的數字：alt screen 的重繪完全不動
- * normal，所以 agent 全速刷畫面時這裡看到的是「沒變化」—— 正確，因為那些內容
- * 本來就不存。
- *
- * 已知取捨：只在原地覆寫同一列的輸出（\r 進度條）算不出變化，就不會被寫出。
- * 為此把 cursorX 也放進指紋，剩下的漏網情形不值得用「先抽文字再比」去換。
- */
 function fingerprint(sessionId: string): string | null {
-  const term = terms.get(sessionId);
-  if (!term) return null;
-  try {
-    const buf = term.buffer.normal;
-    return fingerprintKey(buf.length, buf.baseY, buf.cursorY, buf.cursorX);
-  } catch {
-    return null;
-  }
+  const source = sources.get(sessionId);
+  if (!source) return null;
+  const { term, revision } = source;
+  const buf = term.buffer.active;
+  return [revision, term.cols, term.rows, buf.type, buf.viewportY,
+    fingerprintKey(buf.length, buf.baseY, buf.cursorY, buf.cursorX)].join(":");
+}
+
+// Rust uses one temp file per pane. Serialize writes so a periodic save
+// cannot race a close-time flush, or resurrect a file after explicit close.
+const writes = new Map<string, Promise<void>>();
+
+function queueWrite(sessionId: string, contents: string, onSaved?: () => void): Promise<void> {
+  const write = (writes.get(sessionId) ?? Promise.resolve()).then(async () => {
+    const ok = await writeAppFile(scrollbackFileName(sessionId), contents);
+    if (ok) onSaved?.();
+    else watches.delete(sessionId);
+    if (writes.get(sessionId) === write) writes.delete(sessionId);
+  });
+  writes.set(sessionId, write);
+  return write;
 }
 
 async function persistPane(sessionId: string): Promise<void> {
   if (!useSettingsStore.getState().restoreScrollback) return;
-  const read = sources.get(sessionId);
-  if (!read) return;
-  let rows: BufferLine[];
+  const source = sources.get(sessionId);
+  if (!source) return;
+  const { term, frozen, read } = source;
+  let text: string | null;
   try {
-    rows = read();
+    if (frozen?.screen) {
+      const screen = frozen.screen;
+      const viewportY = term.buffer.active.viewportY;
+      if (viewportY === screen.viewportY && !writes.has(sessionId)) return;
+      text = serializeTerminal({ ...screen, viewportY }, frozen.lines, frozen.savedAt);
+      if (text) await queueWrite(sessionId, text, () => { screen.viewportY = viewportY; });
+      return;
+    } else if (read && source.revision > 0) {
+      const fresh = buildSnapshotLines(read(), replaySkip.get(sessionId) ?? 0);
+      const previous = replayedLines.get(sessionId) ?? [];
+      // A full-screen agent can have an empty normal buffer.
+      const lines = fresh.length ? mergeSnapshotLines(previous, fresh) : previous;
+      text = serializeTerminal(captureScreen(term), lines, Date.now());
+    } else return;
   } catch {
     return;
   }
-  const fresh = buildSnapshotLines(rows, replaySkip.get(sessionId) ?? 0);
-  // 沒有新內容 → 什麼都不做，**尤其不刪檔**：重播過但還沒被用過的 pane 正是
-  // 這個情形，刪掉就等於「開著不動反而弄丟歷史」。
-  if (fresh.length === 0) return;
-  // 有新內容時也不能只存新內容：重啟後 shell 的第一行提示字元就會把舊歷史整份
-  // 蓋掉。接上這一輪重播進來的原始行，歷史才會跨重啟累積（上限留尾）。
-  const lines = mergeSnapshotLines(replayedLines.get(sessionId) ?? [], fresh);
-  await writeAppFile(scrollbackFileName(sessionId), serializeSnapshot(lines, Date.now()));
+  if (text) await queueWrite(sessionId, text);
 }
 
 /**
@@ -297,7 +299,22 @@ async function sweepOrphans(): Promise<void> {
 
 /** 立刻寫出所有 pane（關窗前）。 */
 export async function flushScrollback(): Promise<void> {
-  await Promise.all([...sources.keys()].map((sessionId) => persistPane(sessionId)));
+  if (!useSettingsStore.getState().restoreScrollback) return;
+  await Promise.all([...sources].map(async ([sessionId, source]) => {
+    if (source.hasPendingWrites?.()) {
+      // An empty write queues behind bytes already received from the PTY.
+      // Bound the wait if the pane disappears or the parser is still busy.
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 100);
+        source.term.write("", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      if (sources.get(sessionId) !== source) return;
+    }
+    await persistPane(sessionId);
+  }));
 }
 
 /** 丟掉這個 session 的快照（明確關閉 pane 時的即時清理）。 */
@@ -305,5 +322,7 @@ export async function clearScrollback(sessionId: string): Promise<void> {
   watches.delete(sessionId);
   replaySkip.delete(sessionId);
   replayedLines.delete(sessionId);
+  sources.delete(sessionId);
+  await writes.get(sessionId);
   await deleteAppFile(scrollbackFileName(sessionId));
 }

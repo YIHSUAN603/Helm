@@ -8,7 +8,6 @@ import { markApprovalAnswered } from "../store/approvalSuppress";
 import { readApprovalDetails } from "../store/promptNotifications";
 import { clearHookWaiting, hasHookWaiting } from "../store/scanState";
 import { useFolderStatusStore } from "../store/folderStatus";
-import { useSettingsStore } from "../store/settings";
 import {
   isResumeFailed,
   markResumeAttempt,
@@ -48,7 +47,7 @@ import {
   type NavDir,
 } from "./paneNav";
 import { t } from "../i18n";
-import type { AgentLauncher, AgentProfile } from "../agents/types";
+import type { AgentLauncher } from "../agents/types";
 
 /**
  * Make a session active (same semantics as clicking it in the sidebar)
@@ -454,7 +453,7 @@ export function resizeActivePane(dir: NavDir): void {
  * - profile 加上記下來的 agent session id 能組出一條指令（resolveResumePlan）。
  */
 export function resumePlanForSession(sess: Session | undefined): ResumePlan | null {
-  if (!sess?.agentId || sess.status === "exited" || isBusyState(sess.agentState)) {
+  if (!sess?.agentId || sess.frozen || sess.status === "exited" || isBusyState(sess.agentState)) {
     return null;
   }
   return resolveResumePlan(
@@ -499,31 +498,6 @@ export function canResumeActiveAgent(): boolean {
 export function resumeActiveAgent(): void {
   const { activeId } = useSessionStore.getState();
   if (activeId) resumeSessionAgent(activeId);
-}
-
-/**
- * 還原流程要不要「一開場就自動接續」，以及該用哪個指令。回傳非 null 時，呼叫端
- * 應把它當成**新建** session 的 launchCommand（那是唯一能安全設定它的時機：
- * session 還沒有 PTY，見 resumeSessionAgent 的註解）。
- *
- * 預設關（settings.resumeAgentsOnLaunch）：一次對 8 個 pane 送 `--resume` 會燒
- * token、可能撞 rate limit，而且開機時 workspace 資料夾是否還在都還沒探測完。
- * relaunch 不算接續 —— 還原流程本來就會用 launchCommand 起一次，重複回報它只會
- * 讓呼叫端誤以為上下文接回來了。
- *
- * 由 W-06 提供、留給還原流程呼叫（本支線不碰 App.tsx / sessionSnapshot.ts）。
- */
-export function resumeCommandForRestore(
-  session: Pick<Session, "agentId" | "agentSessionIds" | "launchCommand">,
-  profile?: AgentProfile,
-): string | null {
-  if (!useSettingsStore.getState().resumeAgentsOnLaunch) return null;
-  const plan = resolveResumePlan(
-    profile ?? getProfile(session.agentId),
-    session.agentSessionIds,
-    session.launchCommand,
-  );
-  return plan && plan.kind !== "relaunch" ? plan.command : null;
 }
 
 /** screen-style C-a a / C-a C-a: write a literal Ctrl+A (0x01) to the active PTY. */
