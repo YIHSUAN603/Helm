@@ -37,7 +37,7 @@ interface FileAction {
   run: () => void;
 }
 
-function FileRow({ target, action }: { target: DiffTarget; action?: FileAction }) {
+function FileRow({ target, action, entry }: { target: DiffTarget; action?: FileAction; entry?: boolean }) {
   const t = useT();
   const git = target.repoRoot !== undefined;
   const actionLabel = action && t(action.stage ? "files.stage" : "files.unstage", { path: target.path });
@@ -46,6 +46,7 @@ function FileRow({ target, action }: { target: DiffTarget; action?: FileAction }
     <div className="file-row-container">
       <button
         className="file-row"
+        data-region-entry={entry ? "" : undefined}
         data-file-path={target.path}
         data-scope={"scope" in target ? target.scope : undefined}
         title={t("files.openDiff", { path: target.path })}
@@ -75,11 +76,14 @@ function FileRow({ target, action }: { target: DiffTarget; action?: FileAction }
 }
 
 // Session references stay stable when files stream into other sessions.
-const SessionFileGroup = memo(function SessionFileGroup({ session }: { session: Session }) {
+const SessionFileGroup = memo(function SessionFileGroup({ session, entry }: { session: Session; entry: boolean }) {
   const files = session.changedFiles ?? [];
   return (
     <div className="files-group">
-      <button className="files-group-header" title={session.title} onClick={() => activateSession(session.id)}>
+      <button
+        className="files-group-header"
+        data-region-entry={entry ? "" : undefined}
+        title={session.title} onClick={() => activateSession(session.id)}>
         <span className="files-group-title">{session.title}</span>
         <span className="files-group-count">{files.length}</span>
       </button>
@@ -203,6 +207,11 @@ function ChangedFilesPanelContent({
   const hasStaged = sections.some(({ name, files }) => name === "staged" && files.length > 0);
   const hasConflicts = sections.some(({ name, files }) => name === "conflicts" && files.length > 0);
   const hasWorktrees = !!repo?.worktrees.some(isAvailableWorktree);
+  // The region entry is the first list item whenever the list has one, so
+  // Ctrl+A f / Ctrl+A Tab land on a file; the header controls are the
+  // fallback only for an empty list.
+  const firstSection = selected && status?.files.length ? sections.find(({ files }) => files.length > 0)?.name : undefined;
+  const hasListItems = !!firstSection || agentGroups.length > 0;
   const selectedBranch = selected?.detached ? undefined : selected?.branch;
   const selectedHead = selected?.detached ? selected.head : undefined;
   const hasCommitTarget = !!(selectedBranch || selectedHead);
@@ -224,7 +233,20 @@ function ChangedFilesPanelContent({
   // once the refresh lands, focus moves to `target` (or the list entry).
   const stageFocus = useRef<{ root: string; target: StageFocusTarget | null } | null>(null);
 
-  useEffect(() => focusRegion("files"), []);
+  // Opening focuses the region entry, but Git status arrives asynchronously:
+  // until then the entry is a header control. Move to the first list item once
+  // it appears, as long as focus is still where the panel itself put it.
+  const openFocus = useRef<Element | null>(null);
+  useEffect(() => {
+    focusRegion("files");
+    openFocus.current = document.activeElement;
+  }, []);
+  useEffect(() => {
+    const fallback = openFocus.current;
+    if (!hasListItems || !fallback) return;
+    openFocus.current = null;
+    if (document.activeElement === fallback) focusRegion("files");
+  }, [hasListItems]);
   useEffect(() => {
     const pending = stageFocus.current;
     const panel = panelRef.current;
@@ -458,7 +480,7 @@ function ChangedFilesPanelContent({
           )}
           <button
             className="files-icon-button"
-            data-region-entry={!hasWorktrees ? "" : undefined}
+            data-region-entry={!hasListItems && !hasWorktrees ? "" : undefined}
             aria-label={t("files.close")}
             title={`${t("files.close")} (Esc)`}
             onClick={close}
@@ -475,7 +497,7 @@ function ChangedFilesPanelContent({
             className="files-select"
             id="git-worktree"
             title={`${t("files.worktree")} (w)`}
-            data-region-entry={hasWorktrees ? "" : undefined}
+            data-region-entry={!hasListItems && hasWorktrees ? "" : undefined}
             value={selected?.path ?? ""}
             disabled={!hasWorktrees}
             onChange={(event) => selectWorktree(event.target.value)}
@@ -568,9 +590,10 @@ function ChangedFilesPanelContent({
                   {t(`files.${name}`)}
                   <span className="files-group-count">{files.length}</span>
                 </h3>
-                {files.map((file) => (
+                {files.map((file, index) => (
                   <FileRow
                     key={file.path}
+                    entry={name === firstSection && index === 0}
                     target={{ ...file, repoRoot: status.repoRoot, repoFiles: files, scope }}
                     action={{
                       stage: scope !== "staged",
@@ -591,7 +614,9 @@ function ChangedFilesPanelContent({
         {agentGroups.length > 0 && (
           <section aria-labelledby="git-group-agents">
             <h3 className="files-section-label" id="git-group-agents">{t("files.agentSection")}</h3>
-            {agentGroups.map((session) => <SessionFileGroup key={session.id} session={session} />)}
+            {agentGroups.map((session, index) => (
+              <SessionFileGroup key={session.id} session={session} entry={!firstSection && index === 0} />
+            ))}
           </section>
         )}
       </div>

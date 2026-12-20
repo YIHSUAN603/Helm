@@ -85,13 +85,8 @@ def keyboard_flow(browser) -> None:
     expect(unstaged).to_have_count(3)
     assert in_panel(page)
 
-    # The region entry is the worktree picker; Tab reaches the first file row,
-    # after which j/k move within the list.
+    # Opening lands straight on the first file row; j/k move within the list.
     active = lambda: page.evaluate("document.activeElement?.getAttribute('aria-label') || ''")
-    for _ in range(12):
-        if "src/a.ts" in active():
-            break
-        page.keyboard.press("Tab")
     expect(unstaged.nth(0)).to_be_focused()
     page.keyboard.press("j")
     expect(unstaged.nth(1)).to_be_focused()
