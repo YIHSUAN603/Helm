@@ -1,3 +1,4 @@
+mod acp;
 mod appstore;
 mod background;
 mod codex_usage;
@@ -13,6 +14,7 @@ mod paths;
 mod pets;
 mod pty;
 
+use acp::AcpManager;
 use ctl::CtlState;
 use hookserver::HookServer;
 use pty::PtyManager;
@@ -249,6 +251,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(PtyManager::default())
+        .manage(AcpManager::default())
         .manage(HookServer::default())
         .manage(CtlState::default())
         .manage(startup_folder)
@@ -277,6 +280,9 @@ pub fn run() {
             {
                 eprintln!("hook server disabled: {e}");
             }
+            // ACP agent 直接 spawn，要用 login shell 的 PATH：在背景先探測一次，
+            // 第一個 ACP session 就不必在 acp_spawn（主執行緒）裡等 profile 跑完。
+            std::thread::spawn(acp::warm_login_path);
             // 已安裝的 Helm 轉發腳本換成這一版（帶 token），舊腳本的事件會被丟棄。
             integrations::refresh_installed_scripts(app.handle());
             // Register the desktop-notification delegate + request authorization
@@ -306,6 +312,10 @@ pub fn run() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            acp::acp_spawn,
+            acp::acp_write,
+            acp::acp_kill,
+            acp::acp_stderr,
             ctl::ctl_reply,
             config::read_agents_config,
             appstore::read_app_file,
