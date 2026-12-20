@@ -331,6 +331,8 @@ pub fn run() {
             git::git_worktree_status,
             git::git_stage_file,
             git::git_commit_staged,
+            git::git_push,
+            git::git_pull,
             paths::dir_exists,
             launch::launch_folder,
             notify::notify_session,

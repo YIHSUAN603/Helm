@@ -40,8 +40,20 @@ export interface GitWorktreeFile extends GitChangedFile {
   unstaged?: GitChangedFile["op"];
 }
 
+/** Push state of the checked-out branch (absent on a detached HEAD). */
+export interface GitSync {
+  /** Remote a push would use; absent when there is nowhere to push. */
+  remote?: string;
+  /** Display name of the destination, e.g. `origin/main`. */
+  target?: string;
+  /** The branch has an upstream that resolves. */
+  tracking: boolean;
+  ahead: number;
+  behind: number;
+}
+
 export type GitWorktreeStatusResult =
-  | { status: "ok"; repoRoot: string; files: GitWorktreeFile[] }
+  | { status: "ok"; repoRoot: string; files: GitWorktreeFile[]; sync?: GitSync }
   | GitReadFailure;
 
 export async function gitWorktrees(baseDir: string): Promise<GitWorktreesResult> {
@@ -75,6 +87,16 @@ export function gitCommitStaged(
   expectedDetachedHead?: string,
 ): Promise<void> {
   return invoke("git_commit_staged", { baseDir, message, expectedBranch, expectedDetachedHead });
+}
+
+/** Push the checked-out branch (never forced); publishes it when it has no upstream. */
+export function gitPush(baseDir: string, expectedBranch: string): Promise<void> {
+  return invoke("git_push", { baseDir, expectedBranch });
+}
+
+/** Fetch and fast-forward the checked-out branch from its upstream (never merges or rebases). */
+export function gitPull(baseDir: string, expectedBranch: string): Promise<void> {
+  return invoke("git_pull", { baseDir, expectedBranch });
 }
 
 /** Rust reports expected outcomes as statuses so they can be localized;

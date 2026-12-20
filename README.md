@@ -356,6 +356,8 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | `w` | Focus the worktree picker |
 | `b` | Focus the branch picker |
 | `o` | Open the current worktree in a Space |
+| `p` | Pull the current branch (fast-forward only) |
+| `P` | Push the current branch |
 | `R · F5` | Refresh Git status |
 | `⌘/Ctrl+Enter` | Commit from the commit message |
 | `Enter` | Switch to the chosen branch from the branch picker |

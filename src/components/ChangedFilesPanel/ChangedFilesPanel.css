@@ -365,6 +365,12 @@ body:has(.files-resizer[data-dragging="true"]) * {
   overflow-wrap: anywhere;
 }
 
+.files-sync-buttons {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
 .files-commit-button {
   flex: 0 0 auto;
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));

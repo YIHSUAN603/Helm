@@ -12,6 +12,8 @@ export type GitPanelCommand =
   | "refresh"
   | "focus-commit"
   | "commit"
+  | "push"
+  | "pull"
   | "focus-worktree"
   | "focus-branch"
   | "switch-branch"

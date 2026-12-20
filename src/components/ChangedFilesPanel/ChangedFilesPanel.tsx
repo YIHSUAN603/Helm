@@ -9,7 +9,7 @@ import { focusActiveTerminal, focusRegion, handleDismissKey } from "../../focus/
 import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 import { useT } from "../../i18n";
 import {
-  gitCommitStaged, gitStageFile, gitSwitchBranch,
+  gitCommitStaged, gitPull, gitPush, gitStageFile, gitSwitchBranch,
   type GitChangedFile, type GitWorktree, type GitWorktreeFile,
 } from "../../ipc/git";
 import { useWorkspaceChanges } from "./WorkspaceChanges";
@@ -160,7 +160,7 @@ function focusFirstListItem(panel: HTMLElement | null): void {
 const BUS_RETRY_FRAMES = 60;
 
 const PANEL_COMMANDS: GitPanelCommand[] = [
-  "focus-commit", "commit", "focus-worktree", "focus-branch", "switch-branch", "open-worktree",
+  "focus-commit", "commit", "pull", "push", "focus-worktree", "focus-branch", "switch-branch", "open-worktree",
 ];
 
 interface ChangedFilesPanelProps {
@@ -219,6 +219,12 @@ function ChangedFilesPanelContent({
   const message = selected ? drafts[checkoutKey] ?? "" : "";
   const busy = refreshing || mutating;
   const canCommit = hasCommitTarget && hasStaged && !hasConflicts && !!message.trim() && !busy;
+  const sync = selectedBranch ? status?.sync : undefined;
+  // Without an upstream, pushing publishes the branch even when it has no new commits.
+  const canPush = !!sync?.remote && (!sync.tracking || sync.ahead > 0) && !busy;
+  // The behind count is only as fresh as the last fetch, and pull fetches first,
+  // so any tracking branch may pull.
+  const canPull = !!sync?.tracking && !busy;
   const [branchChoice, setBranchChoice] = useState<{ checkout: string; branch: string }>();
   const branches = repo?.branches ?? [];
   const branchValue = branchChoice?.checkout === checkoutKey && branches.includes(branchChoice.branch)
@@ -299,6 +305,16 @@ function ChangedFilesPanelContent({
     const { path } = selected;
     if (await mutate(() => gitCommitStaged(path, message, selectedBranch, selectedHead))) updateDraft(checkoutKey, "");
   };
+  const push = () => {
+    if (!selected || !selectedBranch || !canPush) return;
+    const { path } = selected;
+    void mutate(() => gitPush(path, selectedBranch));
+  };
+  const pull = () => {
+    if (!selected || !selectedBranch || !canPull) return;
+    const { path } = selected;
+    void mutate(() => gitPull(path, selectedBranch));
+  };
   const refreshIfIdle = () => {
     if (!mutating) refresh();
   };
@@ -368,6 +384,12 @@ function ChangedFilesPanelContent({
       case "open-worktree":
         if (selected) openInSpace(selected);
         break;
+      case "push":
+        push();
+        break;
+      case "pull":
+        pull();
+        break;
       case "refresh":
         refreshIfIdle();
         break;
@@ -406,6 +428,12 @@ function ChangedFilesPanelContent({
             return true;
           }
           return focusById("git-commit-message");
+        case "push":
+          push();
+          return true;
+        case "pull":
+          pull();
+          return true;
         case "switch-branch":
           if (canSwitchBranch) {
             switchBranch();
@@ -447,6 +475,9 @@ function ChangedFilesPanelContent({
   const commitTarget = selectedBranch ? t("files.commitTarget", { branch: selectedBranch })
     : selectedHead ? t("files.commitTargetDetached", { head: selectedHead.slice(0, 7) })
     : t("files.commitDetached");
+  const pushTitle = !sync?.remote ? t("files.pushNoRemote")
+    : sync.tracking && sync.ahead === 0 ? t("files.pushUpToDate", { target: sync.target ?? "" })
+    : t(sync.tracking ? "files.pushTo" : "files.publishTo", { target: sync.target ?? "" });
 
   return (
     <aside
@@ -645,6 +676,36 @@ function ChangedFilesPanelContent({
               {t("files.commit")}
             </button>
           </div>
+          {sync && (
+            <div className="files-commit-actions files-sync">
+              <span
+                className="files-commit-target"
+                title={t("files.syncCounts", { ahead: sync.ahead, behind: sync.behind })}
+              >
+                {sync.tracking ? `${sync.target ?? ""} ↑${sync.ahead} ↓${sync.behind}` : sync.target ?? t("files.pushNoRemote")}
+              </span>
+              <span className="files-sync-buttons">
+                <button
+                  className="files-button"
+                  type="button"
+                  title={`${sync.tracking ? t("files.pullFrom", { target: sync.target ?? "" }) : t("files.pullNoUpstream")} (p)`}
+                  aria-disabled={!canPull}
+                  onClick={pull}
+                >
+                  {t("files.pull")}
+                </button>
+                <button
+                  className="files-button"
+                  type="button"
+                  title={`${pushTitle} (P)`}
+                  aria-disabled={!canPush}
+                  onClick={push}
+                >
+                  {t(sync.tracking ? "files.push" : "files.publish")}
+                </button>
+              </span>
+            </div>
+          )}
         </form>
       )}
     </aside>

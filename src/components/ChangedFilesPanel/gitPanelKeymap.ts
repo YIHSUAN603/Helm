@@ -13,6 +13,8 @@ export type GitPanelShortcut =
   | "focus-worktree"
   | "focus-branch"
   | "open-worktree"
+  | "push"
+  | "pull"
   | "refresh";
 
 export type GitDiffShortcut =
@@ -56,6 +58,8 @@ export const GIT_PANEL_TABLE: KeyBinding<GitPanelShortcut>[] = [
   { keys: ["w"], action: "focus-worktree", scope: "panel", titleKey: "shortcut.git.focusWorktree" },
   { keys: ["b"], action: "focus-branch", scope: "panel", titleKey: "shortcut.git.focusBranch" },
   { keys: ["o"], action: "open-worktree", scope: "panel", titleKey: "shortcut.git.openWorktree" },
+  { keys: ["p"], action: "pull", scope: "panel", titleKey: "shortcut.git.pull" },
+  { keys: ["P"], action: "push", scope: "panel", titleKey: "shortcut.git.push" },
   { keys: ["R", "F5"], action: "refresh", scope: "panel", titleKey: "shortcut.git.refresh" },
 ];
 

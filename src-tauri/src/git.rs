@@ -6,6 +6,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Largest patch we will move across IPC. Enforced while reading the child's
 /// stdout so a huge minified file never lands in memory at all.
@@ -36,6 +37,9 @@ pub struct GitChangedFile {
 pub struct GitChanges {
     repo_root: String,
     files: Vec<GitChangedFile>,
+    /// Push state of the checked-out branch; only for an explicit worktree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync: Option<GitSync>,
 }
 
 fn file_op(code: u8) -> Option<&'static str> {
@@ -139,6 +143,11 @@ fn read_git_changes(base_dir: &str, require_root: bool) -> Result<GitResult<GitC
         Ok(GitChanges {
             repo_root: root.into(),
             files: status_files(Path::new(root), None)?,
+            sync: if require_root {
+                read_sync(Path::new(root))
+            } else {
+                None
+            },
         })
     })
 }
@@ -434,6 +443,238 @@ pub async fn git_commit_staged(
             expected_branch.as_deref(),
             expected_detached_head.as_deref(),
         )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Upper bound for a network push. A credential prompt cannot be answered
+/// (stdin is null, GIT_TERMINAL_PROMPT=0), but ssh may still wait on a
+/// controlling terminal when Helm itself was started from one.
+const PUSH_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitSync {
+    /// Remote the push button would use; None when nothing can be pushed to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote: Option<String>,
+    /// Display name of the destination, e.g. `origin/main`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    /// The branch has an upstream that resolves to a remote-tracking ref.
+    tracking: bool,
+    ahead: u32,
+    behind: u32,
+}
+
+/// Where `push_branch` sends a branch: (remote, destination ref, set upstream).
+/// A configured upstream wins; otherwise `origin`, or the only remote.
+fn push_target(root: &Path, branch: &str) -> Result<Option<(String, String, bool)>, String> {
+    let config = |key: String| {
+        let out = git(root).args(["config", "--get", &key]).output().ok()?;
+        let value = String::from_utf8(out.stdout).ok()?;
+        let value = value.trim_end();
+        (out.status.success() && !value.is_empty()).then(|| value.to_owned())
+    };
+    if let (Some(remote), Some(merge)) = (
+        config(format!("branch.{branch}.remote")),
+        config(format!("branch.{branch}.merge")),
+    ) {
+        // "." tracks a local branch: there is nothing remote to push to.
+        if remote != "." {
+            return Ok(Some((remote, merge, false)));
+        }
+    }
+    let remotes = checked_git(root, &["remote"])?;
+    let remotes: Vec<&str> = std::str::from_utf8(&remotes)
+        .map_err(|e| e.to_string())?
+        .lines()
+        .filter(|line| !line.is_empty())
+        .collect();
+    let remote = if remotes.contains(&"origin") {
+        Some("origin")
+    } else if let [only] = remotes[..] {
+        Some(only)
+    } else {
+        None
+    };
+    Ok(remote.map(|remote| (remote.to_owned(), format!("refs/heads/{branch}"), true)))
+}
+
+fn current_branch(root: &Path) -> Option<String> {
+    let head = checked_git(root, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    std::str::from_utf8(&head)
+        .ok()?
+        .trim_end()
+        .strip_prefix("refs/heads/")
+        .map(str::to_owned)
+}
+
+fn count(root: &Path, args: &[&str]) -> Option<Vec<u32>> {
+    let out = checked_git(root, args).ok()?;
+    std::str::from_utf8(&out)
+        .ok()?
+        .split_whitespace()
+        .map(|n| n.parse().ok())
+        .collect()
+}
+
+/// Ahead/behind for the checked-out branch. None on a detached HEAD; a read
+/// failure degrades to zero counts rather than hiding the Git panel.
+fn read_sync(root: &Path) -> Option<GitSync> {
+    let branch = current_branch(root)?;
+    let target = push_target(root, &branch).ok().flatten();
+    let upstream = count(
+        root,
+        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+    );
+    let (tracking, ahead, behind) = match upstream.as_deref() {
+        Some(&[ahead, behind]) => (true, ahead, behind),
+        // No usable upstream: count what no remote has seen yet (0 when unborn).
+        _ => {
+            let ahead = count(root, &["rev-list", "--count", "HEAD", "--not", "--remotes"])
+                .and_then(|n| n.first().copied())
+                .unwrap_or(0);
+            (false, ahead, 0)
+        }
+    };
+    Some(GitSync {
+        target: target.as_ref().map(display_target),
+        remote: target.map(|(remote, ..)| remote),
+        tracking,
+        ahead,
+        behind,
+    })
+}
+
+fn display_target((remote, dest, _): &(String, String, bool)) -> String {
+    format!(
+        "{remote}/{}",
+        dest.strip_prefix("refs/heads/").unwrap_or(dest)
+    )
+}
+
+/// Run git with a deadline, killing it when the deadline passes. Both pipes
+/// are drained on their own threads so a chatty remote cannot fill one and
+/// stall the child.
+fn checked_git_timeout(root: &Path, args: &[&str], timeout: Duration) -> Result<(), String> {
+    let mut child = git(root)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git {} failed: {e}", args[0]))?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    match status {
+        None => Err(format!("git {} timed out", args[0])),
+        Some(status) if status.success() => Ok(()),
+        Some(_) => {
+            let details = if stderr.is_empty() { &stdout } else { &stderr };
+            Err(format!(
+                "git {} failed: {}",
+                args[0],
+                String::from_utf8_lossy(details).trim()
+            ))
+        }
+    }
+}
+
+/// Push the checked-out branch, never forcing. Without an upstream the branch
+/// is published under its own name and the upstream is set.
+fn push_branch(base_dir: &str, expected_branch: &str, timeout: Duration) -> Result<(), String> {
+    let root = selected_root(base_dir)?;
+    let branch = current_branch(&root).ok_or("Expected a local branch")?;
+    if branch != expected_branch {
+        return Err("Git branch changed. Refresh and try again.".into());
+    }
+    let (remote, dest, set_upstream) =
+        push_target(&root, &branch)?.ok_or("No remote to push to")?;
+    if remote.starts_with('-') {
+        return Err("Invalid remote name".into());
+    }
+    let refspec = format!("refs/heads/{branch}:{dest}");
+    let mut args = vec!["push", "--no-recurse-submodules"];
+    if set_upstream {
+        args.push("--set-upstream");
+    }
+    args.extend([remote.as_str(), refspec.as_str()]);
+    checked_git_timeout(&root, &args, timeout)
+}
+
+/// Fetch and fast-forward the checked-out branch from its upstream. Never
+/// merges or rebases: a diverged branch is reported, not resolved, so the
+/// panel cannot leave the worktree mid-conflict.
+fn pull_branch(base_dir: &str, expected_branch: &str, timeout: Duration) -> Result<(), String> {
+    let root = selected_root(base_dir)?;
+    let branch = current_branch(&root).ok_or("Expected a local branch")?;
+    if branch != expected_branch {
+        return Err("Git branch changed. Refresh and try again.".into());
+    }
+    match push_target(&root, &branch)? {
+        Some((_, _, false)) => {}
+        _ => return Err("The branch has no upstream to pull from".into()),
+    }
+    checked_git_timeout(
+        &root,
+        &[
+            "pull",
+            "--ff-only",
+            "--no-rebase",
+            "--no-recurse-submodules",
+            "--no-autostash",
+        ],
+        timeout,
+    )
+}
+
+#[tauri::command]
+pub async fn git_pull(base_dir: String, expected_branch: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pull_branch(&base_dir, &expected_branch, PUSH_TIMEOUT)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_push(base_dir: String, expected_branch: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        push_branch(&base_dir, &expected_branch, PUSH_TIMEOUT)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -979,6 +1220,140 @@ mod tests {
     }
 
     #[test]
+    fn pushes_the_checked_out_branch_and_publishes_new_branches() {
+        let Some(repo) = TestRepo::init("push", "main") else {
+            return;
+        };
+        let dir = &repo.0;
+        let root = dir.to_str().unwrap();
+        let timeout = Duration::from_secs(30);
+        let sync = || read_sync(dir).unwrap();
+        std::fs::write(dir.join("file.txt"), "one\n").unwrap();
+        stage_file(root, "file.txt", true).unwrap();
+        commit_staged(root, "initial", Some("main"), None).unwrap();
+        // No remote: nothing to push to, and the UI must be told so.
+        assert!(sync().remote.is_none());
+        assert_eq!(sync().ahead, 1);
+        assert!(push_branch(root, "main", timeout).is_err());
+
+        let remote = TestRepo(dir.with_extension("remote.git"));
+        std::fs::create_dir(&remote.0).unwrap();
+        checked_git(&remote.0, &["init", "--quiet", "--bare"]).unwrap();
+        checked_git(
+            dir,
+            &["remote", "add", "origin", remote.0.to_str().unwrap()],
+        )
+        .unwrap();
+        let state = sync();
+        assert_eq!(state.remote.as_deref(), Some("origin"));
+        assert_eq!(state.target.as_deref(), Some("origin/main"));
+        assert!(!state.tracking);
+        assert_eq!(state.ahead, 1);
+
+        assert!(push_branch(root, "other", timeout).is_err());
+        push_branch(root, "main", timeout).unwrap();
+        let state = sync();
+        assert!(state.tracking);
+        assert_eq!((state.ahead, state.behind), (0, 0));
+        assert_eq!(
+            checked_git(dir, &["config", "branch.main.merge"]).unwrap(),
+            b"refs/heads/main\n"
+        );
+
+        std::fs::write(dir.join("file.txt"), "two\n").unwrap();
+        stage_file(root, "file.txt", true).unwrap();
+        commit_staged(root, "second", Some("main"), None).unwrap();
+        assert_eq!(sync().ahead, 1);
+        push_branch(root, "main", timeout).unwrap();
+        assert_eq!(sync().ahead, 0);
+        assert_eq!(
+            checked_git(&remote.0, &["rev-parse", "main"]).unwrap(),
+            checked_git(dir, &["rev-parse", "HEAD"]).unwrap()
+        );
+
+        // A rejected (non-fast-forward) push surfaces git's message, never forces.
+        checked_git(dir, &["reset", "--quiet", "--hard", "HEAD~1"]).unwrap();
+        std::fs::write(dir.join("file.txt"), "diverged\n").unwrap();
+        stage_file(root, "file.txt", true).unwrap();
+        commit_staged(root, "diverged", Some("main"), None).unwrap();
+        assert_eq!((sync().ahead, sync().behind), (1, 1));
+        let error = push_branch(root, "main", timeout).unwrap_err();
+        assert!(error.contains("rejected"), "{error}");
+
+        // Detached HEAD has no sync state and cannot be pushed.
+        checked_git(dir, &["switch", "--quiet", "--detach"]).unwrap();
+        assert!(read_sync(dir).is_none());
+        assert!(push_branch(root, "main", timeout).is_err());
+    }
+
+    #[test]
+    fn pulls_only_by_fast_forward_from_the_upstream() {
+        let Some(repo) = TestRepo::init("pull", "main") else {
+            return;
+        };
+        let dir = &repo.0;
+        let root = dir.to_str().unwrap();
+        let timeout = Duration::from_secs(30);
+        std::fs::write(dir.join("file.txt"), "one\n").unwrap();
+        stage_file(root, "file.txt", true).unwrap();
+        commit_staged(root, "initial", Some("main"), None).unwrap();
+        // No upstream yet: pull refuses instead of guessing a remote branch.
+        assert!(pull_branch(root, "main", timeout).is_err());
+
+        let remote = TestRepo(dir.with_extension("remote.git"));
+        std::fs::create_dir(&remote.0).unwrap();
+        checked_git(&remote.0, &["init", "--quiet", "--bare"]).unwrap();
+        checked_git(
+            dir,
+            &["remote", "add", "origin", remote.0.to_str().unwrap()],
+        )
+        .unwrap();
+        push_branch(root, "main", timeout).unwrap();
+
+        // A second clone advances the remote.
+        let other = TestRepo(dir.with_extension("other"));
+        checked_git(
+            dir,
+            &[
+                "clone",
+                "--quiet",
+                remote.0.to_str().unwrap(),
+                other.0.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        for (key, value) in [
+            ("user.name", "Other"),
+            ("user.email", "o@example.invalid"),
+            ("commit.gpgSign", "false"),
+            ("core.hooksPath", "none"),
+        ] {
+            checked_git(&other.0, &["config", key, value]).unwrap();
+        }
+        std::fs::write(other.0.join("file.txt"), "two\n").unwrap();
+        checked_git(&other.0, &["commit", "--quiet", "-am", "remote"]).unwrap();
+        checked_git(&other.0, &["push", "--quiet"]).unwrap();
+
+        assert!(pull_branch(root, "other", timeout).is_err());
+        pull_branch(root, "main", timeout).unwrap();
+        assert_eq!(std::fs::read(dir.join("file.txt")).unwrap(), b"two\n");
+        let state = read_sync(dir).unwrap();
+        assert_eq!((state.ahead, state.behind), (0, 0));
+
+        // Diverged: the pull is refused and the local commit stays put.
+        std::fs::write(other.0.join("file.txt"), "three\n").unwrap();
+        checked_git(&other.0, &["commit", "--quiet", "-am", "remote 2"]).unwrap();
+        checked_git(&other.0, &["push", "--quiet"]).unwrap();
+        std::fs::write(dir.join("local.txt"), "local\n").unwrap();
+        stage_file(root, "local.txt", true).unwrap();
+        commit_staged(root, "local", Some("main"), None).unwrap();
+        let head = checked_git(dir, &["rev-parse", "HEAD"]).unwrap();
+        assert!(pull_branch(root, "main", timeout).is_err());
+        assert_eq!(checked_git(dir, &["rev-parse", "HEAD"]).unwrap(), head);
+        assert!(status_files(dir, None).unwrap().is_empty());
+    }
+
+    #[test]
     fn switches_local_branches_in_the_selected_worktree_and_protects_local_files() {
         let Some(repo) = TestRepo::init("switch", "main") else {
             return;
@@ -1071,7 +1446,10 @@ mod tests {
         assert!(read_git_changes(&nested.to_string_lossy(), true).is_err());
         let result = read_git_changes(&nested.to_string_lossy(), false).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        let GitResult::Ok(GitChanges { repo_root, files }) = result else {
+        let GitResult::Ok(GitChanges {
+            repo_root, files, ..
+        }) = result
+        else {
             panic!("expected Git changes from a nested directory");
         };
         assert_eq!(Path::new(&repo_root).file_name(), dir.file_name());

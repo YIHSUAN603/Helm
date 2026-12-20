@@ -120,6 +120,8 @@ function gitCommands(): Command[] {
     git("git:refresh", t("command.gitRefresh"), "refresh", "git status refresh reload 重新整理"),
     git("git:focus-commit", t("command.gitFocusCommit"), "focus-commit", "git commit message 提交 訊息"),
     git("git:commit", t("command.gitCommit"), "commit", "git commit submit 提交"),
+    git("git:pull", t("command.gitPull"), "pull", "git pull fetch update 拉取 更新"),
+    git("git:push", t("command.gitPush"), "push", "git push upload publish 推送 發佈"),
     git("git:focus-worktree", t("command.gitFocusWorktree"), "focus-worktree", "git worktree 選擇"),
     git("git:focus-branch", t("command.gitFocusBranch"), "focus-branch", "git branch 分支 選擇"),
     git("git:switch-branch", t("command.gitSwitchBranch"), "switch-branch", "git branch switch checkout 切換 分支"),
