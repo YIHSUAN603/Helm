@@ -83,8 +83,6 @@ export interface Session {
   // 執行期衍生旗標，刻意不寫進快照（否則資料格式等於宣告「還原＝行程已死」，
   // 未來由 daemon 接回活著的 PTY 時就得改格式）。
   restored?: boolean;
-  /** Restored as a read only visual snapshot until the user opens a fresh shell. */
-  frozen?: boolean;
   // 停在忙碌但長時間沒有輸出。刻意不做成 AgentState —— 那會連帶波及 fleet
   // chips、狀態燈 CSS 與 sidebar.state.* 等一整排對映。
   stalled?: boolean;
@@ -176,7 +174,6 @@ interface SessionState {
   clearStalled: (id: string) => void;
   /** 從快照批次還原（一次 set，不搶 activeId —— 呼叫端已算好）。 */
   restoreSessions: (input: { sessions: Session[]; activeId: string | null; emptyWorkspaceId?: string | null }) => void;
-  startRestoredShell: (id: string) => void;
   setUsage: (
     id: string,
     usage: {
@@ -671,28 +668,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       activeId: validEmptyWorkspace ? null : (activeId ?? sessions[0]?.id ?? null),
       emptyWorkspaceId: validEmptyWorkspace ? emptyWorkspaceId : null,
     });
-  },
-
-  startRestoredShell: (id) => {
-    const current = get().sessions.find((x) => x.id === id);
-    if (!current?.frozen) return;
-    const started: Session = {
-      ...current,
-      frozen: false,
-      status: "idle",
-      agentRunning: false,
-      agentState: undefined,
-      stateSince: undefined,
-      doneSeen: undefined,
-      pendingApproval: undefined,
-      approvalDetails: undefined,
-      pendingPrompt: undefined,
-      lastReply: undefined,
-      stalled: undefined,
-      restored: false,
-      launchCommand: undefined,
-    };
-    set((s) => ({ sessions: s.sessions.map((x) => x.id === id ? started : x) }));
   },
 
   setUsage: (id, usage) => {

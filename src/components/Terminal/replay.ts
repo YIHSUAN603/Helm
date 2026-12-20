@@ -192,6 +192,7 @@ export function hasReplayBanner(lines: readonly string[]): boolean {
  */
 export function parseSnapshot(text: string): ScrollbackSnapshot | null {
   if (!text) return null;
+  if (text.startsWith("{")) return parseLegacyJson(text);
   const nl = text.indexOf("\n");
   if (nl < 0) return null;
   const head = text.slice(0, nl).trimEnd();
@@ -211,6 +212,24 @@ export function parseSnapshot(text: string): ScrollbackSnapshot | null {
   // 週期就會用當下的乾淨畫面覆蓋掉它，不必手動刪檔。
   if (hasReplayBanner(lines)) return null;
   return { version, savedAt, lines };
+}
+
+/**
+ * 讀舊版（v2 JSON）快照：那一版另外存了渲染後的畫面格子，供已移除的唯讀畫面
+ * 使用。這裡只取 `lines`（normal buffer 的純文字歷史），讓升級前存下的歷史仍能
+ * 重播；下一次寫檔就會換回純文字格式。
+ */
+function parseLegacyJson(text: string): ScrollbackSnapshot | null {
+  try {
+    const { version, savedAt, lines } = JSON.parse(text) as Record<string, unknown>;
+    if (version !== 2 || typeof savedAt !== "number" || !Number.isFinite(savedAt)) return null;
+    if (!Array.isArray(lines) || !lines.every((line) => typeof line === "string")) return null;
+    const kept = capTail(trimTrailingBlank((lines as string[]).map(sanitizeLine)));
+    if (kept.length === 0 || hasReplayBanner(kept)) return null;
+    return { version: SNAPSHOT_VERSION, savedAt, lines: kept };
+  } catch {
+    return null;
+  }
 }
 
 export interface ReplayFrame {

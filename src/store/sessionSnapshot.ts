@@ -1,8 +1,10 @@
 // 冷還原（cold restore）的協調層：把 session 清單 + 分割佈局寫成磁碟快照，
 // 啟動時讀回來重建 pane。
 //
-// 這裡還原佈局、cwd、標題與 agent 身分。終端畫面由各 pane 的快照讀取，
-// 使用者主動開啟新 shell 後才建立 PTY。省略畫面還原時，直接建立新 shell。
+// 這裡還原佈局、cwd、標題與 agent 身分，並且每個 pane 直接開新 shell（開啟
+// 「還原畫面」時，上次的畫面先重播進回捲區）。關閉當下仍在跑 agent 的 pane，
+// 會以 CLI 自己的接續指令（例如 `claude --resume <id>`）回到原本的對話 ——
+// 行程本身不會被「復活」，接續的是 agent 的對話紀錄。
 //
 // 純粹的部分（格式、驗證、不變量修復）全在 sessionSnapshotSchema.ts，本檔只
 // 負責 I/O、store 讀寫與寫檔時機。
@@ -20,6 +22,9 @@ import {
   type SnapshotSession,
 } from "./sessionSnapshotSchema";
 import { readAppFile, writeAppFile, SNAPSHOT_FILE } from "../ipc/appStore";
+import { getProfile } from "../agents/registry";
+import { resolveResumePlan } from "../agents/resume";
+import { markResumeAttempt } from "./resumeState";
 import { getVersion } from "@tauri-apps/api/app";
 
 /** trailing debounce：使用者停手 800ms 才寫。 */
@@ -93,8 +98,23 @@ function scheduleWrite(): void {
   }, wait);
 }
 
+/**
+ * 關閉當下 agent 還在跑的 pane → 還原後要送的接續指令；其他情況 undefined。
+ * 指令放進 Session.launchCommand，交給 Terminal 在新 PTY 建好後送出 —— 那條
+ * 路徑本來就會在 cwd 不存在時跳過（避免接到錯的 repo 的對話）。
+ */
+function autoResumeCommand(s: SnapshotSession): string | undefined {
+  if (!s.agentRunning || !s.agentId) return undefined;
+  const plan = resolveResumePlan(getProfile(s.agentId), s.agentSessionIds, s.lastLaunchCommand);
+  if (!plan) return undefined;
+  // 登記嘗試，讓接續失敗（例如對話已被刪除）時照常走 resume 的失敗偵測。
+  markResumeAttempt(s.id, plan.agentSessionId, Date.now());
+  return plan.command;
+}
+
 /** 快照裡的一筆 → 執行期 Session。差異就是那條分層原則的全部內容。 */
-function toSession(s: SnapshotSession, frozen: boolean): Session {
+function toSession(s: SnapshotSession): Session {
+  const launchCommand = autoResumeCommand(s);
   return {
     id: s.id, // 絕不重新產生：它同時是 PTY key、HELM_SESSION_ID 與 hook 路由 key
     title: s.title,
@@ -114,7 +134,10 @@ function toSession(s: SnapshotSession, frozen: boolean): Session {
     tasks: s.tasks,
     note: s.note,
     briefPinned: s.briefPinned,
-    frozen,
+    launchCommand,
+    // 接續中的 pane 先視為 agent 仍在跑：在偵測到 agent 之前又關掉 Helm 時，
+    // 下次啟動仍會接續。接續失敗或 agent 結束時照常被清掉。
+    agentRunning: launchCommand !== undefined ? true : undefined,
     restored: true,
   };
 }
@@ -152,10 +175,9 @@ export async function restoreFromSnapshot(): Promise<boolean> {
   }
 
   carriedLaunchCommands = {};
-  const frozen = useSettingsStore.getState().restoreScrollback;
   const restored = sessions.map((s) => {
     if (s.lastLaunchCommand) carriedLaunchCommands[s.id] = s.lastLaunchCommand;
-    return toSession(s, frozen);
+    return toSession(s);
   });
 
   // 先擺好版面再放 session：反過來會有一個 frame 是「pane 都在但幾何還沒到」。

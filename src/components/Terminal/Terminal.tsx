@@ -1,4 +1,4 @@
-// xterm.js 終端面板：還原畫面只讀，開啟 shell 後才接上 PTY。
+// xterm.js 終端面板：掛載後開一條 PTY，串接輸入/輸出/resize。
 // 多實例：隱藏時仍保留掛載（PTY 續跑、scrollback 保留），顯示時 refit。
 // agent 感知：輸出後 debounce 讀取已渲染的 buffer 文字餵給 onScan。
 import { memo, useEffect, useRef, useState } from "react";
@@ -35,13 +35,10 @@ import { scanRows } from "./scanRows";
 import { joinLogicalLines } from "./replay";
 import { createScanScheduler } from "./scanScheduler";
 import {
-  readSavedTerminal,
-  registerFrozenSource,
   registerScrollbackSource,
   replayScrollback,
   unregisterScrollbackSource,
 } from "./scrollback";
-import { paintScreen } from "./screenSnapshot";
 import { useSettingsStore } from "../../store/settings";
 import { SYMBOLS_NERD_FONT, withSymbolsFallback } from "../../store/fontFamily";
 import { useUiStore } from "../../store/ui";
@@ -73,7 +70,6 @@ interface TerminalProps {
   id: string;
   /** 是否為目前 focus 的 pane（邊框高亮 + 自動聚焦輸入）。 */
   focused: boolean;
-  frozen?: boolean;
   /** Pane is CSS-visible (`data-in-layout="true"`); drives refit on show. */
   visible: boolean;
   cwd?: string;
@@ -138,7 +134,6 @@ function readNormalBuffer(term: XTerm): { text: string; wrapped: boolean }[] {
 function TerminalImpl({
   id,
   focused,
-  frozen = false,
   visible,
   cwd,
   shell,
@@ -216,16 +211,12 @@ function TerminalImpl({
         navigator.platform.startsWith("Win"),
       ),
     );
-    if (frozen) {
-      term.options.disableStdin = true;
-      term.options.cursorBlink = false;
-    }
     // xterm.js 不對映 Ctrl+/ → 0x1F(^_);補上讓 nvim 的 <C-/> 綁定可用。
     term.attachCustomKeyEventHandler((e) => {
       if (
         e.type === "keydown" &&
         e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey &&
-        !frozen && e.key === "/"
+        e.key === "/"
       ) {
         initialSessionTracker.markUsed(id);
         term.input("\x1f");
@@ -279,23 +270,6 @@ function TerminalImpl({
         term.dispose();
       }, 0);
     };
-
-    // Freeze the saved grid before any live handlers, PTY or scan can run.
-    // Keep the original rows/columns even when this pane mounts hidden.
-    if (frozen) {
-      void readSavedTerminal(id).then((snapshot) => {
-        if (disposed) return;
-        if (!snapshot) {
-          term.write("\x1b[?25l" + t("terminal.snapshotUnavailable"));
-          return;
-        }
-        if (!snapshot.screen) fitAddon.fit(); // v1 has no saved dimensions
-        paintScreen(term, snapshot, () => {
-          if (!disposed) registerFrozenSource(id, term, snapshot);
-        });
-      });
-      return disposeTerminal;
-    }
 
     // 終端機輸出是不可信內容,連結一律交給 openExternalUrl 過濾 scheme 後
     // 用系統瀏覽器開啟(window.open 會開在 webview 內)。
@@ -383,18 +357,19 @@ function TerminalImpl({
 
     // 活動燈 + agent 掃描（皆 debounce）。
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    // 還原重播的界線：重播內容之後第一列的絕對列號（0 = 沒有重播）。
+    // 還原重播的界線：回傳重播內容之後第一列「此刻」的絕對列號（0 = 沒有重播）。
     // 掃描要跳過它以下的列，否則第一次真實掃描會從上次的畫面撈出過期提示。
-    let scanFloor = 0;
+    // 是函式而非數字：界線由 xterm marker 追蹤，pane 變寬 reflow 後列號會變。
+    let scanFloor = (): number => 0;
     const unregisterPromptScreen = registerPromptScreen(id, () => {
       if (writesPending > 0) return;
       return {
-        text: readBufferText(term, scanFloor).trimEnd(),
+        text: readBufferText(term, scanFloor()).trimEnd(),
         applicationCursorKeys: term.modes.applicationCursorKeysMode,
       };
     });
     const scans = createScanScheduler(
-      () => cbRef.current.onScan?.(readBufferText(term, scanFloor), term.buffer.active.type === "alternate"),
+      () => cbRef.current.onScan?.(readBufferText(term, scanFloor()), term.buffer.active.type === "alternate"),
       SCAN_DEBOUNCE_VISIBLE_MS,
     );
     const onOutput = () => {
@@ -636,7 +611,7 @@ function TerminalImpl({
       void ptyKill(id);
       disposeTerminal();
     };
-  }, [id, cwd, shell, launchCommand, frozen]);
+  }, [id, cwd, shell, launchCommand]);
 
   // focus 時聚焦輸入並 refit（版面剛變動時尺寸可能剛更新）。
   useEffect(() => {
@@ -658,7 +633,7 @@ function TerminalImpl({
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [focused, id, frozen]);
+  }, [focused, id]);
 
   // Visible ⇢ refit (display just flipped from none; dimensions are valid by
   // rAF time). The DOM renderer needs no attach/detach across visibility.
@@ -691,8 +666,8 @@ function TerminalImpl({
   const scrollback = useSettingsStore((s) => s.scrollback);
   useEffect(() => {
     const term = termRef.current;
-    if (term && !frozen) term.options.scrollback = scrollback;
-  }, [scrollback, frozen]);
+    if (term) term.options.scrollback = scrollback;
+  }, [scrollback]);
 
   // 字型/游標設定變更：套用到已存在的 term，並重新 fit（字型大小會改變 cell 尺寸）。
   const fontFamily = useSettingsStore((s) => s.fontFamily);
@@ -706,16 +681,16 @@ function TerminalImpl({
     term.options.fontFamily = withSymbolsFallback(fontFamily);
     term.options.fontSize = fontSize;
     term.options.cursorStyle = cursorStyle;
-    term.options.cursorBlink = !frozen && cursorBlink;
+    term.options.cursorBlink = cursorBlink;
     repaintAfterFontChange(term, fit);
-  }, [fontFamily, fontSize, cursorStyle, cursorBlink, frozen]);
+  }, [fontFamily, fontSize, cursorStyle, cursorBlink]);
 
   // 版面（single/grid、顯示與否）由外層 pane 控制；這裡只填滿容器。
   // 搜尋列是 containerRef 的 sibling:xterm 會把自己掛進 containerRef,
   // 放進去會落在 .xterm 內而讓 Ctrl+A 被判成終端機輸入(見 keyTarget.ts)。
   return (
     <div className="terminal-pane">
-      <div className="terminal-host" data-frozen={frozen} ref={containerRef} />
+      <div className="terminal-host" ref={containerRef} />
       {replayHistory && <ReplayHistory text={replayHistory} />}
       {searchOpen && (
         <TerminalSearchBar search={searchAddon} onClose={closeSearch} />
@@ -736,7 +711,6 @@ export const Terminal = memo(
   (prev, next) =>
     prev.id === next.id &&
     prev.focused === next.focused &&
-    prev.frozen === next.frozen &&
     prev.visible === next.visible &&
     prev.cwd === next.cwd &&
     prev.shell === next.shell &&

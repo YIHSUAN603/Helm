@@ -38,6 +38,23 @@ check(
   serializeSnapshot(["a"], -12.7).startsWith(`helm-scrollback ${SNAPSHOT_VERSION} 0\n`),
 );
 
+// ---- 舊版 v2 JSON（升級前存下的檔案）：只取純文字歷史 ----
+{
+  const legacy = JSON.stringify({
+    version: 2,
+    savedAt,
+    lines: ["old \u001b]52;c;eA==\u0007text", "second"],
+    screen: { cols: 80, rows: 24, grid: [] },
+  });
+  const parsed = parseSnapshot(legacy);
+  check("v2 JSON 讀得出 lines", JSON.stringify(parsed?.lines) === '["old ]52;c;eA==text","second"]');
+  check("v2 JSON 的控制字元被濾掉", !parsed?.lines.join("").includes("\u001b"));
+  check("v2 JSON 讀回後視為目前版本（下次寫回純文字）", parsed?.version === SNAPSHOT_VERSION && parsed.savedAt === savedAt);
+  check("認不得的 JSON 版本 → null", parseSnapshot(JSON.stringify({ version: 3, savedAt, lines: ["a"] })) === null);
+  check("截斷的 JSON → null", parseSnapshot("{") === null);
+  check("lines 不是字串陣列 → null", parseSnapshot(JSON.stringify({ version: 2, savedAt, lines: [1] })) === null);
+}
+
 // ---- 版本不符：整份丟棄，不做部分相容 ----
 
 check(

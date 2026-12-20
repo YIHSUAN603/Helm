@@ -33,8 +33,7 @@
   white-space: nowrap;
 }
 
-.pane-badge-zoom,
-.pane-badge-start {
+.pane-badge-zoom {
   border: none;
   cursor: pointer;
   background: color-mix(in srgb, var(--c-blue) 15%, transparent);
@@ -43,8 +42,7 @@
   font-size: 10px;
 }
 
-.pane-badge-zoom:hover,
-.pane-badge-start:hover {
+.pane-badge-zoom:hover {
   background: color-mix(in srgb, var(--c-blue) 25%, transparent);
 }
 

@@ -39,15 +39,3 @@
 .terminal-pane .xterm-viewport {
   overflow-y: auto;
 }
-
-/* Keep the original grid legible after a resize. Smaller panes can scroll
-   to the edges instead of clipping the saved cells or reflowing a TUI. */
-.terminal-host[data-frozen="true"] {
-  overflow: auto;
-  justify-content: safe center;
-}
-
-.terminal-host[data-frozen="true"] .xterm {
-  flex: none;
-  min-width: max-content;
-}

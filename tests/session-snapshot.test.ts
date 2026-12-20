@@ -320,6 +320,26 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
   );
 }
 
+// -------------------------------------------------------- agentRunning（決定還原時是否自動接續）
+{
+  const project = (over: Partial<ProjectableSession>) =>
+    projectSnapshot({ sessions: [sess("s1", over)], trees: {}, activeId: "s1", savedAt: 0 }).sessions[0];
+  check("agent 在跑 → 記下 agentRunning", project({ agentId: "claude-code", agentRunning: true }).agentRunning === true);
+  check("agent 已退回 shell → 不記", !("agentRunning" in project({ agentId: "claude-code", agentRunning: false })));
+  check("PTY 已死 → 不記", !("agentRunning" in project({ agentId: "claude-code", agentRunning: true, status: "exited" })));
+  check("沒有 agent 身分 → 不記", !("agentRunning" in project({ agentRunning: true })));
+
+  const base = { version: SNAPSHOT_VERSION, savedAt: 0, activeId: "s1", groups: [] };
+  const read = (extra: Record<string, unknown>) =>
+    normalizeSnapshot({ ...base, sessions: [{ ...sess("s1", { agentId: "codex" }), ...extra }] })?.sessions[0];
+  check("讀回 agentRunning", read({ agentRunning: true })?.agentRunning === true);
+  check("非 true 的 agentRunning 被忽略", !("agentRunning" in (read({ agentRunning: "yes" }) ?? {})));
+  check(
+    "agentRunning 改變 → 不等（要排寫檔）",
+    !snapshotFieldsEqual(sess("s1", { agentId: "codex" }), sess("s1", { agentId: "codex", agentRunning: true })),
+  );
+}
+
 // -------------------------------------------------------- 壞 JSON / 壞 root
 {
   check("非物件 → null", normalizeSnapshot("nope") === null);

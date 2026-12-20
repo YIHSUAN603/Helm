@@ -453,7 +453,7 @@ export function resizeActivePane(dir: NavDir): void {
  * - profile 加上記下來的 agent session id 能組出一條指令（resolveResumePlan）。
  */
 export function resumePlanForSession(sess: Session | undefined): ResumePlan | null {
-  if (!sess?.agentId || sess.frozen || sess.status === "exited" || isBusyState(sess.agentState)) {
+  if (!sess?.agentId || sess.status === "exited" || isBusyState(sess.agentState)) {
     return null;
   }
   return resolveResumePlan(

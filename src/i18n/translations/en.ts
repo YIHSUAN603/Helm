@@ -327,8 +327,6 @@ export const en: Record<string, string> = {
   "pane.splitDown": "Split down (right-click to choose agent)",
   "pane.close": "Close",
   "pane.restored": "restored",
-  "pane.startShell": "Open shell",
-  "pane.snapshotHint": "Saved terminal screen. Open a shell when you are ready to type.",
   "pane.restoredHint":
     "This pane was rebuilt after a restart: the screen is last session's record, the shell is new.",
   "pane.stalled": "No output for a while — may be stuck",
@@ -384,7 +382,6 @@ export const en: Record<string, string> = {
 
   // Restored scrollback block (framed as a dead record, not live output)
   "terminal.replayHeader": "── history from your last session ──",
-  "terminal.snapshotUnavailable": "No screen was saved for this terminal.",
   "terminal.showHistory": "Previous session history",
   "terminal.hideHistory": "Close history",
   "terminal.replayFooter": "── static record above; the shell below is new ──",

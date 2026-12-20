@@ -323,8 +323,6 @@ export const zhTW: Record<string, string> = {
   "pane.splitDown": "向下分割（右鍵選 agent）",
   "pane.close": "關閉",
   "pane.restored": "已還原",
-  "pane.startShell": "開啟 shell",
-  "pane.snapshotHint": "這是關閉前保存的畫面。開啟 shell 後即可輸入。",
   "pane.restoredHint": "這個 pane 在重啟後重建：畫面是上次的記錄，shell 是新開的。",
   "pane.stalled": "長時間沒有輸出，可能已卡住",
   "pane.zoom": "放大此 Pane（Ctrl+A z）",
@@ -378,7 +376,6 @@ export const zhTW: Record<string, string> = {
 
   // Restored scrollback block (framed as a dead record, not live output)
   "terminal.replayHeader": "── 上次啟動的畫面 ──",
-  "terminal.snapshotUnavailable": "這個終端沒有保存的畫面。",
   "terminal.showHistory": "查看上次紀錄",
   "terminal.hideHistory": "關閉紀錄",
   "terminal.replayFooter": "── 以上為靜態記錄，shell 是新開的 ──",

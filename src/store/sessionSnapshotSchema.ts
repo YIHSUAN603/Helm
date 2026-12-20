@@ -68,6 +68,11 @@ export interface SnapshotSession {
    * 一次 agent。存著是為了讓未來的 PTY daemon 知道這個 pane 原本在跑什麼。
    */
   lastLaunchCommand?: string;
+  /**
+   * 關閉當下 agent 是否仍在這個 pane 裡執行（而非已退回 shell）。還原時據此決定
+   * 要不要自動送出接續指令：agent 已結束的 pane 只開 shell，不會被重新叫起來。
+   */
+  agentRunning?: boolean;
   agentSessionIds?: string[];
   transcriptPath?: string;
   /** 提醒卡的目標。還原後照樣顯示（卡片標示為上次的目標），不會觸發任何動作。 */
@@ -112,6 +117,7 @@ export interface ProjectableSession {
   agentId: string | null;
   agentLabel?: string;
   launchCommand?: string;
+  agentRunning?: boolean;
   agentSessionIds?: string[];
   transcriptPath?: string;
   goal?: SnapshotGoal;
@@ -179,6 +185,8 @@ export function projectSnapshot(input: ProjectSnapshotInput): SessionSnapshot {
     const carried = input.carriedLaunchCommands?.[s.id];
     const launch = s.restored ? (carried ?? s.launchCommand) : (s.launchCommand ?? carried);
     if (launch !== undefined) out.lastLaunchCommand = launch;
+    // PTY 已死的 pane 沒有 agent 在跑，即使旗標殘留也不記。
+    if (s.agentRunning && s.agentId !== null && s.status !== "exited") out.agentRunning = true;
     if (s.agentSessionIds && s.agentSessionIds.length > 0) {
       out.agentSessionIds = [...s.agentSessionIds];
     }
@@ -257,6 +265,7 @@ function normalizeSession(item: unknown): SnapshotSession | null {
     agentId,
     agentLabel,
     lastLaunchCommand,
+    agentRunning,
     agentSessionIds,
     transcriptPath,
     goal,
@@ -291,6 +300,7 @@ function normalizeSession(item: unknown): SnapshotSession | null {
   if (titleLocked !== undefined) out.titleLocked = titleLocked;
   if (agentLabel !== undefined) out.agentLabel = agentLabel;
   if (lastLaunchCommand !== undefined) out.lastLaunchCommand = lastLaunchCommand;
+  if (agentRunning === true && agentId !== null) out.agentRunning = true;
   if (agentSessionIds !== undefined) out.agentSessionIds = [...(agentSessionIds as string[])];
   if (transcriptPath !== undefined) out.transcriptPath = transcriptPath;
   const cleanGoal = normalizeSnapshotGoal(goal);
@@ -544,6 +554,7 @@ export function snapshotFieldsEqual(a: ProjectableSession, b: ProjectableSession
     a.agentId === b.agentId &&
     a.agentLabel === b.agentLabel &&
     a.launchCommand === b.launchCommand &&
+    Boolean(a.agentRunning) === Boolean(b.agentRunning) &&
     a.transcriptPath === b.transcriptPath &&
     a.goal?.text === b.goal?.text &&
     a.goal?.at === b.goal?.at &&

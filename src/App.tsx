@@ -682,7 +682,6 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
       <SessionBrief session={s} />
       <Terminal
         id={s.id}
-        frozen={s.frozen}
         focused={active}
         visible={rect !== undefined}
         cwd={s.cwd}
@@ -793,7 +792,7 @@ function App() {
       if (!area) return;
       const { candidates, activeId: fallbackId } = dropStateRef.current;
       const target = resolveDropTarget(toAreaPoint(x, y, area), candidates, fallbackId);
-      if (!target || useSessionStore.getState().sessions.find((s) => s.id === target)?.frozen) return;
+      if (!target) return;
       const input = buildDropInput(paths, IS_WINDOWS ? "windows" : "posix");
       if (!input) return; // 全是空路徑：不要送出空輸入
       // 拖放同時把該 pane 帶到前景，跟點擊 pane 的行為一致 —— 否則使用者拖完
