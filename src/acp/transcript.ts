@@ -1,0 +1,243 @@
+import { truncateDisplayText } from "./decode.ts";
+import type { ChangedFile } from "../agents/extract.ts";
+import { TASK_TEXT_MAX } from "../agents/hookEvents.ts";
+import type { BriefTask } from "../agents/hookEvents.ts";
+import type {
+  AvailableCommand, ConfigOption, ContentBlock, NewSessionResult, PlanEntry, SessionModeState,
+  SessionUpdate, ToolCall, ToolCallContent, ToolCallUpdate, UsageCost,
+} from "./types.ts";
+
+export const TRANSCRIPT_ENTRY_CAP = 200;
+export const TRANSCRIPT_TEXT_CAP = 64 * 1024;
+const BLOCK_CAP = 16;
+const RAW_CAP = 8 * 1024;
+
+type MessageKind = "user" | "agent" | "thought";
+type Attachment = Exclude<ContentBlock, { type: "text" }>;
+
+interface MessageEntry {
+  readonly kind: MessageKind;
+  readonly messageId?: string;
+  readonly local?: true;
+  readonly text: string;
+  readonly attachments: readonly Attachment[];
+}
+
+interface ToolEntry {
+  readonly kind: "tool";
+  readonly tool: Readonly<ToolCall>;
+}
+
+export type TranscriptEntry = MessageEntry | ToolEntry;
+
+export interface Transcript {
+  readonly entries: readonly TranscriptEntry[];
+  readonly plan: readonly PlanEntry[];
+  readonly availableCommands: readonly AvailableCommand[];
+  readonly modes?: SessionModeState;
+  readonly currentModeId?: string;
+  readonly configOptions?: readonly ConfigOption[];
+  readonly usage?: { readonly used: number; readonly size: number; readonly cost?: UsageCost };
+  readonly title?: string;
+}
+
+export function createTranscript(session?: Pick<NewSessionResult, "modes" | "configOptions">): Transcript {
+  return {
+    entries: [], plan: [], availableCommands: [],
+    modes: session?.modes, currentModeId: session?.modes?.currentModeId,
+    configOptions: session?.configOptions,
+  };
+}
+
+function append(t: Transcript, entry: TranscriptEntry): Transcript {
+  return { ...t, entries: [...t.entries.slice(1 - TRANSCRIPT_ENTRY_CAP), entry] };
+}
+
+interface ContentBudget {
+  remaining: number;
+}
+
+function takeText(budget: ContentBudget, text: string): string {
+  const bounded = truncateDisplayText(text, budget.remaining);
+  budget.remaining -= bounded.length;
+  return bounded;
+}
+
+function retainBinary(budget: ContentBudget, data: string): boolean {
+  if (data.length > budget.remaining) return false;
+  budget.remaining -= data.length;
+  return true;
+}
+
+function boundedBlock(block: ContentBlock, budget: ContentBudget): ContentBlock | undefined {
+  switch (block.type) {
+    case "text":
+      return { ...block, text: takeText(budget, block.text) };
+    case "image":
+    case "audio":
+      return retainBinary(budget, block.data) ? block : undefined;
+    case "resource":
+      if ("text" in block.resource) {
+        return { ...block, resource: { ...block.resource, text: takeText(budget, block.resource.text) } };
+      }
+      return retainBinary(budget, block.resource.blob) ? block : undefined;
+    case "resource_link":
+      return block;
+  }
+}
+
+function attachmentSize(block: Attachment): number {
+  switch (block.type) {
+    case "image":
+    case "audio":
+      return block.data.length;
+    case "resource":
+      return "text" in block.resource ? block.resource.text.length : block.resource.blob.length;
+    case "resource_link":
+      return 0;
+  }
+}
+
+function appendChunk(t: Transcript, kind: MessageKind, block: ContentBlock, messageId?: string): Transcript {
+  const last = t.entries[t.entries.length - 1];
+  const merge = last?.kind === kind && !last.local && last.messageId === messageId;
+  const previous = merge ? last : undefined;
+  const attachments = previous?.attachments ?? [];
+  const text = previous?.text ?? "";
+  const remaining = TRANSCRIPT_TEXT_CAP - text.length - attachments.reduce((sum, item) => sum + attachmentSize(item), 0);
+  const bounded = block.type === "text" || attachments.length >= BLOCK_CAP
+    ? undefined
+    : boundedBlock(block, { remaining });
+  const entry: MessageEntry = {
+    kind, messageId,
+    text: block.type === "text" ? truncateDisplayText(text + block.text, text.length + remaining) : text,
+    attachments: bounded && bounded.type !== "text"
+      ? [...attachments, bounded]
+      : attachments,
+  };
+  return merge ? { ...t, entries: [...t.entries.slice(0, -1), entry] } : append(t, entry);
+}
+
+function boundedToolContent(content: ToolCallContent[]): ToolCallContent[] {
+  const budget = { remaining: TRANSCRIPT_TEXT_CAP };
+  return content.flatMap((item, index): ToolCallContent[] => {
+    if (index >= BLOCK_CAP) {
+      // File tracking needs every decoded diff path and the create/edit marker.
+      return item.type === "diff"
+        ? [{ type: "diff", path: item.path, oldText: item.oldText === null ? null : "", newText: "" }]
+        : [];
+    }
+    if (item.type === "diff") {
+      return [{
+        ...item,
+        newText: takeText(budget, item.newText),
+        oldText: item.oldText === null ? null : takeText(budget, item.oldText),
+      }];
+    }
+    if (item.type === "content") {
+      const block = boundedBlock(item.content, budget);
+      return block ? [{ type: "content", content: block }] : [];
+    }
+    return [item];
+  });
+}
+
+function boundedRaw(value: unknown): unknown {
+  // Decoded raw values are JSON. Keep small payloads for tool details.
+  const serialized = JSON.stringify(value);
+  return serialized !== undefined && serialized.length <= RAW_CAP ? value : undefined;
+}
+
+function upsertTool(t: Transcript, update: ToolCallUpdate): Transcript {
+  const index = t.entries.findIndex((entry) => entry.kind === "tool" && entry.tool.toolCallId === update.toolCallId);
+  const previous = t.entries[index];
+  const tool: ToolCall = previous?.kind === "tool"
+    ? { ...previous.tool }
+    : { toolCallId: update.toolCallId, title: update.toolCallId };
+  if (update.title !== undefined) tool.title = truncateDisplayText(update.title, TRANSCRIPT_TEXT_CAP);
+  if (update.kind !== undefined) tool.kind = update.kind;
+  if (update.status !== undefined) tool.status = update.status;
+  if (update.content !== undefined) tool.content = boundedToolContent(update.content);
+  if (update.locations !== undefined) tool.locations = update.locations.slice(0, BLOCK_CAP);
+  if ("rawInput" in update) tool.rawInput = boundedRaw(update.rawInput);
+  if ("rawOutput" in update) tool.rawOutput = boundedRaw(update.rawOutput);
+  const entry: ToolEntry = { kind: "tool", tool };
+  return index < 0 ? append(t, entry) : { ...t, entries: t.entries.map((item, i) => i === index ? entry : item) };
+}
+
+export function applyUpdate(t: Transcript, update: SessionUpdate): Transcript {
+  switch (update.sessionUpdate) {
+    case "user_message_chunk":
+      return appendChunk(t, "user", update.content, update.messageId);
+    case "agent_message_chunk":
+      return appendChunk(t, "agent", update.content, update.messageId);
+    case "agent_thought_chunk":
+      return appendChunk(t, "thought", update.content, update.messageId);
+    case "tool_call":
+    case "tool_call_update":
+      return upsertTool(t, update);
+    case "plan":
+      return { ...t, plan: update.entries.map((entry) => ({ ...entry, content: truncateDisplayText(entry.content, TRANSCRIPT_TEXT_CAP) })) };
+    case "available_commands_update":
+      return { ...t, availableCommands: update.availableCommands };
+    case "current_mode_update":
+      return {
+        ...t,
+        currentModeId: update.currentModeId,
+        modes: t.modes && { ...t.modes, currentModeId: update.currentModeId },
+      };
+    case "config_option_update":
+      return { ...t, configOptions: update.configOptions };
+    case "usage_update":
+      return { ...t, usage: { used: update.used, size: update.size, cost: update.cost } };
+    case "session_info_update":
+      return update.title === undefined ? t : { ...t, title: update.title ?? undefined };
+  }
+}
+
+export function appendUserPrompt(t: Transcript, text: string): Transcript {
+  return append(t, { kind: "user", local: true, text: truncateDisplayText(text, TRANSCRIPT_TEXT_CAP), attachments: [] });
+}
+
+export function lastAgentReply(t: Transcript): string {
+  const messages: string[] = [];
+  for (let i = t.entries.length - 1; i >= 0; i--) {
+    const entry = t.entries[i];
+    if (entry.kind === "user") break;
+    if (entry.kind === "agent" && entry.text) messages.push(entry.text);
+  }
+  return messages.reverse().join("\n\n");
+}
+
+export function planToTasks(entries: readonly PlanEntry[]): BriefTask[] {
+  return entries.flatMap((entry, index) => {
+    const text = entry.content.trim().slice(0, TASK_TEXT_MAX);
+    return text ? [{ id: String(index), text, status: entry.status }] : [];
+  });
+}
+
+/**
+ * Use the completed ToolCall from the transcript after merging its updates.
+ * P0 omits relative diff paths and deletes that only provide locations.
+ */
+export function changedFilesFromTool(tool: Readonly<ToolCall>): ChangedFile[] {
+  if (tool.status !== "completed") return [];
+  const files: ChangedFile[] = [];
+  for (const item of tool.content ?? []) {
+    if (item.type !== "diff" || !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(item.path)) continue;
+    const op = tool.kind === "delete" || tool.kind === "move" ? tool.kind : item.oldText === null ? "create" : "edit";
+    files.push({ path: item.path, op, source: "acp" });
+  }
+  return files;
+}
+
+export function contextLeftPercent(used: number, size: number): number | undefined {
+  if (!Number.isFinite(used) || used < 0 || !Number.isFinite(size) || size <= 0) return undefined;
+  return 100 * (1 - Math.min(used / size, 1));
+}
+
+export function usdCost(cost?: UsageCost): number | undefined {
+  return cost?.currency.toUpperCase() === "USD" && Number.isFinite(cost.amount) && cost.amount >= 0
+    ? cost.amount
+    : undefined;
+}

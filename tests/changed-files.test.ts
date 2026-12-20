@@ -80,6 +80,19 @@ const hook = (path: string, op = "Edit", cwd?: string): ChangedFile => ({
   check("Windows 分隔符也能做 basename 升級", out.length === 1 && out[0].source === "hook");
 }
 
+// --- ACP paths have the same authority as hook paths ---
+{
+  const acp: ChangedFile = { path: "/repo/src/a.ts", op: "edit", source: "acp" };
+  const out = mergeChangedFile([scan("a.ts")], acp);
+  check("ACP upgrades a relative scan path in place", out.length === 1 && out[0].path === acp.path && out[0].source === "acp");
+  check("a scan does not downgrade ACP provenance", mergeChangedFile(out, scan(acp.path))[0].source === "acp");
+  check("ACP and hook preserve established provenance in both directions",
+    mergeChangedFile(out, hook(acp.path))[0].source === "acp" &&
+    mergeChangedFile([hook(acp.path)], acp)[0].source === "hook");
+  check("an established ACP entry is never a basename match",
+    mergeChangedFile([{ ...acp, path: "a.ts" }], hook(acp.path)).length === 2);
+}
+
 // --- cap ---
 {
   const files: ChangedFile[] = Array.from({ length: CHANGED_FILES_CAP }, (_, i) => scan(`f${i}.ts`));

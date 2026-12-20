@@ -22,14 +22,18 @@ function isAbsolute(path: string): boolean {
   return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
 }
 
-/** Merge `incoming`, keeping the better-sourced path. Provenance only ever
- *  improves: a hook entry is never downgraded back to a scan one. */
+function isAuthoritative(source: ChangedFile["source"]): boolean {
+  return source === "hook" || source === "acp";
+}
+
+/** Merge `incoming`, preserving established authoritative provenance. */
 function merged(existing: ChangedFile, incoming: ChangedFile): ChangedFile {
-  const keepExistingPath = existing.source === "hook" && incoming.source !== "hook";
+  const authoritative = isAuthoritative(existing.source);
+  const keepExistingPath = authoritative && !isAuthoritative(incoming.source);
   return {
     op: incoming.op,
     path: keepExistingPath ? existing.path : incoming.path,
-    source: existing.source === "hook" ? "hook" : incoming.source,
+    source: authoritative ? existing.source : incoming.source,
     cwd: incoming.cwd ?? existing.cwd,
   };
 }
@@ -60,7 +64,7 @@ export function mergeChangedFile(files: ChangedFile[], incoming: ChangedFile): C
   if (isAbsolute(incoming.path)) {
     const base = basename(incoming.path);
     const looseIdx = files.findIndex(
-      (f) => f.source !== "hook" && !isAbsolute(f.path) && basename(f.path) === base,
+      (f) => !isAuthoritative(f.source) && !isAbsolute(f.path) && basename(f.path) === base,
     );
     if (looseIdx >= 0) {
       return files.map((f, i) => (i === looseIdx ? merged(f, incoming) : f));

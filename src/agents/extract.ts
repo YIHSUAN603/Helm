@@ -9,7 +9,7 @@ import type { AgentProfile } from "./types";
 export interface ChangedFile {
   op: string;
   path: string;
-  source?: "hook" | "scan";
+  source?: "hook" | "scan" | "acp";
   /** The agent CLI's cwd when the tool ran (hook payload); anchors git. */
   cwd?: string;
 }

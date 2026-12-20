@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import { test as check } from "node:test";
+import {
+  decodeConfigResult, decodeInitializeResult, decodeLine, decodeNewSessionResult, decodePermissionRequest, decodeSessionUpdate,
+} from "../src/acp/decode.ts";
+
+const update = (item: unknown) => decodeSessionUpdate({ sessionId: "session", update: item })?.update ?? null;
+
+check("rejects malformed JSON-RPC envelopes and accepts valid message shapes", () => {
+  for (const line of [
+    "{", "[]", '{"id":1,"result":null}', '{"jsonrpc":"1.0","id":1,"result":null}',
+    '{"jsonrpc":"2.0","id":1,"result":null,"error":{}}',
+    '{"jsonrpc":"2.0","method":"test","params":4}',
+    '{"jsonrpc":"2.0","id":1,"method":"test","result":0}',
+    '{"jsonrpc":"2.0","id":1,"error":{"code":"bad","message":"bad"}}',
+    '{"jsonrpc":"2.0","id":1,"result":null}\n',
+  ]) {
+    const decoded = decodeLine(line);
+    assert.ok(decoded && "error" in decoded && !("kind" in decoded), line);
+  }
+  assert.deepEqual(decodeLine('{"jsonrpc":"2.0","id":1,"result":null}'), { kind: "result", id: 1, result: null });
+  assert.equal(decodeLine('{"jsonrpc":"2.0","method":"session/update"}').kind, "notification");
+  assert.equal(decodeLine('{"jsonrpc":"2.0","id":"id","method":"session/request_permission"}').kind, "request");
+});
+
+check("truncates display strings, strips controls and preserves newlines and tabs", () => {
+  const long = update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x".repeat(1024 ** 2 + 1) } });
+  assert.ok(long?.sessionUpdate === "agent_message_chunk" && long.content.type === "text");
+  assert.equal(long.content.text.length, 1024 ** 2);
+  assert.match(long.content.text, /\[truncated\]$/);
+  const tool = update({ sessionUpdate: "tool_call", toolCallId: "x", title: "x".repeat(4097) });
+  assert.ok(tool?.sessionUpdate === "tool_call");
+  assert.equal(tool.title.length, 4096);
+  assert.match(tool.title, /\[truncated\]$/);
+  assert.equal(update({ sessionUpdate: "tool_call_update", toolCallId: "x".repeat(257) }), null);
+  assert.equal(update({ sessionUpdate: "tool_call_update", toolCallId: "x\x1b" }), null);
+  const chunk = update({
+    sessionUpdate: "agent_message_chunk", messageId: "message",
+    content: { type: "text", text: "a\x00\x1b\x7f\x9fb\n\t\r" },
+  });
+  assert.deepEqual(chunk, {
+    sessionUpdate: "agent_message_chunk", messageId: "message", content: { type: "text", text: "ab\n\t" },
+  });
+});
+
+check("ignores unknown updates and rejects malformed nested fields", () => {
+  assert.equal(update({ sessionUpdate: "future_update", content: true }), null);
+  assert.equal(update({ sessionUpdate: "tool_call", toolCallId: "x" }), null);
+  assert.equal(update({ sessionUpdate: "usage_update", used: -1, size: 100 }), null);
+  assert.equal(update({ sessionUpdate: "usage_update", used: 10, size: 100, cost: { amount: Infinity, currency: "USD" } }), null);
+  assert.equal(update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "go", description: "Go", input: {} }] }), null);
+  assert.deepEqual(update({ sessionUpdate: "tool_call_update", toolCallId: "x", title: null }), {
+    sessionUpdate: "tool_call_update", toolCallId: "x",
+  });
+});
+
+check("decodes content blocks and session metadata", () => {
+  const content = [
+    { type: "image", data: "eA==", mimeType: "image/png" },
+    { type: "audio", data: "eA==", mimeType: "audio/wav" },
+    { type: "resource", resource: { uri: "file:///x", text: "hi" } },
+    { type: "resource", resource: { uri: "file:///x", blob: "eA==" } },
+    { type: "resource_link", uri: "file:///x", name: "x", size: 2 },
+  ];
+  for (const block of content) {
+    assert.ok(update({ sessionUpdate: "user_message_chunk", content: block }));
+  }
+  const session = decodeNewSessionResult({
+    sessionId: "s",
+    modes: { currentModeId: "a", availableModes: [{ id: "a", name: "A" }] },
+    configOptions: [
+      { id: "flag", type: "boolean", name: "Flag", currentValue: false },
+      { id: "mode", type: "select", name: "Mode", currentValue: "a",
+        options: [{ group: "g", name: "Group", options: [{ value: "a", name: "A" }] }] },
+    ],
+  });
+  assert.equal(session?.modes?.currentModeId, "a");
+  assert.equal(session?.configOptions?.length, 2);
+  assert.equal(decodeInitializeResult({ protocolVersion: 1, agentCapabilities: { loadSession: "yes" } }), null);
+});
+
+check("decodes permission options with exact IDs and sanitized labels", () => {
+  const request = {
+    sessionId: "session", toolCall: { toolCallId: "call" },
+    options: [{ optionId: "yes", name: "A\x9bllow", kind: "allow_once" }],
+  };
+  assert.deepEqual(decodePermissionRequest(request)?.options, [{ optionId: "yes", name: "Allow", kind: "allow_once" }]);
+  assert.equal(decodePermissionRequest({ ...request, options: [...request.options, ...request.options] }), null);
+  assert.equal(decodePermissionRequest({ ...request, options: [{ ...request.options[0], kind: "future-kind" }] })?.options[0].kind, "future-kind");
+  assert.equal(decodePermissionRequest({ ...request, options: [{ ...request.options[0], kind: 1 }] }), null);
+});
+
+check("normalizes omitted diff old text and preserves explicit title clearing", () => {
+  const tool = update({
+    sessionUpdate: "tool_call_update", toolCallId: "a",
+    content: [{ type: "diff", path: "/a", newText: "new" }],
+  });
+  assert.ok(tool?.sessionUpdate === "tool_call_update");
+  assert.deepEqual(tool.content, [{ type: "diff", path: "/a", oldText: null, newText: "new" }]);
+  assert.equal(update({ sessionUpdate: "session_info_update", title: null })?.title, null);
+});
+
+check("retains completion and useful diff metadata when opaque data or display text is too large", () => {
+  const oversized = "x".repeat(1024 ** 2 + 1);
+  const decoded = decodeLine(JSON.stringify({
+    jsonrpc: "2.0", method: "session/update", params: { sessionId: "s", update: {
+      sessionUpdate: "tool_call_update", toolCallId: "x", status: "completed",
+      rawInput: { output: oversized }, rawOutput: oversized,
+      content: [{ type: "diff", path: "/a", oldText: oversized, newText: oversized }],
+    } },
+  }) + "\r");
+  assert.ok(decoded && "kind" in decoded && decoded.kind === "notification");
+  const tool = decodeSessionUpdate(decoded.params)?.update;
+  assert.ok(tool?.sessionUpdate === "tool_call_update");
+  assert.equal(tool.status, "completed");
+  assert.equal(tool.rawInput, undefined);
+  assert.equal(tool.rawOutput, undefined);
+  const diff = tool.content?.[0];
+  assert.ok(diff?.type === "diff" && diff.oldText !== null);
+  assert.equal(diff.path, "/a");
+  for (const content of [diff.oldText, diff.newText]) {
+    assert.equal(content.length, 1024 ** 2);
+    assert.match(content, /\[truncated\]$/);
+  }
+});
+
+check("maps new tool kinds to other and skips unsupported statuses and content items", () => {
+  const tool = update({
+    sessionUpdate: "tool_call_update", toolCallId: "x", kind: "future_kind", status: "future_status",
+    content: [
+      { type: "future_content" },
+      { type: "content", content: { type: "future_block" } },
+      { type: "terminal", terminalId: "term" },
+    ],
+  });
+  assert.deepEqual(tool, {
+    sessionUpdate: "tool_call_update", toolCallId: "x", kind: "other",
+    content: [{ type: "terminal", terminalId: "term" }],
+  });
+});
+
+check("preserves completion, file info and permission requests beside invalid content and locations", () => {
+  const validDiff = { type: "diff", path: "/keep", oldText: null, newText: "file" };
+  const validLocation = { path: "/keep", line: 12 };
+  const tool = {
+    toolCallId: "x", status: "completed",
+    content: [
+      { type: "content", content: { type: "image", data: "A".repeat(1024 ** 2 + 1), mimeType: "image/png" } },
+      { type: "content", content: { type: "resource", resource: { uri: "file:///a", blob: "A".repeat(1024 ** 2 + 1) } } },
+      { type: "content", content: { type: "resource_link", uri: "x".repeat(4097), name: "large" } },
+      { ...validDiff, path: "x".repeat(4097) },
+      { type: "terminal", terminalId: 1 },
+      validDiff,
+    ],
+    locations: [
+      { path: "x".repeat(4097) }, { path: "/bad", line: -1 },
+      { path: "/bad", line: 2.5 }, null, validLocation,
+    ],
+  };
+  const result = { toolCallId: "x", status: "completed", content: [validDiff], locations: [validLocation] };
+  assert.deepEqual(update({ sessionUpdate: "tool_call_update", ...tool }), { sessionUpdate: "tool_call_update", ...result });
+  assert.deepEqual(decodePermissionRequest({
+    toolCall: tool, sessionId: "s", options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }],
+  })?.toolCall, result);
+});
+
+check("keeps supported config and mode entries and allows empty select values", () => {
+  const options = [
+    { type: "text", id: "future", name: "Future", currentValue: "x" },
+    { type: "boolean", id: "broken", name: "Broken", currentValue: "yes" },
+    { type: "select", id: "bad", name: "Bad", currentValue: "\x00", options: [] },
+    { type: "select", id: "model", name: "Model", currentValue: "", options: [{ value: "", name: "Default" }] },
+  ];
+  const result = decodeNewSessionResult({
+    sessionId: "s", configOptions: options,
+    modes: { currentModeId: "ask", availableModes: [{ id: 1, name: "Bad" }, { id: "ask", name: "Ask" }] },
+  });
+  assert.equal(result?.sessionId, "s");
+  assert.deepEqual(result?.modes?.availableModes.map(({ id }) => id), ["ask"]);
+  const config = result?.configOptions?.[0];
+  assert.ok(config?.type === "select" && config.options.length === 1);
+  assert.equal(config.currentValue, "");
+  assert.equal(config.options[0].value, "");
+  assert.equal(result?.configOptions?.length, 1);
+  assert.deepEqual(decodeConfigResult({ configOptions: options })?.configOptions, result.configOptions);
+  assert.deepEqual(update({ sessionUpdate: "config_option_update", configOptions: options })?.configOptions, result.configOptions);
+  assert.deepEqual(decodeNewSessionResult({ sessionId: "s", configOptions: {}, modes: [] }), {
+    sessionId: "s", configOptions: undefined, modes: undefined,
+  });
+});
+
+check("keeps usable plan entries when priority or status grows new values", () => {
+  assert.deepEqual(update({ sessionUpdate: "plan", entries: [
+    { content: "First", priority: "critical", status: "pending" },
+    { content: "Future status", priority: "medium", status: "future" },
+    { content: "Last", priority: "low", status: "completed" },
+  ] }), { sessionUpdate: "plan", entries: [
+    { content: "First", priority: "medium", status: "pending" },
+    { content: "Last", priority: "low", status: "completed" },
+  ] });
+});
