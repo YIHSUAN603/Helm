@@ -844,6 +844,9 @@ mod tests {
                 ("user.email", "test@example.invalid"),
                 ("commit.gpgSign", "false"),
                 ("core.hooksPath", "no-test-hooks"),
+                // Windows runners set core.autocrlf=true globally; checkouts would
+                // then write CRLF and byte-exact content assertions would fail.
+                ("core.autocrlf", "false"),
             ] {
                 checked_git(&repo.0, &["config", key, value]).unwrap();
             }
