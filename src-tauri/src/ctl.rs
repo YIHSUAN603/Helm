@@ -117,6 +117,12 @@ impl CtlState {
         Ok(token)
     }
 
+    /// 登記一組事先產生好的 token（取代該 id 原有的那組）。給「子行程成功啟動後
+    /// 才登記」的呼叫端用：spawn 失敗時舊行程的 token 仍然有效（見 acp.rs）。
+    pub(crate) fn register_token(&self, session_id: &str, token: &str) {
+        lock(&self.inner.tokens).insert(session_id.to_string(), token.to_string());
+    }
+
     /// 只有目前登記的 token 和傳入的相同時才移除。同一個 session id 重新 spawn
     /// 之後，舊 PTY 的讀取執行緒才結束；若無條件移除，就會把新 PTY 的 token 刪掉，
     /// 新終端機裡的 helm-ctl 從此全部回 unauthorized。

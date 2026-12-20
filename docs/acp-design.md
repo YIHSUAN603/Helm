@@ -130,10 +130,11 @@ spawn 子行程（piped stdio）          client.ts   JSON-RPC 收發、request 
 - `acp_spawn(id, command, args, cwd, env, on_line: Channel<String>)`：以 piped stdio 啟動；`on_line` 每次傳一行（不含 `\n`）。**單行上限 16 MiB**，超過就丟棄該行並送一則診斷事件（避免惡意或失控的 agent 把記憶體吃光）。
 - `acp_write(id, line)`：拒絕含 `\n` 的字串，再加上 `\n` 寫入。
 - `acp_kill(id)`：終止**整個行程樹**——adapter 底下還有 `claude`／`codex` 子行程。Unix 以獨立的行程群組啟動（`process_group(0)`）再 `killpg`；Windows 以 `taskkill /T /F /PID`（§8 決定 11）。
-- 結束時 emit `acp://exit/<id>`，同樣以 **generation** 區分同一個 id 的前後兩代（StrictMode 重掛、重新啟動），理由同 `pty.rs` 的 `Registry`。
-- env：套用 recipe env → 擋 `RESERVED_ENV_KEYS` → 注入 `HELM_CTL_TOKEN` 並把 `helm-ctl` 目錄加到 PATH 最前面（讓 ACP agent 也能當主控，§7）。**不注入** `HELM_SESSION_ID`／`HELM_EVENT_*`：ACP 已是權威來源，hook 再送一份只會重複（§8 待決定 2）。
+- 結束時在**同一條 Channel** 送 `{type:"exit"}`（排在最後一行之後，前端不會在處理完輸出前看到結束），同樣以 **generation** 區分同一個 id 的前後兩代（StrictMode 重掛、重新啟動），理由同 `pty.rs` 的 `Registry`；generation 判斷與送出在同一次持鎖內完成。
+- env：套用 recipe env → 擋 `RESERVED_ENV_KEYS` → 注入 `HELM_CTL_TOKEN` 與 `HELM_EVENT_PORT`（helm-ctl CLI 需要兩者才能連線），並把 `helm-ctl` 目錄加到 PATH 最前面（讓 ACP agent 也能當主控，§7）。**不注入** `HELM_SESSION_ID`／`HELM_EVENT_TOKEN`：ACP 已是權威來源，hook 再送一份只會重複；沒有 token 的 hook 轉發會被 hook server 丟棄（§8 決定 6）。
+- 行程收尾：leader 自己結束（或崩潰）後，在送出 exit、結束這一代之前，把行程群組裡剩下的成員也收掉（探測群組 → `SIGTERM` → grace → `SIGKILL`），不留孤兒——registry 項目移除後 `acp_kill` 就找不到它們了。
 
-**PATH 問題（macOS 必須處理）**：PTY session 透過 shell 啟動指令，所以找得到 `npm -g` 裝的執行檔；GUI app 直接 spawn 時 PATH 只有系統預設，`claude-agent-acp` 會找不到。作法：以使用者的 login shell 執行（`$SHELL -l -c 'exec "$0" "$@"' <command> <args...>`），參數以 argv 傳遞、不拼字串，避免 shell injection。Windows 上 npm 全域指令是 `.cmd` shim，要經 `cmd.exe /d /s /c` 啟動或先解析成實際的 `node` 指令；兩個平台的解析都寫成純函式並以 cargo test 鎖住。
+**PATH 問題（macOS 必須處理）**：PTY session 透過 shell 啟動指令，所以找得到 `npm -g` 裝的執行檔；GUI app 直接 spawn 時 PATH 只有系統預設，`claude-agent-acp` 會找不到。作法：**PATH 探測**——以使用者的 shell 跑一次**互動式 login shell**（`-i -l -c`，同 VS Code 解析 shell 環境的作法：nvm 這類只寫在 `.zshrc`／`.bashrc` 的 PATH，非互動的 `-l` 讀不到，而 npm 全域安裝的 adapter 通常就在那裡），用 `printf` 把 `$PATH` 印在 `__HELM_PATH_BEGIN__`／`__HELM_PATH_END__` 兩個標記之間（stdin 為 null、stderr 丟棄、逾時 5 秒；以 `setsid` 開新的 session、不帶控制終端機，免得互動式 shell 在 Helm 從終端機啟動時為了搶前景而停住），只取標記之間的內容，rc／profile 印的其他東西全部丟掉；agent 本身則以這個 PATH **直接** spawn。不經 shell 執行 agent 有三個好處：profile 的輸出不會混進 ACP 的 stdout（例如沒有換行的提示會黏在第一則 JSON-RPC 回覆前面）；`helm-ctl` 目錄在 env 裡前置，`path_helper` 沒有機會重排；也沒有引號與 injection 的問題。探測結果在 app 生命週期內快取（啟動時在背景先跑一次），失敗時退回繼承的 PATH。Windows 的 GUI app 本來就繼承完整的使用者 PATH，不探測；npm 全域指令是 `.cmd` shim，要經 `cmd.exe /d /s /c` 啟動。PATH 標記的解析與 Windows 的命令解析都寫成純函式並以 cargo test 鎖住。
 
 ### 4.3 前端資料模型
 
@@ -264,7 +265,7 @@ acp?: {
 3. Rust 只做行程與分框，協定在前端。
 4. 快照以選填欄位擴充，不提高版本。
 5. **型別來源**：自己寫最小的 decoder（與 `decodeOsc7501` 同風格，不新增依賴）。官方 `schema.json` 不放進 repo；測試以依規格手寫的固定樣本鎖住欄位名稱。
-6. **不注入 hook 環境變數**（`HELM_SESSION_ID`／`HELM_EVENT_*`）：ACP 已涵蓋，hook 再送一份只會重複。實測發現有 ACP 沒給、hook 才有的資料時再議。Helm 自己若是從 Helm 終端機啟動（開發時），繼承來的這幾個變數也要在 spawn 時移除。
+6. **不注入 hook 環境變數**（`HELM_SESSION_ID`／`HELM_EVENT_TOKEN`）：ACP 已涵蓋，hook 再送一份只會重複；agent 的 hook 轉發因為沒有 token 而被 hook server 丟棄，這是刻意的。實測發現有 ACP 沒給、hook 才有的資料時再議。`HELM_EVENT_PORT` 是例外：helm-ctl CLI 以 `HELM_EVENT_PORT` + `HELM_CTL_TOKEN` 連線，所以**只在注入 `HELM_CTL_TOKEN` 時一起注入**。Helm 自己若是從 Helm 終端機啟動（開發時），繼承來的這四個變數（含 `HELM_CTL_TOKEN`）一律先在 spawn 時移除。
 7. **markdown**：P0 不引入 markdown 套件。agent 訊息以純文字顯示（保留換行、等寬的程式碼區塊以 ``` 偵測後用 `<pre>` 呈現），React 預設跳脫，不可能執行 HTML。是否引入套件等 P0 實際使用後再評估。
 8. **ACP pane 不附帶終端機**：需要時用分割開一個 PTY pane。
 9. **認證**：P0 只顯示指引（例如「請先在終端機執行 `claude /login`」）；`authenticate` 與 `auth.terminal` 等 P1 實測各 adapter 後再決定。
@@ -299,9 +300,9 @@ acp?: {
 | command | 參數 | 回傳 |
 |---|---|---|
 | `acp_spawn` | `options: AcpSpawnOptions`、`onMessage: Channel<AcpMessage>` | `Result<(), String>` |
-| `acp_write` | `id: String`、`line: String`（含 `\n` 或 `\r` 時拒絕） | `Result<(), String>` |
+| `acp_write` | `id: String`、`line: String`（含 `\n` 或 `\r` 時拒絕） | `Result<(), String>`：只排進該行程的寫入佇列、不阻塞（實際寫入在每個行程自己的寫入執行緒，保持順序）；尚未寫入的資料超過 32 MiB、或 stdin 已關閉時回錯誤 |
 | `acp_kill` | `id: String`（不存在時視為成功） | `Result<(), String>` |
-| `acp_stderr` | `id: String` | `Result<String, String>`：最近 ≤64 KiB 的 stderr（lossy UTF-8），不存在時為空字串 |
+| `acp_stderr` | `id: String` | `Result<String, String>`：最近 ≤64 KiB 的 stderr（lossy UTF-8），不存在時為空字串。行程結束後仍可讀，直到 `acp_kill` 或同一個 id 重新 spawn（所以關閉 pane 時要呼叫 `acp_kill`） |
 
 ```ts
 interface AcpSpawnOptions {
@@ -315,11 +316,14 @@ interface AcpSpawnOptions {
 type AcpMessage =
   | { type: "line"; line: string }      // stdout 的一行，不含行尾的 \n（\r\n 的 \r 也去掉）
   | { type: "overflow"; bytes: number } // 單行超過 16 MiB 被丟棄
+  | { type: "exit"; code: number | null } // 行程結束（被 signal 終止時為 null）
 ```
 
-- event `acp://exit/<id>`，payload `{ code: number | null }`；只有仍是最新 generation 的行程結束時才 emit。
-- spawn：Unix 經 login shell 啟動（`<shell> -l -c 'exec "$0" "$@"' <command> <args...>`，shell 取 `$SHELL`，不是 sh／bash／zsh／dash／ksh 家族時退回 `/bin/zsh`（macOS）或 `/bin/sh`）；Windows 解析到 `.cmd`／`.bat` 時經 `cmd.exe /d /s /c`，且參數含 `& | < > ^ % "` 或換行時拒絕啟動。這兩個解析都是純函式並有 cargo test。
-- env 順序：移除繼承來的 `HELM_SESSION_ID`／`HELM_EVENT_PORT`／`HELM_EVENT_TOKEN`／`HELM_CTL_TOKEN` → 套用 recipe env（濾掉保留 key）→ `ctl` 為真且 hook server 有 port 時注入新的 `HELM_CTL_TOKEN` 並把 `helm-ctl` 目錄加到 PATH 最前面；行程結束時以 `unregister_if` 註銷。
+- **exit 走同一條 Channel**（不另發 event）：`{type:"exit"}` 一定排在最後一行之後，前端處理完最後的輸出才會看到結束。只有仍是最新 generation 的行程結束時才送；generation 判斷與送出在同一次持鎖內完成，同一個 id 重新 spawn 不會和舊一代的 exit 交錯。
+- cwd：`cwd` 缺省為 home；相對路徑先以 Helm 的工作目錄轉成絕對路徑，解析命令與 `current_dir` 用同一個值。
+- spawn：agent 一律**直接** spawn（不經 shell）。Unix 的 PATH 來自互動式 login shell 探測（§4.2）：`<shell> -i -l -c "printf '__HELM_PATH_BEGIN__%s__HELM_PATH_END__' \"$PATH\""`，shell 取 `$SHELL`，不是 sh／bash／zsh／dash／ksh 家族時退回 `/bin/zsh`（macOS）或 `/bin/sh`；stdin 為 null、stderr 丟棄、在新的 session 執行（`setsid`，沒有控制終端機）、逾時 5 秒，只取標記之間的內容，結果在 app 生命週期內快取，失敗時用繼承的 PATH。Windows 解析到 `.cmd`／`.bat` 時經 `cmd.exe /d /s /c`，且參數含 `& | < > ^ % "` 或換行時拒絕啟動；帶路徑的相對命令與 PATH 裡的相對項目以有效 cwd 為基準解析。標記解析與 Windows 解析都是純函式並有 cargo test。
+- env 順序：移除繼承來的 `HELM_SESSION_ID`／`HELM_EVENT_PORT`／`HELM_EVENT_TOKEN`／`HELM_CTL_TOKEN` → PATH 換成探測到的 login shell PATH（Unix，探測成功時）→ 套用 recipe env（濾掉保留 key）→ `ctl` 為真且 hook server 有 port 時注入新的 `HELM_CTL_TOKEN` **與 `HELM_EVENT_PORT`**，並把 `helm-ctl` 目錄加到最後的 PATH 最前面。**不注入** `HELM_SESSION_ID`／`HELM_EVENT_TOKEN`（§8 決定 6）。新 token **在子行程成功啟動之後才登記**——同一個 id 重新 spawn 失敗時，舊 agent 的 token 仍然有效；行程結束時以 `unregister_if` 註銷。
+- kill：終止整個行程樹。Unix 先 `SIGTERM` 行程群組，grace（2 秒）內探測群組（`killpg(pgid, 0)`），屆時仍有成員就 `SIGKILL`——看群組而不是 leader，因為 leader 退出後，忽略 `SIGTERM` 的 helper 仍可能留在群組裡。leader 自己結束時，同樣的收尾在送出 exit 之前執行（所以 exit 最多晚 grace 送出）。Windows 以 `taskkill /T /F /PID`；leader 自己結束後子孫可能殘留（§8 決定 11）。
 
 ### 11.2 前端 IPC（`src/ipc/acp.ts`）
 
@@ -328,8 +332,9 @@ acpSpawn(options: AcpSpawnOptions, onMessage: (msg: AcpMessage) => void): Promis
 acpWrite(id: string, line: string): Promise<void>
 acpKill(id: string): Promise<void>
 acpStderr(id: string): Promise<string>
-onAcpExit(id: string, callback: (code: number | null) => void): Promise<UnlistenFn>
 ```
+
+行程結束不另外訂閱：`onMessage` 會收到 `{ type: "exit", code }`，而且它一定是該行程的最後一則訊息。
 
 ### 11.3 前端協定核心（`src/acp/`，純函式，node-tested）
 

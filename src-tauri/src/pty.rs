@@ -37,13 +37,13 @@ struct PtySession {
 /// 屬於自己的那一筆。
 ///
 /// 泛型 S 只為了讓這份判斷能脫離真正的 PTY 做單元測試。
-struct Registry<S> {
+pub(crate) struct Registry<S> {
     /// id → (generation, session)。
     sessions: HashMap<String, (u64, S)>,
     /// id → 最近一次 spawn 的 generation。被 pty_kill 移出 sessions 之後仍保留，
     /// 讓被 kill 的那一代的讀取執行緒照舊 emit exit（前端行為不變）；由那一代的
     /// 讀取執行緒結束時移除，所以不會無限累積。
-    latest: HashMap<String, u64>,
+    pub(crate) latest: HashMap<String, u64>,
     next_generation: u64,
 }
 
@@ -59,17 +59,17 @@ impl<S> Default for Registry<S> {
 
 /// 讀取執行緒結束時該做的事。
 #[derive(Debug, PartialEq)]
-struct ReaderExit<S> {
+pub(crate) struct ReaderExit<S> {
     /// 仍在表裡、屬於這一代的 session：交給呼叫端回收。
-    reap: Option<S>,
+    pub(crate) reap: Option<S>,
     /// 是否 emit `pty://exit/<id>`：只有這一代仍是該 id 最新的一代時才 emit。
-    emit_exit: bool,
+    pub(crate) emit_exit: bool,
 }
 
 impl<S> Registry<S> {
     /// 登記新 session，回傳它的 generation 與被取代的舊 session（若有）。
     /// 舊 session 必須由呼叫端回收，否則舊 shell 會變成沒人管的孤兒行程。
-    fn insert(&mut self, id: &str, session: S) -> (u64, Option<S>) {
+    pub(crate) fn insert(&mut self, id: &str, session: S) -> (u64, Option<S>) {
         self.next_generation += 1;
         let generation = self.next_generation;
         self.latest.insert(id.to_string(), generation);
@@ -80,17 +80,17 @@ impl<S> Registry<S> {
         (generation, replaced)
     }
 
-    fn get(&self, id: &str) -> Option<&S> {
+    pub(crate) fn get(&self, id: &str) -> Option<&S> {
         self.sessions.get(id).map(|(_, s)| s)
     }
 
     /// pty_kill：移出表外，但保留 latest，讓這一代的讀取執行緒仍會 emit exit。
-    fn remove(&mut self, id: &str) -> Option<S> {
+    pub(crate) fn remove(&mut self, id: &str) -> Option<S> {
         self.sessions.remove(id).map(|(_, s)| s)
     }
 
     /// 第 `generation` 代的讀取執行緒結束。
-    fn on_reader_exit(&mut self, id: &str, generation: u64) -> ReaderExit<S> {
+    pub(crate) fn on_reader_exit(&mut self, id: &str, generation: u64) -> ReaderExit<S> {
         let reap = match self.sessions.get(id) {
             Some((g, _)) if *g == generation => self.sessions.remove(id).map(|(_, s)| s),
             _ => None,
@@ -154,7 +154,7 @@ const RESERVED_ENV_KEYS: [&str; 5] = [
 
 /// key 是否為 Helm 保留。Windows 的環境變數區塊不分大小寫，故該平台以
 /// 不分大小寫比對 —— 否則 `helm_session_id` 會繞過檢查再覆蓋掉真正的那個。
-fn is_reserved_env_key(key: &str) -> bool {
+pub(crate) fn is_reserved_env_key(key: &str) -> bool {
     if cfg!(windows) {
         RESERVED_ENV_KEYS
             .iter()
@@ -167,7 +167,7 @@ fn is_reserved_env_key(key: &str) -> bool {
 /// 環境變數 key 的合法字元集（與前端 isValidEnvKey 相同）。
 /// 帶 `=` 或空白的 key 在任何 shell 都無法 export，擋在這裡而不是讓它
 /// 在子行程裡無聲失敗。
-fn is_valid_env_key(key: &str) -> bool {
+pub(crate) fn is_valid_env_key(key: &str) -> bool {
     let mut chars = key.chars();
     match chars.next() {
         Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
