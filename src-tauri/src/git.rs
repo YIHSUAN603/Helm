@@ -1317,6 +1317,8 @@ mod tests {
             &[
                 "clone",
                 "--quiet",
+                "--branch",
+                "main",
                 remote.0.to_str().unwrap(),
                 other.0.to_str().unwrap(),
             ],

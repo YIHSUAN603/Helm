@@ -43,6 +43,8 @@ KEYBOARD_GIT = r"""
       staged.clear();
     }
     export async function gitSwitchBranch() {}
+    export async function gitPush() {}
+    export async function gitPull() {}
 """
 
 
@@ -205,6 +207,8 @@ def main() -> int:
               if (branch === 'blocked') throw new Error('Local changes would be overwritten');
               projectBranch = branch;
             }
+            export async function gitPush() {}
+            export async function gitPull() {}
         """)
         boot(page)
         toggle = page.locator(".tb-git")
