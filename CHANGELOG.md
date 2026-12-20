@@ -4,6 +4,27 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.27.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.27.0) - 2026-12-20
+
+### Added
+
+- The Git panel lets you pick a worktree, switch branches, stage or unstage individual files and commit, and it can be resized by dragging its edge. Changes now come from the Space's Git working tree, so manual edits and untracked files can also be opened as diffs.
+- Every Git panel action works from the keyboard. `s` / `u` / `-` stage, unstage or toggle the focused file, `{` / `}` jump between sections, `c` / `w` / `b` focus the commit message, worktree and branch pickers, `o` opens the worktree in a Space, and `R` / `F5` refresh. `⌘/Ctrl+Enter` commits, and `Esc` steps back from the commit message to the file list, then closes the panel.
+- The diff viewer is fully keyboard driven: scroll with `j` / `k`, `Space` / `PageUp` and `g` / `G`, jump between hunks with `n` / `p` and between files with `[` / `]`, and stage or unstage the current file with `s` / `u`.
+- The command palette gains Git commands for refreshing, committing, choosing a worktree or branch, and opening a worktree in a Space.
+
+### Changed
+
+- Restored terminals now show a read-only snapshot of the previous screen, including full-screen agents and colors. Select **Open shell** to start a fresh shell there; nothing is run or resumed automatically.
+- `Ctrl+A f` opens the Git panel, focuses it if it is already open, or closes it and returns to the terminal if it already has focus. Opening the panel focuses the first file.
+- The status bar merges agent status into a cross-Space list of terminals, tucks usage details, update actions and the notification count into the toolbar, and hides the Git change count when there are no changes.
+- Quitting from the app menu and installing an update now save your layout and screens first.
+
+### Fixed
+
+- Closing a diff returns focus to the file you were viewing instead of the top of the panel.
+- Moving to another file with `[` / `]` after staging inside the diff no longer compares it against the wrong section.
+
 ## [0.26.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.26.1) - 2026-12-19
 
 ### Added
