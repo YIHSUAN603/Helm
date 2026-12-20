@@ -4,6 +4,16 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.28.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.28.0) - 2026-12-20
+
+### Added
+
+- The Git panel can pull and push the current branch. It shows how far the branch is ahead of or behind its upstream; **Pull** only fast-forwards and reports an error instead of merging or rebasing when the branch has diverged, and **Push** never forces — a branch without an upstream is published to `origin` (or the only remote) and starts tracking it. Use `p` / `P` in the panel or the command palette.
+
+### Changed
+
+- Restored terminals start a fresh shell right away, with the previous history replayed into the scrollback, replacing the read-only snapshot from 0.27.0. Terminals where an agent was still running when Helm closed resume it automatically with the CLI's own resume command (`claude --resume` / `codex resume`); terminals that had already returned to the shell just open the shell. The first restart after upgrading does not resume agents, because older saves don't record whether one was running.
+
 ## [0.27.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.27.0) - 2026-12-20
 
 ### Added
