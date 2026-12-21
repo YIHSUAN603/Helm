@@ -4,9 +4,9 @@ A terminal that watches your AI coding agents for you.
 
 ## What Helm does
 
-Helm is a desktop terminal app. Each tab is a real shell session — but when
-you run an AI coding agent like Claude Code or Codex in one, Helm watches
-its output and tells you what it's doing: thinking, running a tool, waiting
+Helm is a desktop terminal app. Run an AI coding agent like Claude Code or
+Codex in a shell, or open an ACP conversation with a compatible adapter.
+Helm tracks what the agent is doing: thinking, running a tool, waiting
 for your approval, done, or stuck on an error. Pending approvals, running
 cost, and files an agent has changed are all surfaced in one place, so you
 can run several agents side by side without babysitting each terminal
@@ -15,16 +15,13 @@ individually.
 ## Everything stays on your machine
 
 Helm has no account, no sign-in, and no server of its own — there is nothing
-to register for, and it works with the network off. It figures out what your
-agents are doing by reading the terminal output already on your screen, so
-your commands, your output, your file diffs, and your usage numbers are never
-sent anywhere. There is no telemetry, no analytics, and no crash reporting.
+to register for. Helm reads terminal output or local ACP messages to track
+agent activity. There is no telemetry, no analytics, and no crash reporting.
 Its own window is locked down by a content-security policy that permits no
 remote host at all, and its fonts and assets are bundled rather than fetched
 from a CDN.
 
-Being precise rather than absolute, three things do touch the network, and
-none of them carry your data:
+Helm uses these network connections:
 
 - **The update check** — at startup Helm asks GitHub Releases whether a newer
   version exists. That is one request for a small version file. It only
@@ -35,8 +32,10 @@ none of them carry your data:
   on `127.0.0.1` on a random port picked at startup, and the CLI's own hook
   processes POST their JSON to it. That traffic never leaves your machine and
   the listener is not reachable from your network.
-- **Links you click** — clicking an `http`/`https` URL in terminal output
-  hands it to your system browser. Helm does not fetch it itself.
+- **Git sync** — pulling and pushing run Git against the configured remote.
+  Pushing sends commits to that remote.
+- **Links you click** — clicking an `http`/`https` URL in terminal output or
+  an ACP conversation opens it in your system browser.
 
 The agent CLIs you run are a separate matter: Claude Code and Codex talk to
 their own providers' APIs and need their own accounts. That is the CLI doing
@@ -91,16 +90,17 @@ below.
 
 ## Getting started
 
-1. Helm opens with one empty session ready to go.
-2. Click **+** next to a workspace to start a new session, and choose what
-   to launch: **Claude Code**, **Codex**, **Shell** (a plain terminal, no
-   agent detection), or any custom agent you've added.
-3. Use it like a normal terminal — everything you type goes straight to the
-   real shell.
-4. When the agent needs your input, Helm shows an **approval prompt**
-   automatically with **Approve**/**Reject** buttons (or the shortcuts
-   `Ctrl+A y` / `Ctrl+A N`) — no need to switch to that tab and read its
-   output yourself.
+1. Helm opens with one shell when there is no saved workspace to restore.
+2. Use the **+ Terminal** launcher menu in the current Space to choose
+   **Shell**, **Claude Code**, **Codex**, or a custom launcher. You can also
+   start a supported agent directly from a shell and Helm will detect it.
+3. Choose **Claude Code (ACP)** or **Codex (ACP)** to open a conversation pane.
+   Install `claude-agent-acp` or `codex-acp`, respectively, and make sure the
+   adapter is on your `PATH`. Press `Enter` to send a message and
+  `Shift+Enter` for a new line. Terminal search and dropping files to insert
+  a path are available in shell panes.
+4. When an agent asks for approval, Helm shows the approval panel. ACP panes
+   also show the options provided by the adapter in the conversation.
 
 ## Organizing sessions
 
@@ -130,11 +130,16 @@ Each session shows a status dot (thinking, running, awaiting approval, done,
 error — or idle/running/exited for a plain shell). Switching back to a project
 restores the last terminal you viewed there.
 
-Helm remembers Space names and folders between launches.
-Enable **Restore sessions and split layout** in Settings to reopen your
-sessions. If a workspace's folder isn't reachable (an external drive that
-isn't mounted, a project you moved), its path is shown struck through and
-new sessions there start in your home directory instead.
+Helm remembers Space names and folders between launches. Enable **Restore
+sessions and split layout** in Settings to reopen your sessions. Restored
+terminal panes open a fresh shell, and **Restore each pane's screen contents**
+replays saved output into the terminal history. If a supported terminal agent
+was still running when Helm closed, Helm attempts to resume its conversation
+in the original working directory. Restored ACP panes show **Start agent**,
+which opens a new conversation with the saved launcher settings.
+
+If a Space's folder is unavailable, Helm shows its path struck through and
+starts new shells there in your home directory.
 
 ## Split groups
 
@@ -167,13 +172,12 @@ fullscreen.
   instead.
 - **Cost and tokens** — the toolbar shows the active session's running cost
   and input/output token counts, plus a workspace-wide total (Σ).
-- **Changed files** — click the toolbar's file-count button (or
-  `Ctrl+A f`) to see every file an agent has touched in the current
-  workspace, grouped by session. **Click any file to see its diff** — what
-  changed against the last commit, right inside Helm, so reviewing an
-  agent's work doesn't mean switching to another tool. Use `[` and `]` to
-  step through the files, and `Esc` to close. It's strictly read-only:
-  Helm never stages, commits, or edits anything.
+- **Git panel** — click the Git button in the toolbar or press `Ctrl+A f`.
+  The panel shows changes in the selected worktree, including manual edits
+  and untracked files. Select a file to open its diff. Use `[` and `]` to
+  step through files and `Esc` to close the diff. The panel supports staging,
+  unstaging, committing, switching branches, fast-forward pulls, and pushes.
+  Agent-reported files also appear in a separate section grouped by session.
 
 ## Agent integrations (optional, recommended)
 
@@ -211,18 +215,18 @@ skip this — approvals just take a moment longer to detect.
 Helm never rewrites a statusline you wrote yourself, so if
 `~/.claude/settings.json` already has a `statusLine`, Settings shows
 *Custom statusline exists; integrate manually* instead of an Install
-button. Adding the forwarding takes three lines at the front of your own
-command:
+button. Add this forwarding to the start of your own command.
 
 ```sh
 input=$(cat)
-[ -z "$HELM_EVENT_PORT" ] || printf '%s' "$input" | curl -s -m 2 -X POST \
-  "http://127.0.0.1:$HELM_EVENT_PORT/hook?session=$HELM_SESSION_ID&source=claude-code-statusline" \
-  --data-binary @- >/dev/null 2>&1
+if [ -n "$HELM_EVENT_PORT" ] && [ -n "$HELM_SESSION_ID" ] && [ -n "$HELM_EVENT_TOKEN" ]; then
+  printf '%s' "$input" | curl -s -m 2 -X POST \
+    -H "X-Helm-Token: $HELM_EVENT_TOKEN" \
+    "http://127.0.0.1:$HELM_EVENT_PORT/hook?session=$HELM_SESSION_ID&source=claude-code-statusline" \
+    --data-binary @- >/dev/null 2>&1
+fi
 # ...your existing statusline, reading $input instead of stdin
 ```
-
-Four things matter:
 
 - **Read stdin once.** `input=$(cat)` up front, then use `$input` for both
   the forwarding and your own formatting — a second `cat` gets nothing.
@@ -232,13 +236,15 @@ Four things matter:
 - **Keep `source=claude-code-statusline` exactly.** Statusline payloads
   carry no event name, so that string is how Helm tells them apart from
   hook events.
+- **Include `X-Helm-Token`.** Helm authenticates the request with the
+  `HELM_EVENT_TOKEN` supplied to the terminal session.
 - **Stay quiet and bounded.** `-s -m 2` and `>/dev/null` — this runs on
   every repaint, so it must not block, and anything it prints would land in
   your status line.
 
-`HELM_EVENT_PORT` and `HELM_SESSION_ID` are injected into each of Helm's
-PTYs and inherited by the CLI, so the `[ -z … ] ||` guard makes the same
-statusline work unchanged in iTerm, VS Code, or a plain terminal.
+Helm supplies these environment variables to its shell sessions. The guard
+skips forwarding when any of them is missing, so the same statusline can
+run in other terminals.
 
 Settings will keep reporting the statusline as custom rather than
 installed — that check looks for Helm's own script path, not for the
@@ -432,8 +438,9 @@ required, just describes how to recognize the tool and its states.
 
 Prefer to run Helm from source, or contribute to it?
 
-**Prerequisites:** [Node.js](https://nodejs.org/) >= 22.6 (see `.nvmrc`),
-[Rust](https://www.rust-lang.org/tools/install) (stable), and Tauri's
+Use [Node.js](https://nodejs.org/) 22.13 or newer in the 22.x series (see
+`.nvmrc`), or Node.js 24 or newer. You also need
+[Rust](https://www.rust-lang.org/tools/install) (stable) and Tauri's
 platform dependencies (see the
 [Tauri prerequisites guide](https://v2.tauri.app/start/prerequisites/)).
 

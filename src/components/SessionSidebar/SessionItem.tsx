@@ -5,7 +5,8 @@
 // Memoized: projected session refs (sidebarProjection) are stable for
 // untouched sessions and cluster info arrives as primitives, so one session's
 // state tick re-renders only its own row.
-import { memo } from "react";
+import { memo, useCallback, useSyncExternalStore } from "react";
+import { getAcpView, subscribeAcp } from "../../acp/runtime";
 import { useSessionStore } from "../../store/sessions";
 import { useUiStore } from "../../store/ui";
 import type { SidebarSession } from "../../store/sidebarProjection";
@@ -44,6 +45,15 @@ export const SessionItem = memo(function SessionItem({
   listRef,
 }: SessionItemProps) {
   const t = useT();
+  const isAcp = s.acpAgentId !== undefined;
+  const subscribePhase = useCallback((listener: () => void) =>
+    isAcp ? subscribeAcp(s.id, listener) : () => {}, [isAcp, s.id]);
+  const acpPhase = useSyncExternalStore(subscribePhase, () => isAcp ? getAcpView(s.id).phase : undefined);
+  const approvalRequired = isAcp && Boolean(s.pendingApproval);
+  let acpStatus = "ACP";
+  if (approvalRequired) acpStatus = t("acp.approval");
+  else if (s.status === "exited") acpStatus = t("sidebar.agentDisconnected");
+  else if (acpPhase === "starting") acpStatus = t("acp.phase.starting");
   // Drag transport comes from the provider rather than dataTransfer; see
   // dragContext.tsx for why HTML5 DnD cannot be used here.
   const { active, startDrag } = useSidebarDragContext();
@@ -216,8 +226,13 @@ export const SessionItem = memo(function SessionItem({
            and the clipped part is the informative half) and the rename hint
            live in the hover card, SessionPeek. */
         <>
-          {s.acpAgentId !== undefined && <AgentMark agentId={s.acpAgentId} />}
+          {isAcp && <AgentMark agentId={s.acpAgentId} />}
           <span className="session-name">{s.title}</span>
+          {isAcp && (
+            <span className="sidebar-mode" data-alert={approvalRequired || undefined}>
+              {acpStatus}
+            </span>
+          )}
         </>
       )}
       {!confirming && (

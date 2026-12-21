@@ -526,3 +526,34 @@
   color: var(--muted);
   font-size: 10.5px;
 }
+
+.sidebar-launcher-menu button[role="menuitem"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sidebar-launcher-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.sidebar-launcher-label > span:last-child {
+  overflow-wrap: anywhere;
+}
+
+.sidebar-mode {
+  flex: none;
+  font-size: 0.72em;
+  letter-spacing: 0.035em;
+  opacity: 0.75;
+}
+
+.sidebar-mode[data-alert="true"] {
+  color: var(--c-yellow);
+  font-weight: 600;
+  opacity: 1;
+}

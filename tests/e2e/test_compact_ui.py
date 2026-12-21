@@ -33,8 +33,11 @@ def main() -> int:
         expect(page.locator(".session-item")).to_have_count(2)
         launcher = page.get_by_role("button", name="選擇終端類型")
         launcher.click()
-        expect(page.get_by_role("menuitem")).to_have_text([
-            "Shell", "Claude Code", "Codex", "Claude Code (ACP)", "Codex (ACP)",
+        expect(page.get_by_role("menuitem").locator(".sidebar-launcher-label")).to_have_text([
+            "Shell", "Claude Code", "Codex", "Claude Code", "Codex",
+        ])
+        expect(page.get_by_role("menuitem").locator(".sidebar-mode")).to_have_text([
+            "終端", "終端", "終端", "ACP", "ACP",
         ])
         expect(page.get_by_role("menuitem", name="Shell")).to_be_focused()
         page.keyboard.press("End")

@@ -1,6 +1,6 @@
 # Helm ACP 整合設計稿（Agent Client Protocol）
 
-> 狀態：P0 已實作 · 最後更新 2026-12-20
+> 狀態：P0 與 `/model` 已實作。ACP 歷史接續、斜線補全、檔案拖放和 `helm-ctl cancel` 仍在規劃中。
 
 讓 Helm 成為 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）的 **client**：除了現有的「PTY + 被動掃描」session，再多一種「ACP session」——Helm 以子行程啟動支援 ACP 的 agent，透過 stdio 上的 JSON-RPC 直接收到結構化的訊息、工具呼叫、diff 與審批請求，不必從畫面猜狀態。
 
@@ -79,8 +79,8 @@
 | `tool_call` | `toolCallId`、`title`、`kind`、`status`、`content`、`locations`、`rawInput` | 工具卡片、狀態燈、變更檔案 |
 | `tool_call_update` | 除 `toolCallId` 外皆選填；`content` 整個取代 | 同上 |
 | `plan` | `entries[] { content, priority, status }` | 提醒卡的「進度」（`Session.tasks`） |
-| `available_commands_update` | `availableCommands[] { name, description, input? }` | 輸入框的 `/` 補全；執行方式是把 `/cmd args` 當一般 prompt 送出 |
-| `current_mode_update`／`config_option_update` | | mode／model 選單 |
+| `available_commands_update` | `availableCommands[] { name, description, input? }` | 目前保存於對話狀態，供 P1 的 `/` 補全使用 |
+| `current_mode_update`／`config_option_update` | | `/model` 讀取 `configOptions` 的模型與推理強度。模式選單列於 P1。 |
 | `usage_update` | `used`、`size`、`cost?: { amount, currency }` | 工具列 context 與費用 |
 | `session_info_update` | | 標題（受 `titleLocked` 約束） |
 
@@ -218,22 +218,22 @@ acp?: {
 
 `Pane` 依 `session.kind` 渲染 `Terminal` 或 `AcpView`；版面樹只算幾何，不受影響，ACP pane 可以和 PTY pane 放在同一個分割群組。
 
-- 對話紀錄：使用者訊息、agent 訊息（P0 為純文字加程式碼區塊，§8 決定 7）、可收合的 thought、工具卡片（標題、kind 圖示、狀態、diff 預覽、終端輸出以純文字顯示並去除控制序列）。
-- 輸入框：Enter 送出、Shift+Enter 換行、`/` 補全 `availableCommands`、拖放檔案插入 `resource_link`（取代 PTY 的「貼上路徑」）。這一輪進行中時輸入框停用（v1 沒有 prompt 佇列）。
-- 取消：`Esc`（輸入框為空時）或 `Ctrl+C` → `session/cancel`。
-- 頂端選單：`configOptions` 裡 `category` 為 `mode`／`model` 的項目；agent 只提供舊式 `modes` 時退回 `session/set_mode`。
-- **鍵盤分層**：輸入框是真正的 textarea，`isTextEntry` 會讓 `Ctrl+A` 前綴失效——但 ACP pane 的輸入框等同終端機，前綴必須能用。作法比照 xterm helper textarea：在 `KeyTargetLike` 增加 `inAgentInput`（`closest("[data-agent-input]")`），`isTextEntry` 遇到它回 `false`。這條規則要寫進 CLAUDE.md 的鍵盤分層說明。
+- 對話紀錄包含使用者訊息、支援 Markdown 的 agent 回覆、可收合的思考內容，以及可展開檢視輸出或 diff 的工具卡片。
+- 輸入框以 Enter 送出、Shift+Enter 換行。一輪進行中時停用輸入框。`availableCommands` 補全和拖放檔案插入 `resource_link` 列於 P1。
+- 處理中的一輪可用 `Esc`（輸入框為空時）或 `Ctrl+C`（沒有選取文字時）送出 `session/cancel`。
+- `/model` 開啟 Helm 的設定選單，可變更 adapter 透過 `configOptions` 提供的模型和推理強度。一般模式切換與舊式 `modes` 的 `session/set_mode` 後備路徑列於 P1。
+- **鍵盤分層**：`isTextEntry` 將帶有 `data-agent-input` 的 ACP 輸入框視為終端輸入區，保留 `Ctrl+A` 前綴。一般文字欄位維持原生編輯快捷鍵。
 
 ## 6. 持久化與重啟
 
 - 快照新增選填的 `kind` 和 `acp`。ACP 啟動規格快照含 `command`、`args`、選填的 `env` 與上一個 `sessionId`。舊快照缺少 `kind` 時視為 PTY，沿用現有的 `SNAPSHOT_VERSION`。
-- 對話紀錄不由 Helm 保存——agent 的 session 才是真相，Helm 存一份會變成「看起來還原了但其實沒有」，正是 CLAUDE.md 持久化原則要避免的。
-- P0 還原 ACP pane 時顯示「啟動代理程式」。點擊後使用快照的啟動規格建立新對話。
+- Helm 保存啟動規格和 adapter 回傳的 session ID。對話歷史仍由 agent 管理。
+- 目前還原 ACP pane 時顯示「啟動代理程式」。點擊後使用快照的啟動規格呼叫 `session/new` 建立新對話。
 - P1 接續規劃會依 capabilities 選擇：
   1. `loadSession` → `session/load`，agent 重播歷史，對話視圖完整恢復；
   2. 只有 `resume` → `session/resume`，對話視圖顯示「已接續，先前內容未重播」；
   3. 都沒有 → 開新 session，並在視圖頂端說明無法接續。
-- 重播期間收到的 `session/update` 不觸發通知（避免重啟就噴一堆「完成」）：`runtime.ts` 以「`session/load` 回應之前」為重播期。
+- P1 規劃以 `session/load` 回應為重播結束的界線。重播期間的 `session/update` 會更新畫面，並略過桌面通知。
 
 ## 7. helm-ctl
 
@@ -242,14 +242,14 @@ acp?: {
 | 指令 | ACP session 的行為 |
 |---|---|
 | `new --launcher <acp launcher>` | 建立 ACP session |
-| `new --prompt` | `session/new` 回應後直接送 `session/prompt`，**不必等 OSC 7501 的 idle**——Codex 也能用了 |
+| `new --prompt` | adapter 完成 `session/new` 且窗格就緒後送出 `session/prompt`。Codex ACP 適用這條路徑，Codex 的 PTY 模式仍需要 OSC 7501 的就緒訊號。 |
 | `send` | 改送 `session/prompt`；`--paste`／`--enter` 忽略。這一輪進行中回 `invalid_state`（v1 沒有佇列，不能像 PTY 一樣把字打進去排隊） |
 | `send` 到 `waiting` 的 target | 同樣回 `invalid_state`——ACP 的審批只能走 `approve`／`reject`，不存在「用 Enter 選中預設選項」的繞道 |
 | `wait`、`approve`、`reject`、`close --tree` | 不變（都建立在 store 的狀態上） |
 
 `PublicSession` 增加 `kind`。`toPublicSession` 的白名單其餘不變。
 
-### 7.2 新增 `cancel <target>`（控制類）
+### 7.2 規劃中的 `cancel <target>`（P1）
 
 送 `session/cancel`。PTY session 回 `bad_request`（PTY 的取消要靠具名按鍵 `keys`，屬 §12.4 ⑤）。
 
@@ -269,7 +269,7 @@ acp?: {
 4. 快照以選填欄位擴充，不提高版本。
 5. **型別來源**：自己寫最小的 decoder（與 `decodeOsc7501` 同風格，不新增依賴）。官方 `schema.json` 不放進 repo；測試以依規格手寫的固定樣本鎖住欄位名稱。
 6. **不注入 hook 環境變數**（`HELM_SESSION_ID`／`HELM_EVENT_TOKEN`）：ACP 已涵蓋，hook 再送一份只會重複；agent 的 hook 轉發因為沒有 token 而被 hook server 丟棄，這是刻意的。實測發現有 ACP 沒給、hook 才有的資料時再議。`HELM_EVENT_PORT` 是例外：helm-ctl CLI 以 `HELM_EVENT_PORT` + `HELM_CTL_TOKEN` 連線，所以**只在注入 `HELM_CTL_TOKEN` 時一起注入**。Helm 自己若是從 Helm 終端機啟動（開發時），繼承來的這四個變數（含 `HELM_CTL_TOKEN`）一律先在 spawn 時移除。
-7. **markdown**：P0 不引入 markdown 套件。agent 訊息以純文字顯示（保留換行、等寬的程式碼區塊以 ``` 偵測後用 `<pre>` 呈現），React 預設跳脫，不可能執行 HTML。是否引入套件等 P0 實際使用後再評估。
+7. **Markdown**：原始 P0 採純文字。現行介面透過 `react-markdown` 顯示 agent 回覆，原始 HTML 保留為文字，圖片連結只呈現替代文字。
 8. **ACP pane 不附帶終端機**：需要時用分割開一個 PTY pane。
 9. **認證**：P0 只顯示指引（例如「請先在終端機執行 `claude /login`」）；`authenticate` 與 `auth.terminal` 等 P1 實測各 adapter 後再決定。
 10. **v2**：凍結後再評估。v2 的 `session/prompt` 只回 `messageId`，turn 結束改由 `state_update` 表示，`stateMap.ts` 要多一個輸入來源；因為 v1 已不宣告 fs／terminal，v2 的移除對 Helm 幾乎沒有影響。
@@ -280,7 +280,8 @@ acp?: {
 | 階段 | 內容 | 完成時能驗證的事 |
 |---|---|---|
 | P0 | Claude Code／Codex launcher、ACP 對話與取消、權限審批、用量、提醒卡、變更檔案、啟動規格快照、helm-ctl `new --prompt`／`send` | ACP agent 可接收 prompt，並由 ApprovalPanel 回覆明確的選項 |
-| P1 | Gemini launcher、mode／model 選單、斜線補全、檔案拖放、`session/load` 接續、helm-ctl `cancel` | 重啟後可接續對話 |
+| 已補上的介面功能 | Markdown 回覆、`/model` 模型與推理強度選單 | adapter 提供選項時，可從 ACP 窗格切換模型和推理強度 |
+| P1 | Gemini launcher、權限模式選單、斜線補全、檔案拖放、`session/load` 接續、helm-ctl `cancel` | 重啟後可接續對話 |
 | P2 | `send --wait --reply`（§7.3）、子 agent 顯示（`subagent_update`）、v2 opt-in | 主控可取得 worker 的結構化結果 |
 
 測試策略：
@@ -302,7 +303,7 @@ acp?: {
 
 | command | 參數 | 回傳 |
 |---|---|---|
-| `acp_spawn` | `options: AcpSpawnOptions`、`onMessage: Channel<AcpMessage>` | `Result<(), String>` |
+| `acp_spawn` | `options: AcpSpawnOptions`、`onMessage: Channel<AcpMessage>` | `Result<(), AcpSpawnError>`。錯誤包含 `kind`（`commandNotFound` 或 `spawnFailed`）與 `message`。 |
 | `acp_write` | `id: String`、`line: String`（含 `\n` 或 `\r` 時拒絕） | `Result<(), String>`：只排進該行程的寫入佇列、不阻塞（實際寫入在每個行程自己的寫入執行緒，保持順序）；尚未寫入的資料超過 32 MiB、或 stdin 已關閉時回錯誤 |
 | `acp_kill` | `id: String`（不存在時視為成功） | `Result<(), String>` |
 | `acp_stderr` | `id: String` | `Result<String, String>`：最近 ≤64 KiB 的 stderr（lossy UTF-8），不存在時為空字串。行程結束後仍可讀，直到 `acp_kill` 或同一個 id 重新 spawn（所以關閉 pane 時要呼叫 `acp_kill`） |

@@ -6,7 +6,7 @@ Helm is a Tauri 2 desktop terminal: React 19 and TypeScript provide the UI, whil
 
 ## Build, Test, and Development Commands
 
-- `npm install` installs JavaScript dependencies (Node 22.6+).
+- `npm install` installs JavaScript dependencies (Node 22.13+ within 22.x, or Node 24+).
 - `npm run tauri dev` starts the desktop app; use this for PTY and native integration work.
 - `npm run dev` runs Vite only for UI iteration.
 - `npm run build` type-checks and produces the frontend bundle in `dist/`.

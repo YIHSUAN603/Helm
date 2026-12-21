@@ -15,9 +15,12 @@ window.__acpSpawns = [];
 window.__acpWrites = [];
 window.__acpKilled = [];
 export async function acpSpawn(options, receive) {
+  window.__acpSpawns.push(options);
+  if (options.command === window.__missingAcpCommand) {
+    throw { kind: "commandNotFound", message: "系統找不到指定的檔案。" };
+  }
   const deliver = (msg) => receive({ type: "line", line: JSON.stringify({ jsonrpc: "2.0", ...msg }) });
   processes.set(options.id, { deliver, turn: 0, command: options.command });
-  window.__acpSpawns.push(options);
 }
 export async function acpKill(id) {
   processes.delete(id);
@@ -49,7 +52,11 @@ export async function acpWrite(id, line) {
         : [{ value: "high", name: "High" }] },
   ];
   if (request.method === "session/new") {
-    reply({ sessionId, configOptions: process.command === "shared-acp" ? [] : configOptions() });
+    if (process.command === window.__authAcpCommand) {
+      deliver({ id: request.id, error: { code: -32000, message: "Authentication required" } });
+    } else {
+      reply({ sessionId, configOptions: process.command === "shared-acp" ? [] : configOptions() });
+    }
   }
   if (request.method === "session/set_config_option") {
     const { configId, value } = request.params;
@@ -68,6 +75,10 @@ export async function acpWrite(id, line) {
   }
   if (request.method === "session/prompt") {
     process.prompt = request.id;
+    if (request.params.prompt[0].text === "Check working status") {
+      window.__finishAcpTurn = () => reply({ stopReason: "end_turn" });
+      return;
+    }
     const toolCall = {
       toolCallId: "edit-" + (++process.turn), title: "Edit sample.txt", kind: "edit",
       status: "pending", rawInput: { path: "/repo/sample.txt" },
@@ -93,8 +104,9 @@ export async function acpWrite(id, line) {
       });
       update({
         sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: "The sample is updated." },
+        content: { type: "text", text: "The sample is **updated**." },
       });
+      update({ sessionUpdate: "usage_update", used: 25, size: 100 });
     }
     const stopReason = request.result.outcome.outcome === "cancelled" ? "cancelled" : "end_turn";
     deliver({ id: process.prompt, result: { stopReason } });
@@ -144,15 +156,24 @@ def main():
         claude_launcher = page.get_by_role("menuitem", name="Claude Code (ACP)", exact=True)
         expect(claude_launcher.locator(claude_mark)).to_be_visible()
         expect(page.get_by_role("menuitem", name="Codex (ACP)", exact=True).locator(codex_mark)).to_be_visible()
-        expect(page.get_by_role("menuitem", name="Claude Code", exact=True).locator(claude_mark)).to_have_count(0)
+        expect(page.get_by_role("menuitem", name="Claude Code", exact=True).locator(claude_mark)).to_be_visible()
+        expect(claude_launcher.locator(".sidebar-mode")).to_have_text("ACP")
         claude_launcher.click()
         prompt = page.locator('.pane[data-active="true"] [data-agent-input]')
         expect(prompt).to_be_enabled()
         header = page.locator('.pane[data-active="true"] .acp-header')
         transcript = page.locator('.pane[data-active="true"] .acp-transcript')
+        connection = header.locator(".acp-connection > summary")
         expect(header.get_by_text("Claude Code", exact=True)).to_be_visible()
+        expect(header.get_by_text("claude-agent-acp", exact=True)).to_be_hidden()
+        connection.click()
         expect(header.get_by_text("claude-agent-acp", exact=True)).to_be_visible()
+        connection.click()
         expect(header.locator(claude_mark)).to_be_visible()
+        expect(page.locator('.pane[data-active="true"] .acp-compose-mark')).to_have_text("›")
+        expect(page.locator('.pane[data-active="true"] .acp-context')).to_have_count(0)
+        expect(page.locator('.pane[data-active="true"] .acp-model')).to_have_text("Sample model High")
+        expect(page.locator('.pane[data-active="true"] .acp-cwd')).to_have_text("/repo")
         r.eq("an empty transcript is skipped when tabbing", transcript.evaluate("element => element.tabIndex"), -1)
         expect(header.locator(".acp-status")).to_have_attribute("data-state", "ready")
         target = page.evaluate("window.__acpSpawns[0].id")
@@ -207,6 +228,7 @@ def main():
         expect(page.get_by_text("Preparing the edit.", exact=True)).to_be_visible()
         expect(header.get_by_text("Claude Code", exact=True)).to_be_visible()
         expect(header.locator(".acp-status")).to_have_attribute("data-state", "approval")
+        expect(page.locator(f'.session-item[data-session-id="{target}"] .sidebar-mode')).to_have_text("等待核准")
         pane = page.locator('.pane[data-active="true"]')
         cancel = pane.locator(".acp-composer").get_by_role("button")
         expect(cancel).to_be_focused()
@@ -215,10 +237,6 @@ def main():
           element.style.width = "264px";
           element.style.height = "175px";
         }""")
-        adapter = header.get_by_text("claude-agent-acp", exact=True)
-        r.check("the adapter name fits in a short split", adapter.evaluate(
-            "element => element.scrollWidth <= element.clientWidth",
-        ))
         for button in [
             pane.locator(".acp-permission").get_by_role("button", name="Allow this edit"),
             cancel,
@@ -235,9 +253,6 @@ def main():
         status_label = header.locator(".acp-status-label")
         r.check("a tall narrow split retains readable status text", status_label.evaluate(
             "element => element.getBoundingClientRect().width > 1",
-        ))
-        r.check("a tall narrow split can wrap the adapter name", adapter.evaluate(
-            "element => element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight",
         ))
         pane.evaluate("element => { element.style.height = '455px'; }")
         history_height = transcript.evaluate("""element => {
@@ -266,9 +281,22 @@ def main():
             expect(reply).to_have_css("font-size", f"{size}px")
             expect(header.locator(".acp-status")).to_have_css("font-size", f"{size * .85:g}px")
         page.locator(".settings-close").click()
+        expect(pane.locator(".acp-markdown strong")).to_have_text("updated")
+        tool = pane.locator('details.acp-tool[data-status="completed"]')
+        expect(tool.locator(".acp-diff pre")).to_be_hidden()
+        tool.locator("summary").first.click()
+        expect(tool.locator(".acp-diff pre")).to_be_visible()
+        expect(tool.locator(".acp-diff pre")).to_have_text("Hello")
         replies = pane.locator(".acp-agent")
-        expect(replies.first.locator(claude_mark)).to_be_visible()
-        expect(replies.last.locator(claude_mark)).to_have_count(0)
+        expect(pane.locator(".acp-user .acp-message-mark")).to_have_text("›")
+        r.check("the user prompt fills the transcript width", pane.locator(".acp-user").evaluate("""element => {
+          const bounds = element.getBoundingClientRect();
+          const viewport = element.closest('.acp-transcript').getBoundingClientRect();
+          return bounds.left - viewport.left < 8 && bounds.width > viewport.width * .95;
+        }"""))
+        expect(replies.first.locator(".acp-message-mark")).to_have_text("•")
+        expect(replies.last.locator(".acp-message-mark")).to_be_empty()
+        expect(pane.locator(".acp-context")).to_contain_text("75%")
         outcomes = "() => window.__acpWrites.filter(x => x.result?.outcome).map(x => x.result.outcome)"
         r.eq("ApprovalPanel chooses allow_once", page.evaluate(outcomes), [{"outcome": "selected", "optionId": "permit"}])
         state = ctl("get", {"target": target})["result"]["session"]["state"]
@@ -287,6 +315,13 @@ def main():
           (await import('/src/store/ui.ts')).useUiStore.getState().diffTarget.path"""), "/repo/sample.txt")
         page.keyboard.press("Escape")
         page.locator(".tb-git").click()
+
+        prompt.fill("Check working status")
+        prompt.press("Enter")
+        expect(pane.locator(".acp-working")).to_contain_text("Esc 中斷")
+        page.evaluate("window.__finishAcpTurn()")
+        expect(pane.locator(".acp-working")).to_have_count(0)
+        expect(prompt).to_be_focused()
 
         r.check("ctl send accepts a ready ACP session", ctl("send", {
             "target": target, "text": "second turn", "paste": True, "enter": True,
@@ -337,7 +372,9 @@ def main():
           x.method === "session/prompt" && x.params.prompt[0].text === "first prompt")""", arg=new_target)
         r.eq("first prompt is sent after ACP handshake", ctl("get", {"target": new_target})["result"]["session"]["firstMessage"], "sent")
         expect(header.get_by_text("Codex", exact=True)).to_be_visible()
+        connection.click()
         expect(header.get_by_text("codex-acp", exact=True)).to_be_visible()
+        connection.click()
         expect(header.locator(codex_mark)).to_be_visible()
         expect(page.locator(f'.session-item[data-session-id="{new_target}"]').locator(codex_mark)).to_be_visible()
 
@@ -352,7 +389,9 @@ def main():
         }""")
         page.wait_for_function("typeof window.__finishAcpHandshake === 'function'")
         expect(header.get_by_text("Local Review Agent", exact=True)).to_be_visible()
+        connection.click()
         expect(header.get_by_text("shared-acp", exact=True)).to_be_visible()
+        connection.click()
         status = header.locator(".acp-status")
         expect(status).to_have_attribute("data-state", "starting")
         page.evaluate("""async () => {
@@ -368,6 +407,34 @@ def main():
         expect(picker.get_by_role("status")).to_have_text("這個代理程式未提供模型或推理強度設定。")
         picker.get_by_role("button", name="完成").click()
         expect(prompt).to_be_focused()
+
+        ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+        active_pane = page.locator('.pane[data-active="true"]')
+        retry = active_pane.get_by_role("button", name="重試連線")
+        page.evaluate("window.__missingAcpCommand = 'codex-acp'")
+        failed = ctl("new", {"launcher": "Codex (ACP)", "focus": True})["result"]["id"]
+        expect(active_pane.get_by_role("alert")).to_have_text("找不到 ACP 指令：codex-acp")
+        copy_install = active_pane.get_by_role("button", name="複製安裝指令")
+        copy_install.click()
+        expect(active_pane.get_by_role("button", name="已複製")).to_be_visible()
+        r.eq("the install button copies the Codex command", page.evaluate("navigator.clipboard.readText()"),
+             "npm install -g @agentclientprotocol/codex-acp")
+        active_pane.get_by_text("錯誤詳情").click()
+        expect(active_pane.get_by_text("系統找不到指定的檔案。")).to_be_visible()
+        page.evaluate("window.__missingAcpCommand = undefined")
+        retry.click()
+        expect(prompt).to_be_enabled()
+        expect(prompt).to_be_focused()
+        expect(active_pane.get_by_role("alert")).to_have_count(0)
+        r.eq("retry starts the same Helm session", page.evaluate(
+            "id => window.__acpSpawns.filter(options => options.id === id).length", failed), 2)
+
+        page.evaluate("window.__authAcpCommand = 'claude-agent-acp'")
+        r.check("ctl opens an ACP session that requires sign-in", ctl(
+            "new", {"launcher": "Claude Code (ACP)", "focus": True})["ok"])
+        expect(active_pane.get_by_text("請先用代理程式的 CLI 登入。")).to_be_visible()
+        expect(copy_install).to_have_count(0)
+        expect(retry).to_be_enabled()
         ctx.close()
         browser.close()
     return r.report("ACP session")

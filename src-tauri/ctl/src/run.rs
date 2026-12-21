@@ -36,7 +36,8 @@ const PROMPT_WAIT_MARGIN_MS: u64 = 10_000;
 const MIN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// `new --prompt` 開好 session、但第一句沒送出時印到 stderr 的提醒。
-pub const FIRST_MESSAGE_NOT_SENT: &str = "helm-ctl: warning: the first message was not sent; the agent did not report ready in time (only agents that send OSC 7501 status, such as Claude Code, are supported)\n";
+pub const FIRST_MESSAGE_NOT_SENT: &str =
+    "helm-ctl: warning: the first message was not sent; check whether the agent is ready to accept input\n";
 
 /// 不在 Helm 終端機裡時的訊息。給人看的輸出一律英文（理由見 `output::human_error_message`）。
 pub const NOT_IN_HELM: &str = "must be run inside a Helm terminal";
@@ -615,8 +616,8 @@ pub fn help_text() -> String {
          \x20           --all: every one has matched; a closed child counts only for finished/exit)\n\
          --tree    close the session and everything it created, leaves first, the caller last\n\
          --command run CMD instead of a launcher\n\
-         --prompt  send TEXT (bracketed paste + Enter) once the agent reports ready via\n\
-         \x20         OSC 7501 (Claude Code); new --json then reports firstMessageSent\n\
+         --prompt  send TEXT when the agent is ready (OSC 7501 in a terminal, or\n\
+         \x20         session/new for ACP). new --json reports firstMessageSent\n\
          <cond>    done | error | finished | waiting | idle | exit | prompted\n\
          --json    print stable JSON output; scripts should use this (every command accepts it)\n\
          send -    read the text to send from stdin; put text starting with - after --\n\

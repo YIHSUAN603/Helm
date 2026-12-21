@@ -740,7 +740,7 @@ struct Started {
 
 /// 以 piped stdio 啟動子行程（不依賴 Tauri，整合測試直接呼叫）。
 /// Unix 放進自己的行程群組，kill 才能 killpg 整棵樹；Windows 不開主控台視窗。
-fn start(launch: &Launch, cwd: Option<&str>, env: &EnvPlan) -> Result<Started, String> {
+fn start(launch: &Launch, cwd: Option<&str>, env: &EnvPlan) -> std::io::Result<Started> {
     let mut cmd = Command::new(&launch.program);
     cmd.args(&launch.args);
     #[cfg(windows)]
@@ -768,7 +768,7 @@ fn start(launch: &Launch, cwd: Option<&str>, env: &EnvPlan) -> Result<Started, S
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let mut child = cmd.spawn()?;
     match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
         (Some(stdin), Some(stdout), Some(stderr)) => Ok(Started {
             child,
@@ -779,7 +779,7 @@ fn start(launch: &Launch, cwd: Option<&str>, env: &EnvPlan) -> Result<Started, S
         _ => {
             let _ = child.kill();
             let _ = child.wait();
-            Err("spawn failed: missing stdio pipe".to_string())
+            Err(std::io::Error::other("missing stdio pipe"))
         }
     }
 }
@@ -1013,6 +1013,27 @@ fn finish_generation<S>(
     exit.reap
 }
 
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", content = "message", rename_all = "camelCase")]
+pub enum AcpSpawnError {
+    CommandNotFound(String),
+    SpawnFailed(String),
+}
+
+impl AcpSpawnError {
+    fn from_io(error: std::io::Error, cwd: Option<&str>) -> Self {
+        let message = format!("spawn failed: {error}");
+        // A nonexistent working directory can also surface as NotFound.
+        if error.kind() == std::io::ErrorKind::NotFound
+            && cwd.is_none_or(|dir| Path::new(dir).is_dir())
+        {
+            Self::CommandNotFound(message)
+        } else {
+            Self::SpawnFailed(message)
+        }
+    }
+}
+
 /// 啟動 ACP agent。stdout 的每一行經 `on_message` 送出，行程結束時在同一條
 /// Channel 送 `{type:"exit"}`（只有仍是最新一代時）。
 #[tauri::command]
@@ -1021,9 +1042,11 @@ pub fn acp_spawn(
     state: State<'_, AcpManager>,
     options: AcpSpawnOptions,
     on_message: Channel<AcpMessage>,
-) -> Result<(), String> {
+) -> Result<(), AcpSpawnError> {
     if options.command.trim().is_empty() {
-        return Err("acp command is empty".to_string());
+        return Err(AcpSpawnError::SpawnFailed(
+            "acp command is empty".to_string(),
+        ));
     }
     // helm-ctl：與 pty_spawn 相同，hook server 沒有 port 時不給 token。
     // token 先產生、等子行程成功啟動才登記：同一個 id 重新 spawn 失敗（例如 cwd
@@ -1053,13 +1076,15 @@ pub fn acp_spawn(
         dirs_home(),
         std::env::current_dir().ok().as_deref(),
     );
-    let launch = platform_launch(&options.command, &options.args, &env, cwd.as_deref())?;
+    let launch = platform_launch(&options.command, &options.args, &env, cwd.as_deref())
+        .map_err(AcpSpawnError::SpawnFailed)?;
     let Started {
         child,
         stdin,
         stdout,
         stderr,
-    } = start(&launch, cwd.as_deref(), &env)?;
+    } = start(&launch, cwd.as_deref(), &env)
+        .map_err(|error| AcpSpawnError::from_io(error, cwd.as_deref()))?;
     if let Some(token) = &ctl_token {
         ctl.register_token(&options.id, token);
     }
@@ -1152,6 +1177,21 @@ pub fn acp_stderr(state: State<'_, AcpManager>, id: String) -> Result<String, St
 mod tests {
     use super::*;
     use crate::pty::ReaderExit;
+
+    #[test]
+    fn spawn_error_distinguishes_missing_command_from_invalid_cwd() {
+        let missing = || std::io::Error::from(std::io::ErrorKind::NotFound);
+        let cwd = std::env::current_dir().unwrap();
+        let error = AcpSpawnError::from_io(missing(), cwd.to_str());
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["kind"],
+            "commandNotFound"
+        );
+
+        let invalid_cwd = cwd.join("Cargo.toml");
+        let error = AcpSpawnError::from_io(missing(), invalid_cwd.to_str());
+        assert!(matches!(error, AcpSpawnError::SpawnFailed(_)));
+    }
 
     fn split(max: usize, chunks: &[&[u8]]) -> Vec<AcpMessage> {
         let mut out = Vec::new();

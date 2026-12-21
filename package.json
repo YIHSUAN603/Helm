@@ -17,7 +17,7 @@
     "lint": "eslint ."
   },
   "engines": {
-    "node": ">=22.6"
+    "node": "^22.13.0 || >=24"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
@@ -33,6 +33,8 @@
     "@xterm/xterm": "^5.5.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "zustand": "^5.0.14"
   },
   "devDependencies": {

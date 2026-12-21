@@ -9,7 +9,8 @@ interface SidebarMenuItem {
   label: string;
   onSelect: () => void;
   danger?: boolean;
-  acpAgentId?: string | null;
+  mode?: string;
+  agentId?: string | null;
 }
 
 interface SidebarMenuProps {
@@ -108,11 +109,12 @@ export function SidebarMenu({
       </button>
       {open && (
         <div ref={menuRef} id={id} role="menu" className={`sidebar-menu-options ${menuClass}`} aria-label={label}>
-          {items.map(({ id, label, onSelect, danger, acpAgentId }) => (
+          {items.map(({ id, label, onSelect, danger, agentId, mode }) => (
             <button
               key={id}
               type="button"
               role="menuitem"
+              aria-label={mode ? label : undefined}
               tabIndex={-1}
               data-danger={danger || undefined}
               onClick={() => {
@@ -120,9 +122,13 @@ export function SidebarMenu({
                 onSelect();
               }}
             >
-              {acpAgentId !== undefined ? (
-                <span className="agent-mark-label"><AgentMark agentId={acpAgentId} /><span>{label}</span></span>
-              ) : label}
+              {mode ? <>
+                <span className="sidebar-launcher-label">
+                  {agentId !== undefined && <AgentMark agentId={agentId} />}
+                  <span>{mode === "ACP" ? label.replace(/ \(ACP\)$/, "") : label}</span>
+                </span>
+                <span className="sidebar-mode">{mode}</span>
+              </> : label}
             </button>
           ))}
         </div>

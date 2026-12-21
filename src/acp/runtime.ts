@@ -22,16 +22,21 @@ interface AcpNotice {
 interface PermissionView {
   title: string;
   summary: string;
+  details: string;
+  locations: readonly string[];
   options: readonly PermissionOption[];
 }
 
 interface AcpViewState {
   phase: "idle" | "starting" | "ready" | "exited";
   busy: boolean;
+  canRetry?: boolean;
   configPending?: boolean;
   configError?: string;
+  turnStartedAt?: number;
   transcript: Transcript;
   notices: readonly AcpNotice[];
+  cwd?: string;
   permission?: PermissionView;
 }
 
@@ -85,7 +90,8 @@ function syncTurn(controller: Controller, event: TurnEvent): void {
   const permission = controller.permissions[0]?.view;
   const busy = controller.turn.phase === "running";
   if (controller.view.busy !== busy || controller.view.permission !== permission) {
-    publish(controller, { busy, permission });
+    const turnStartedAt = busy ? controller.view.turnStartedAt ?? Date.now() : undefined;
+    publish(controller, { busy, permission, turnStartedAt });
   }
   const store = useSessionStore.getState();
   const state = deriveAcpAgentState(controller.turn);
@@ -136,12 +142,15 @@ function requestPermission(
   const title = cleanAcpText(request.toolCall.title ?? "") || request.toolCall.toolCallId;
   const rawInput = request.toolCall.rawInput;
   const input = cleanAcpText(typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput) ?? "");
-  const summary = truncateDisplayText(input ? title + "\n" + input : title, 480);
+  const locations = (request.toolCall.locations ?? []).slice(0, 16).map(({ path, line }) =>
+    truncateDisplayText(cleanAcpText(line === undefined ? path : `${path}:${line}`), 1_000),
+  );
+  const summary = truncateDisplayText([title, input || locations[0]].filter(Boolean).join("\n"), 480);
   return new Promise((resolvePermission) => {
     const abort = () => pending.finish(CANCELLED);
     const pending: PendingPermission = {
       promptId: crypto.randomUUID(),
-      view: { title, summary, options: request.options },
+      view: { title, summary, details: truncateDisplayText(input, 3_000), locations, options: request.options },
       finish(outcome) {
         signal.removeEventListener("abort", abort);
         const wasFirst = controller.permissions[0] === pending;
@@ -166,26 +175,31 @@ async function endProcess(controller: Controller, error: unknown): Promise<void>
   const { id } = controller;
   if (controllers.get(id) !== controller || controller.view.phase === "exited") return;
   const starting = controller.view.phase === "starting";
+  const spawnError = starting && typeof error === "object" && error !== null && "kind" in error &&
+    "message" in error ? error : undefined;
+  const message = typeof spawnError?.message === "string" ? spawnError.message : String(error);
+  const missingCommand = spawnError?.kind === "commandNotFound";
   const store = useSessionStore.getState();
   if (shouldMarkInterrupted(controller.turn)) store.markInterrupted(id);
   controller.turn = reduceTurn(controller.turn, { type: "process-exited" });
-  publish(controller, { phase: "exited", busy: false, configPending: false, permission: undefined });
-  controller.client.dispose(String(error));
+  publish(controller, {
+    phase: "exited", busy: false, configPending: false, permission: undefined, turnStartedAt: undefined,
+  });
+  controller.client.dispose(message);
   store.clearApproval(id);
   store.setStatus(id, "exited");
   store.setAgentRunning(id, false);
   const stderr = await acpStderr(id).catch(() => "");
   if (controllers.get(id) !== controller) return;
-  const details = cleanAcpText([String(error), ...stderr.trim().split("\n").slice(-8)].join("\n")).trim();
-  let hint: string | undefined;
-  if (/not found|no such file|could not find|os error 2/i.test(details)) hint = "acp.hintInstall";
-  if (/authenticat|unauthori[sz]ed|not logged in|sign in|login required/i.test(details)) hint = "acp.hintAuth";
+  const details = cleanAcpText([message, ...stderr.trim().split("\n").slice(-8)].join("\n")).trim();
+  const needsAuth = /authenticat|unauthori[sz]ed|not logged in|sign in|login required/i.test(details);
   notice(controller, {
     key: starting ? "acp.startError" : "acp.processError",
     detail: truncateDisplayText(details, 3_000),
-    hint,
+    hint: missingCommand ? "acp.hintInstall" : needsAuth ? "acp.hintAuth" : undefined,
   });
   await acpKill(id).catch(() => {});
+  if (starting && controllers.get(id) === controller) publish(controller, { canRetry: true });
 }
 
 async function launch(controller: Controller): Promise<void> {
@@ -198,6 +212,7 @@ async function launch(controller: Controller): Promise<void> {
     const dir = session.cwd ?? await homeDir();
     const cwd = await isAbsolute(dir) ? dir : await resolve(dir);
     if (controllers.get(id) !== controller) return;
+    publish(controller, { cwd });
     controller.spawning = acpSpawn({ id, command, args, env, cwd, ctl: useSettingsStore.getState().ctlEnabled }, (message) => {
       if (controllers.get(id) !== controller || controller.view.phase === "exited") return;
       switch (message.type) {
@@ -232,10 +247,12 @@ async function launch(controller: Controller): Promise<void> {
   }
 }
 
-export function startAcp(id: string): void {
+export function startAcp(id: string, retry = false): void {
   const store = useSessionStore.getState();
   const session = store.sessions.find((item) => item.id === id);
-  if (controllers.has(id) || session?.kind !== "acp" || !session.acp) return;
+  const existing = controllers.get(id);
+  if (retry ? !existing?.view.canRetry : existing) return;
+  if (session?.kind !== "acp" || !session.acp) return;
   const client = new AcpClient(
     (line) => {
       void acpWrite(id, line).catch((error) => endProcess(controller, error));

@@ -437,10 +437,10 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
 **② `new` 帶指令與第一句任務**
 
 - `--command <指令>`：等同臨時的 launcher，走同一條寫入路徑，與 `--launcher` 互斥。
-- `--prompt <文字>`／`--prompt-file <檔案>`：Helm 偵測到 agent 進入 `idle` 後，以 bracketed paste 送出並按 Enter。這比 hc 把任務放在命令列參數更可靠：不受 shell 引號與長度限制，也不會在 agent 啟動中途送出而遺失。Claude Code 透過 OSC 7501 在啟動時回報 idle；Codex 的就緒訊號（SessionStart hook 或畫面掃描是否足以判定 idle）待實作時確認。
+- `--prompt <文字>`／`--prompt-file <檔案>`：Helm 等 agent 就緒後才送出第一句。在 PTY 中用 bracketed paste 貼上再按 Enter。在 ACP 中，等 adapter 完成 `session/new` 且窗格可接收輸入後送出 `session/prompt`。兩種路徑都支援 `wait --until prompted`。
 - **`new` 請求不等 agent 就緒**（2026-12-18 決定）：Rust 給一般指令的回覆期限只有 5 秒（§11.2），agent 啟動常常更久；改成讓請求長時間占著等待名額也不划算。所以 `new` 立刻回傳，前端另外掛一個「送第一句」的工作，狀態放在 `PublicSession.firstMessage`（`pending` → `sent` 或 `expired`）。CLI 接著用 `wait <id> --until prompted` 長輪詢，最後輸出 `{ id, name, firstMessageSent }`。
-- 就緒只認 OSC 7501 的 `state=idle`（`firstMessage.ts` 的 `isReadyForFirstMessage`）：畫面掃描判斷不出輸入框已經能打字；`blocked`（例如「trust this folder」對話框，被 `states.ignore` 排除、不會變成審批）不算就緒，否則送出的 Enter 會替使用者選掉對話框的預設選項。沒有 7501 的 agent（Codex）目前一律等到逾時；Codex worker 可以先沿用 hc 的做法，把任務放進 `--command` 的參數。
-- 在 `--timeout`（缺省 120 秒，上限 30 分鐘）內沒等到就緒、或 PTY 先結束時為 `expired`，`firstMessageSent: false`。exit code 仍是 0（session 確實開好了），沒有 `--json` 時另在 stderr 印出提醒，由腳本決定要不要通知使用者。
+- 在 PTY 中，就緒訊號是 OSC 7501 的 `state=idle`（`firstMessage.ts` 的 `isReadyForFirstMessage`）。例如 Claude Code 的「trust this folder」回報為 `blocked`，會等使用者處理後再送。Codex 的 PTY 模式若未回報 OSC 7501 會逾時，Codex ACP 則可以透過 `session/new` 就緒。
+- 在 `--timeout`（缺省 120 秒，上限 30 分鐘）內沒等到就緒，或 session 先結束時為 `expired`，`firstMessageSent: false`。exit code 仍是 0（session 確實開好了），沒有 `--json` 時另在 stderr 印出提醒，由腳本決定要不要通知使用者。
 - `send` 的稽核規則同樣適用：只記長度，不記內容。
 
 **③ 父子關係**
