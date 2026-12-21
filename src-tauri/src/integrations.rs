@@ -39,12 +39,7 @@ const TOKEN_MARKER: &str = "HELM_EVENT_TOKEN";
 /// 不裝 PermissionRequest：Claude Code 2.1.351 起的 OSC 7501 blocked 回報已帶
 /// 審批提示（"approve Bash: …"），不必安裝。舊安裝留下的 PermissionRequest
 /// 項目照樣有效，不主動移除。
-const CLAUDE_HOOK_EVENTS: [&str; 4] = [
-    "Stop",
-    "PostToolUse",
-    "SessionStart",
-    "UserPromptSubmit",
-];
+const CLAUDE_HOOK_EVENTS: [&str; 4] = ["Stop", "PostToolUse", "SessionStart", "UserPromptSubmit"];
 
 /// Codex 要接的 hook 事件，用途與 CLAUDE_HOOK_EVENTS 相同（兩邊 payload 欄位一致，
 /// 見前端 agents/hookEvents.ts）。SessionStart 帶的 session_id 是
@@ -323,9 +318,7 @@ pub fn integration_status() -> IntegrationStatus {
     });
     let claude_statusline = statusline_state(&settings);
     // 只讀不寫；讀不到檔或解析失敗都視為未設定（UI 會給可複製的片段）。
-    let codex_table = codex_config_path()
-        .ok()
-        .and_then(|p| read_codex_config(&p));
+    let codex_table = codex_config_path().ok().and_then(|p| read_codex_config(&p));
     let codex_hooks_json = codex_hooks_path().ok().and_then(|p| read_json(&p).ok());
     IntegrationStatus {
         claude_hooks,
