@@ -260,10 +260,43 @@
   padding: 0 var(--acp-gutter) 12px;
 }
 
-.acp-compose-field, .acp-reconnect {
+.acp-compose-content, .acp-compose-field, .acp-reconnect {
   margin-inline: auto;
   max-width: var(--acp-column);
 }
+
+.acp-model-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--acp-surface, var(--app-bg));
+}
+
+.acp-model-picker label {
+  display: grid;
+  flex: 1 1 130px;
+  min-width: 0;
+  gap: 3px;
+}
+
+.acp-model-picker select {
+  width: 100%;
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--term-bg);
+  color: var(--fg);
+  font: inherit;
+}
+
+.acp-model-picker [role="status"], .acp-model-picker [role="alert"] { flex-basis: 100%; }
+.acp-model-picker [role="alert"] { overflow-wrap: anywhere; }
 
 .acp-compose-field {
   display: grid;

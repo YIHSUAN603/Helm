@@ -46,6 +46,7 @@ export class AcpRequestError extends Error {
 }
 
 const CANCELLED: PermissionOutcome = { outcome: "cancelled" };
+const CONFIG_TIMEOUT_MS = 30_000;
 
 export class AcpClient {
   private readonly send: (line: string) => void;
@@ -86,7 +87,7 @@ export class AcpClient {
   }
 
   setConfigOption(sessionId: string, configId: string, value: string | boolean) {
-    return this.request("session/set_config_option", { sessionId, configId, value }, decodeConfigResult);
+    return this.request("session/set_config_option", { sessionId, configId, value }, decodeConfigResult, CONFIG_TIMEOUT_MS);
   }
 
   setMode(sessionId: string, modeId: string) {
@@ -177,18 +178,24 @@ export class AcpClient {
     return pending;
   }
 
-  private async request<T>(method: string, params: object, decode: (value: unknown) => T | null): Promise<T> {
+  private async request<T>(
+    method: string, params: object, decode: (value: unknown) => T | null, timeoutMs?: number,
+  ): Promise<T> {
     if (this.disposed) throw this.disposed;
     const id = this.nextId++;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const result = await new Promise<unknown>((resolve, reject) => {
       this.outgoing.set(id, { resolve, reject });
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(() => this.takeOutgoing(id)?.reject(new Error(`${method} timed out`)), timeoutMs);
+      }
       try {
         this.write({ id, method, params });
       } catch (error) {
         this.outgoing.delete(id);
         reject(error);
       }
-    });
+    }).finally(() => clearTimeout(timer));
     const decoded = decode(result);
     if (decoded === null) throw new Error(`Invalid ACP result for ${method}`);
     return decoded;

@@ -37,7 +37,35 @@ export async function acpWrite(id, line) {
     if (process.command === "shared-acp") window.__finishAcpHandshake = initialized;
     else initialized();
   }
-  if (request.method === "session/new") reply({ sessionId });
+  const configOptions = () => [
+    { id: "model", name: "Model", category: "model", type: "select", currentValue: process.model ?? "sample",
+      options: [{ group: "recommended", name: "Recommended", options: [
+        { value: "sample", name: "Sample model" }, { value: "fast", name: "Fast model" },
+        { value: "unavailable", name: "Unavailable model" },
+      ] }] },
+    { id: "effort", name: "Effort", category: "thought_level", type: "select",
+      currentValue: process.effort ?? "high",
+      options: process.model === "fast" ? [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }]
+        : [{ value: "high", name: "High" }] },
+  ];
+  if (request.method === "session/new") {
+    reply({ sessionId, configOptions: process.command === "shared-acp" ? [] : configOptions() });
+  }
+  if (request.method === "session/set_config_option") {
+    const { configId, value } = request.params;
+    if (value === "unavailable") {
+      deliver({ id: request.id, error: { code: -32602, message: "Model unavailable" } });
+    } else if (configId === "model") {
+      window.__finishModelUpdate = () => {
+        process.model = value;
+        process.effort = "low";
+        reply({ configOptions: configOptions() });
+      };
+    } else if (configId === "effort") {
+      process.effort = value;
+      reply({ configOptions: configOptions() });
+    }
+  }
   if (request.method === "session/prompt") {
     process.prompt = request.id;
     const toolCall = {
@@ -134,6 +162,43 @@ def main():
         r.eq("ACP launches the configured adapter", page.evaluate("window.__acpSpawns[0].command"), "claude-agent-acp")
         r.eq("ACP uses its own pane", page.locator('.pane[data-active="true"] .xterm').count(), 0)
         r.eq("ctl get identifies ACP", ctl("get", {"target": target})["result"]["session"]["kind"], "acp")
+
+        prompt.fill("/model")
+        prompt.press("Enter")
+        picker = page.get_by_role("group", name="模型設定")
+        model = picker.get_by_role("combobox", name="模型", exact=True)
+        effort = picker.get_by_role("combobox", name="推理強度")
+        expect(model).to_be_focused()
+        expect(prompt).to_have_value("")
+        expect(model).to_have_value("sample")
+        expect(effort).to_have_value("high")
+        model.select_option("unavailable")
+        expect(picker.get_by_role("alert")).to_contain_text("Model unavailable")
+        expect(model).to_have_value("sample")
+        model.select_option("fast")
+        expect(model).to_be_disabled()
+        expect(effort).to_be_disabled()
+        r.eq("ctl waits for ACP config before sending", ctl("send", {
+            "target": target, "text": "extra",
+        })["error"]["code"], "invalid_state")
+        page.evaluate("window.__finishModelUpdate()")
+        expect(effort).to_have_value("low")
+        expect(effort.locator('option[value="high"]')).to_have_count(0)
+        effort.select_option("medium")
+        expect(page.locator('.pane[data-active="true"] .acp-model')).to_have_text("Fast model Medium")
+        r.eq("ACP sets model and effort through configuration RPCs", page.evaluate("""() =>
+          window.__acpWrites.filter(x => x.method === 'session/set_config_option').map(x => x.params)
+        """), [
+            {"sessionId": "session-" + target, "configId": "model", "value": "unavailable"},
+            {"sessionId": "session-" + target, "configId": "model", "value": "fast"},
+            {"sessionId": "session-" + target, "configId": "effort", "value": "medium"},
+        ])
+        page.keyboard.press("Escape")
+        expect(picker).to_have_count(0)
+        expect(prompt).to_be_focused()
+        r.eq("/model opens locally without sending any prompt", page.evaluate(
+            "window.__acpWrites.filter(x => x.method === 'session/prompt').length"
+        ), 0)
 
         prompt.fill("Please edit the sample")
         prompt.press("Enter")
@@ -288,6 +353,11 @@ def main():
         page.evaluate("window.__finishAcpHandshake()")
         expect(prompt).to_be_focused()
         expect(header.get_by_text("Local Review Agent", exact=True)).to_be_visible()
+        prompt.fill("/model")
+        prompt.press("Enter")
+        expect(picker.get_by_role("status")).to_have_text("這個代理程式未提供模型或推理強度設定。")
+        picker.get_by_role("button", name="完成").click()
+        expect(prompt).to_be_focused()
         ctx.close()
         browser.close()
     return r.report("ACP session")

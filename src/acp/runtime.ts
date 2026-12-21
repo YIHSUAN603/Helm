@@ -28,6 +28,8 @@ interface PermissionView {
 interface AcpViewState {
   phase: "idle" | "starting" | "ready" | "exited";
   busy: boolean;
+  configPending?: boolean;
+  configError?: string;
   transcript: Transcript;
   notices: readonly AcpNotice[];
   permission?: PermissionView;
@@ -167,7 +169,7 @@ async function endProcess(controller: Controller, error: unknown): Promise<void>
   const store = useSessionStore.getState();
   if (shouldMarkInterrupted(controller.turn)) store.markInterrupted(id);
   controller.turn = reduceTurn(controller.turn, { type: "process-exited" });
-  publish(controller, { phase: "exited", busy: false, permission: undefined });
+  publish(controller, { phase: "exited", busy: false, configPending: false, permission: undefined });
   controller.client.dispose(String(error));
   store.clearApproval(id);
   store.setStatus(id, "exited");
@@ -256,11 +258,35 @@ export function startAcp(id: string): void {
 
 export type AcpSendResult = { ok: true } | { ok: false; reason: "not_ready" | "busy" | "exited" };
 
+export async function setAcpSessionConfig(id: string, configId: string, value: string): Promise<void> {
+  const controller = controllers.get(id);
+  if (controller?.view.phase !== "ready" || !controller.sessionId) return;
+  if (controller.view.busy || controller.view.permission || controller.view.configPending) return;
+  const option = controller.view.transcript.configOptions?.find((item) => item.id === configId);
+  if (option?.type !== "select" || option.currentValue === value) return;
+  if (!option.options.some((item) => "options" in item
+    ? item.options.some((choice) => choice.value === value)
+    : item.value === value)) return;
+
+  publish(controller, { configPending: true, configError: undefined });
+  const isCurrent = () => controllers.get(id) === controller && controller.view.phase === "ready";
+  try {
+    const result = await controller.client.setConfigOption(controller.sessionId, configId, value);
+    if (isCurrent()) {
+      updateSession(controller, { sessionUpdate: "config_option_update", configOptions: result.configOptions });
+    }
+  } catch (error) {
+    if (isCurrent()) publish(controller, { configError: truncateDisplayText(cleanAcpText(String(error)), 1_000) });
+  } finally {
+    if (isCurrent()) publish(controller, { configPending: false });
+  }
+}
+
 export function sendAcpPrompt(id: string, text: string): AcpSendResult {
   const controller = controllers.get(id);
   if (controller?.view.phase === "exited") return { ok: false, reason: "exited" };
   if (controller?.view.phase !== "ready" || !controller.sessionId) return { ok: false, reason: "not_ready" };
-  if (controller.view.busy || controller.view.permission) return { ok: false, reason: "busy" };
+  if (controller.view.busy || controller.view.permission || controller.view.configPending) return { ok: false, reason: "busy" };
   publish(controller, { transcript: appendUserPrompt(controller.view.transcript, cleanAcpText(text)) });
   const store = useSessionStore.getState();
   store.setGoal(id, cleanAcpText(text), Date.now());

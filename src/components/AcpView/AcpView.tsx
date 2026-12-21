@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
 import {
-  cancelAcpTurn, getAcpView, selectAcpPermission, sendAcpPrompt, startAcp, subscribeAcp,
+  cancelAcpTurn, getAcpView, selectAcpPermission, sendAcpPrompt, setAcpSessionConfig, startAcp, subscribeAcp,
 } from "../../acp/runtime";
 import { cleanAcpText } from "../../acp/decode";
 import { getProfile } from "../../agents/registry";
 import type { TranscriptEntry } from "../../acp/transcript";
-import type { ContentBlock } from "../../acp/types";
+import type { ConfigOption, ContentBlock } from "../../acp/types";
+import { handleDismissKey } from "../../focus/focusUtils";
 import { useT } from "../../i18n";
 import { useSessionStore, type Session } from "../../store/sessions";
 import { AgentMark } from "../AgentMark/AgentMark";
@@ -128,6 +129,52 @@ function subscribeOnFrame(id: string, cb: () => void) {
   };
 }
 
+type SelectConfig = Extract<ConfigOption, { type: "select" }>;
+
+function selectedConfigLabel(option: SelectConfig | undefined) {
+  if (!option) return "";
+  const choices = option.options.flatMap((item) => "options" in item ? item.options : [item]);
+  const label = choices.find((choice) => choice.value === option.currentValue)?.name;
+  return cleanAcpText(label ?? option.currentValue).trim();
+}
+
+function ModelPicker({ id, options, disabled, pending, error, onClose }: {
+  id: string;
+  options: SelectConfig[];
+  disabled: boolean;
+  pending?: boolean;
+  error?: string;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const panel = useRef<HTMLDivElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    (panel.current?.querySelector<HTMLSelectElement>("select:enabled") ?? close.current)?.focus();
+  }, []);
+
+  return <div className="acp-model-picker" ref={panel} role="group" aria-label={t("acp.modelPicker")}
+    onKeyDown={(event) => handleDismissKey(event, onClose)}>
+    {options.map((option) => <label key={option.id}>
+      <span>{t(option.category === "model" ? "acp.model" : "acp.reasoningEffort")}</span>
+      <select value={option.currentValue} disabled={disabled} onChange={(event) => {
+        close.current?.focus();
+        void setAcpSessionConfig(id, option.id, event.target.value);
+      }}>
+        {option.options.map((item) => "options" in item
+          ? <optgroup key={item.group} label={item.name}>
+            {item.options.map((choice) => <option key={choice.value} value={choice.value}>{choice.name}</option>)}
+          </optgroup>
+          : <option key={item.value} value={item.value}>{item.name}</option>)}
+      </select>
+    </label>)}
+    {options.length === 0 && <div role="status">{t("acp.modelUnavailable")}</div>}
+    {pending && <div role="status">{t("acp.modelUpdating")}</div>}
+    {error && <div role="alert">{t("acp.modelError")} <span>{error}</span></div>}
+    <button type="button" ref={close} onClick={onClose}>{t("acp.modelDone")}</button>
+  </div>;
+}
+
 export function AcpView({ id, restored, active }: { id: string; restored: boolean; active: boolean }) {
   const t = useT();
   const session = useSessionStore((state) => state.sessions.find((item) => item.id === id));
@@ -136,6 +183,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     () => getAcpView(id),
   );
   const [draft, setDraft] = useState("");
+  const [showModelPicker, setShowModelPicker] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const statusControl = useRef<HTMLDivElement>(null);
@@ -152,6 +200,11 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const statusKey = status === "approval" || status === "running" ? "acp." + status : "acp.phase." + status;
   const statusLabel = t(statusKey);
   const hasHistory = view.transcript.entries.length > 0 || view.notices.length > 0;
+  const config = view.transcript.configOptions?.filter((item): item is SelectConfig => item.type === "select");
+  const modelConfig = config?.find((item) => item.category === "model");
+  const effortConfig = config?.find((item) => item.category === "thought_level");
+  const model = selectedConfigLabel(modelConfig);
+  const effort = selectedConfigLabel(effortConfig);
 
   useEffect(() => {
     if (!restored) startAcp(id);
@@ -186,6 +239,11 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
 
   function submit() {
     if (!draft.trim()) return;
+    if (canSend && draft.trim() === "/model") {
+      setDraft("");
+      setShowModelPicker(true);
+      return;
+    }
     if (sendAcpPrompt(id, draft).ok) setDraft("");
   }
 
@@ -255,28 +313,43 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
           {showStart ? <div className="acp-reconnect"><button
             className="acp-primary" type="button" data-acp-focus onClick={() => startAcp(id)}
           >{t("acp.start")}</button></div> : (
-            <div className="acp-compose-field">
-              <textarea
-                data-agent-input
-                ref={input}
-                aria-label={t("acp.prompt", { agent: agentName })}
-                placeholder={t("acp.prompt", { agent: agentName })}
-                disabled={!canSend}
-                value={draft}
-                rows={2}
-                onChange={(event) => setDraft(event.target.value)}
-              />
-              <div className="acp-compose-actions">
-                {view.busy ? <button
-                  ref={cancel}
-                  data-acp-focus={view.permission ? undefined : ""}
-                  type="button"
-                  onClick={() => cancelAcpTurn(id)}
-                >{t("acp.cancel")}</button> :
-                  <button className="acp-primary" type="submit" disabled={!canSend || !draft.trim()}>
-                    {t("acp.send")}
-                  </button>}
+            <div className="acp-compose-content">
+              {showModelPicker && view.phase === "ready" && <ModelPicker
+                id={id}
+                options={[modelConfig, effortConfig].filter((option) => option !== undefined)}
+                disabled={!canSend || view.configPending === true}
+                pending={view.configPending}
+                error={view.configError}
+                onClose={() => {
+                  setShowModelPicker(false);
+                  input.current?.focus();
+                }}
+              />}
+              <div className="acp-compose-field">
+                <textarea
+                  data-agent-input
+                  ref={input}
+                  aria-label={t("acp.prompt", { agent: agentName })}
+                  placeholder={t("acp.prompt", { agent: agentName })}
+                  disabled={!canSend}
+                  value={draft}
+                  rows={2}
+                  onChange={(event) => setDraft(event.target.value)}
+                />
+                <div className="acp-compose-actions">
+                  {view.busy ? <button
+                    ref={cancel}
+                    data-acp-focus={view.permission ? undefined : ""}
+                    type="button"
+                    onClick={() => cancelAcpTurn(id)}
+                  >{t("acp.cancel")}</button> :
+                    <button className="acp-primary" type="submit" disabled={!canSend || view.configPending || !draft.trim()}>
+                      {t("acp.send")}
+                    </button>}
+                </div>
               </div>
+              {model && <span className="acp-model" title={model}>{model}{effort && " " + effort}</span>}
+              {canSend && (modelConfig || effortConfig) && <div className="acp-meta">{t("acp.modelHint")}</div>}
             </div>
           )}
         </form>
