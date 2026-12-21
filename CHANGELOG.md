@@ -4,6 +4,12 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.28.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.28.1) - 2026-12-21
+
+### Fixed
+
+- On Windows, console windows no longer flash on screen every few seconds. The Git panel's background refresh, which keeps running while the panel is closed, launched each `git` command in a visible console window.
+
 ## [0.28.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.28.0) - 2026-12-20
 
 ### Added
