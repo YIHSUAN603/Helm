@@ -32,7 +32,15 @@ export interface GitWorktree {
 type GitReadFailure = { status: "notARepo" | "noGit" | "error"; message?: string };
 
 export type GitWorktreesResult =
-  | { status: "ok"; currentRoot: string; primaryBranch?: string; worktrees: GitWorktree[]; branches: string[] }
+  | {
+      status: "ok";
+      currentRoot: string;
+      primaryBranch?: string;
+      worktrees: GitWorktree[];
+      branches: string[];
+      remoteBranches: string[];
+      hasRemotes: boolean;
+    }
   | GitReadFailure;
 
 export interface GitWorktreeFile extends GitChangedFile {
@@ -78,6 +86,14 @@ export function gitStageFile(baseDir: string, path: string, staged: boolean): Pr
 
 export function gitSwitchBranch(baseDir: string, branch: string): Promise<void> {
   return invoke("git_switch_branch", { baseDir, branch });
+}
+
+export function gitTrackBranch(baseDir: string, branch: string): Promise<void> {
+  return invoke("git_track_branch", { baseDir, branch });
+}
+
+export function gitFetch(baseDir: string): Promise<void> {
+  return invoke("git_fetch", { baseDir });
 }
 
 export function gitCommitStaged(

@@ -91,7 +91,8 @@ body:has(.files-resizer[data-dragging="true"]) * {
   color: var(--fg);
 }
 
-.files-worktree {
+.files-worktree,
+.files-branch-picker {
   display: grid;
   gap: 7px;
   padding: 10px 12px;
@@ -119,11 +120,13 @@ body:has(.files-resizer[data-dragging="true"]) * {
   min-height: 29px;
 }
 
-.files-branch-picker,
-.files-branch-current {
-  display: grid;
+.files-branch-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   min-width: 0;
-  gap: 4px;
+  gap: 6px;
 }
 
 .files-branch-controls {
@@ -133,6 +136,9 @@ body:has(.files-resizer[data-dragging="true"]) * {
 }
 
 .files-branch-current {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
   color: var(--muted);
   font-size: 11px;
   overflow-wrap: anywhere;

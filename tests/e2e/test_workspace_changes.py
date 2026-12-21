@@ -18,6 +18,7 @@ KEYBOARD_GIT = r"""
         status: 'ok', currentRoot: baseDir, primaryBranch: 'main',
         worktrees: [worktree('/project', 'feature/ui', true)],
         branches: ['feature/ui', 'main'],
+        remoteBranches: [], hasRemotes: false,
       };
     }
     export async function gitWorktreeStatus(baseDir) {
@@ -43,6 +44,8 @@ KEYBOARD_GIT = r"""
       staged.clear();
     }
     export async function gitSwitchBranch() {}
+    export async function gitTrackBranch() {}
+    export async function gitFetch() {}
     export async function gitPush() {}
     export async function gitPull() {}
 """
@@ -167,12 +170,15 @@ def main() -> int:
             });
             let staged = 'modified';
             let projectBranch = 'feature/ui';
+            let fetched = false;
             export async function gitWorktrees(baseDir) {
               if (baseDir === '/other') return { status: 'notARepo' };
               return {
                 status: 'ok', currentRoot: baseDir, primaryBranch: 'main',
                 worktrees: [worktree('/main', 'main', true), worktree('/project', projectBranch, false)],
-                branches: ['blocked', 'feature/ui', 'main', 'topic'],
+                branches: [...new Set(['blocked', 'feature/ui', 'main', 'topic', projectBranch])],
+                remoteBranches: fetched ? ['origin/topic/remote'] : [],
+                hasRemotes: true,
               };
             }
             export async function gitWorktreeStatus(baseDir) {
@@ -209,6 +215,14 @@ def main() -> int:
             }
             export async function gitPush() {}
             export async function gitPull() {}
+            export async function gitFetch(baseDir) {
+              window.fetchCall = baseDir;
+              fetched = true;
+            }
+            export async function gitTrackBranch(baseDir, branch) {
+              window.trackCall = [baseDir, branch];
+              projectBranch = 'topic/remote';
+            }
         """)
         boot(page)
         toggle = page.locator(".tb-git")
@@ -265,16 +279,27 @@ def main() -> int:
         assert page.evaluate("window.commitCall") == ["/project", "Git panel test", "feature/ui"]
 
         branch = panel.get_by_label("分支", exact=True)
-        expect(branch).to_have_value("feature/ui")
-        branch.select_option("blocked")
+        expect(branch).to_have_value("local:feature/ui")
+        branch.select_option("local:blocked")
         panel.get_by_role("button", name="切換分支").click()
         expect(panel.get_by_role("alert")).to_contain_text("Local changes would be overwritten")
         expect(panel.locator("#git-branch-current")).to_contain_text("目前分支：feature/ui")
-        branch.select_option("topic")
+        branch.select_option("local:topic")
         panel.get_by_role("button", name="切換分支").click()
         expect(panel.locator("#git-branch-current")).to_have_text("目前分支：topic")
         expect(picker).to_have_value("/project")
         expect(page.locator(".session-item.active")).to_have_attribute("data-session-id", active_id)
+
+        remote_branch = branch.locator("optgroup[label='遠端分支'] option")
+        expect(remote_branch).to_have_count(0)
+        panel.get_by_role("button", name="取得遠端分支").click()
+        expect(remote_branch).to_have_text("origin/topic/remote")
+        expect(branch).to_have_value("local:topic")
+        assert page.evaluate("window.fetchCall") == "/project"
+        branch.select_option("remote:origin/topic/remote")
+        panel.get_by_role("button", name="建立追蹤分支").click()
+        expect(branch).to_have_value("local:topic/remote")
+        assert page.evaluate("window.trackCall") == ["/project", "origin/topic/remote"]
 
         page.evaluate("window.cleanRepo = true")
         panel.get_by_role("button", name="重新整理 Git 變更").click()
@@ -291,10 +316,12 @@ def main() -> int:
         set_folder("/project")
         toggle.click()
         expect(picker).to_have_value("/project")
-        branch.select_option("main")
+        branch.select_option("local:main")
         expect(panel.locator("#git-branch-current")).to_contain_text("已在 /main 開啟")
-        panel.get_by_role("button", name="開啟分支 Space").click()
+        panel.get_by_role("button", name="查看 Worktree").click()
         expect(picker).to_have_value("/main")
+        expect(page.locator(".session-item.active")).to_have_attribute("data-session-id", active_id)
+        expect(panel.locator(".files-worktree").get_by_role("button", name="在 Space 開啟")).to_be_visible()
         assert page.evaluate("window.switchCalls") == [["/project", "blocked"], ["/project", "topic"]]
         browser.close()
     return 0

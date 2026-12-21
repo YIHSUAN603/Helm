@@ -24,6 +24,8 @@ const discovery: Extract<GitWorktreesResult, { status: "ok" }> = {
   primaryBranch: main.branch,
   worktrees: [main, linked, other, unavailable],
   branches: ["main", "feature/topic", "another", "archive"],
+  remoteBranches: [],
+  hasRemotes: false,
 };
 
 check("uses the checked-out primary branch when a linked worktree is current",

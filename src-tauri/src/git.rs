@@ -189,6 +189,8 @@ pub struct GitWorktrees {
     primary_branch: Option<String>,
     worktrees: Vec<Worktree>,
     branches: Vec<String>,
+    remote_branches: Vec<String>,
+    has_remotes: bool,
 }
 
 fn parse_worktrees(out: &[u8]) -> Result<Vec<Worktree>, String> {
@@ -240,6 +242,23 @@ fn local_branches(root: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
+fn remote_branches(root: &Path) -> Result<Vec<String>, String> {
+    let output = checked_git(
+        root,
+        &[
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname:strip=2)%09%(symref)",
+            "refs/remotes/",
+        ],
+    )?;
+    Ok(output
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| std::str::from_utf8(line).ok()?.strip_suffix('\t'))
+        .map(str::to_owned)
+        .collect())
+}
+
 fn primary_branch(root: &Path, trees: &[Worktree], branches: &[String]) -> Option<String> {
     if let Ok(out) = checked_git(
         root,
@@ -278,6 +297,8 @@ fn read_worktrees(base_dir: &str) -> Result<GitResult<GitWorktrees>, String> {
             primary_branch: primary_branch(root, &worktrees, &branches),
             worktrees,
             branches,
+            remote_branches: remote_branches(root)?,
+            has_remotes: !checked_git(root, &["remote"])?.is_empty(),
         })
     })
 }
@@ -321,9 +342,36 @@ fn switch_branch(base_dir: &str, branch: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn track_branch(base_dir: &str, branch: &str) -> Result<(), String> {
+    let root = selected_root(base_dir)?;
+    if !remote_branches(&root)?.iter().any(|name| name == branch) {
+        return Err("Expected a remote-tracking branch. Refresh and try again.".into());
+    }
+    checked_git(
+        &root,
+        &[
+            "switch",
+            "--track",
+            "--no-guess",
+            "--no-overwrite-ignore",
+            "--no-recurse-submodules",
+            "--",
+            &format!("refs/remotes/{branch}"),
+        ],
+    )?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn git_switch_branch(base_dir: String, branch: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || switch_branch(&base_dir, &branch))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_track_branch(base_dir: String, branch: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || track_branch(&base_dir, &branch))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -451,7 +499,7 @@ pub async fn git_commit_staged(
 /// Upper bound for a network push. A credential prompt cannot be answered
 /// (stdin is null, GIT_TERMINAL_PROMPT=0), but ssh may still wait on a
 /// controlling terminal when Helm itself was started from one.
-const PUSH_TIMEOUT: Duration = Duration::from_secs(120);
+const REMOTE_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -636,6 +684,29 @@ fn push_branch(base_dir: &str, expected_branch: &str, timeout: Duration) -> Resu
     checked_git_timeout(&root, &args, timeout)
 }
 
+fn fetch_branches(base_dir: &str, timeout: Duration) -> Result<(), String> {
+    let root = selected_root(base_dir)?;
+    checked_git_timeout(
+        &root,
+        &[
+            "fetch",
+            "--all",
+            "--no-prune",
+            "--no-prune-tags",
+            "--no-tags",
+            "--no-recurse-submodules",
+        ],
+        timeout,
+    )
+}
+
+#[tauri::command]
+pub async fn git_fetch(base_dir: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_branches(&base_dir, REMOTE_TIMEOUT))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 /// Fetch and fast-forward the checked-out branch from its upstream. Never
 /// merges or rebases: a diverged branch is reported, not resolved, so the
 /// panel cannot leave the worktree mid-conflict.
@@ -665,7 +736,7 @@ fn pull_branch(base_dir: &str, expected_branch: &str, timeout: Duration) -> Resu
 #[tauri::command]
 pub async fn git_pull(base_dir: String, expected_branch: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        pull_branch(&base_dir, &expected_branch, PUSH_TIMEOUT)
+        pull_branch(&base_dir, &expected_branch, REMOTE_TIMEOUT)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -674,7 +745,7 @@ pub async fn git_pull(base_dir: String, expected_branch: String) -> Result<(), S
 #[tauri::command]
 pub async fn git_push(base_dir: String, expected_branch: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        push_branch(&base_dir, &expected_branch, PUSH_TIMEOUT)
+        push_branch(&base_dir, &expected_branch, REMOTE_TIMEOUT)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1292,6 +1363,75 @@ mod tests {
         checked_git(dir, &["switch", "--quiet", "--detach"]).unwrap();
         assert!(read_sync(dir).is_none());
         assert!(push_branch(root, "main", timeout).is_err());
+    }
+
+    #[test]
+    fn fetches_remote_branches_without_switching_and_tracks_an_explicit_ref() {
+        let Some(repo) = TestRepo::init("fetch", "main") else {
+            return;
+        };
+        let dir = &repo.0;
+        let root = dir.to_str().unwrap();
+        checked_git(
+            dir,
+            &["commit", "--quiet", "--allow-empty", "-m", "initial"],
+        )
+        .unwrap();
+        let GitResult::Ok(list) = read_worktrees(root).unwrap() else {
+            panic!("Expected a repository");
+        };
+        assert!(!list.has_remotes);
+        assert!(list.remote_branches.is_empty());
+
+        let remote = TestRepo(dir.with_extension("remote.git"));
+        std::fs::create_dir(&remote.0).unwrap();
+        checked_git(&remote.0, &["init", "--quiet", "--bare"]).unwrap();
+        checked_git(
+            dir,
+            &["remote", "add", "upstream", remote.0.to_str().unwrap()],
+        )
+        .unwrap();
+        // Push by path so there are no remote-tracking refs before the fetch.
+        checked_git(
+            dir,
+            &[
+                "push",
+                remote.0.to_str().unwrap(),
+                "HEAD:refs/heads/topic/one",
+            ],
+        )
+        .unwrap();
+        std::fs::write(dir.join("draft.txt"), "local draft").unwrap();
+        fetch_branches(root, Duration::from_secs(30)).unwrap();
+        checked_git(
+            dir,
+            &[
+                "symbolic-ref",
+                "refs/remotes/upstream/HEAD",
+                "refs/remotes/upstream/topic/one",
+            ],
+        )
+        .unwrap();
+
+        let GitResult::Ok(list) = read_worktrees(root).unwrap() else {
+            panic!("Expected a repository");
+        };
+        assert!(list.has_remotes);
+        assert_eq!(list.remote_branches, ["upstream/topic/one"]);
+        assert_eq!(list.branches, ["main"]);
+        assert_eq!(current_branch(dir).as_deref(), Some("main"));
+        assert!(track_branch(root, "upstream/HEAD").is_err());
+        track_branch(root, "upstream/topic/one").unwrap();
+        assert_eq!(current_branch(dir).as_deref(), Some("topic/one"));
+        assert_eq!(
+            checked_git(dir, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).unwrap(),
+            b"refs/remotes/upstream/topic/one\n"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("draft.txt")).unwrap(),
+            b"local draft"
+        );
+        assert!(track_branch(root, "upstream/topic/one").is_err());
     }
 
     #[test]
