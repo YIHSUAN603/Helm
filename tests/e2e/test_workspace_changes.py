@@ -171,12 +171,13 @@ def main() -> int:
             let staged = 'modified';
             let projectBranch = 'feature/ui';
             let fetched = false;
+            let trackedBranch;
             export async function gitWorktrees(baseDir) {
               if (baseDir === '/other') return { status: 'notARepo' };
               return {
                 status: 'ok', currentRoot: baseDir, primaryBranch: 'main',
                 worktrees: [worktree('/main', 'main', true), worktree('/project', projectBranch, false)],
-                branches: [...new Set(['blocked', 'feature/ui', 'main', 'topic', projectBranch])],
+                branches: [...new Set(['blocked', 'feature/ui', 'main', 'topic', projectBranch, trackedBranch].filter(Boolean))],
                 remoteBranches: fetched ? ['origin/topic/remote'] : [],
                 hasRemotes: true,
               };
@@ -221,7 +222,8 @@ def main() -> int:
             }
             export async function gitTrackBranch(baseDir, branch) {
               window.trackCall = [baseDir, branch];
-              projectBranch = 'topic/remote';
+              trackedBranch = 'topic/remote';
+              return trackedBranch;
             }
         """)
         boot(page)
@@ -300,6 +302,9 @@ def main() -> int:
         panel.get_by_role("button", name="建立追蹤分支").click()
         expect(branch).to_have_value("local:topic/remote")
         assert page.evaluate("window.trackCall") == ["/project", "origin/topic/remote"]
+        expect(panel.locator("#git-branch-current")).to_have_text("目前分支：topic")
+        panel.get_by_role("button", name="切換分支").click()
+        expect(panel.locator("#git-branch-current")).to_have_text("目前分支：topic/remote")
 
         page.evaluate("window.cleanRepo = true")
         panel.get_by_role("button", name="重新整理 Git 變更").click()
@@ -322,7 +327,9 @@ def main() -> int:
         expect(picker).to_have_value("/main")
         expect(page.locator(".session-item.active")).to_have_attribute("data-session-id", active_id)
         expect(panel.locator(".files-worktree").get_by_role("button", name="在 Space 開啟")).to_be_visible()
-        assert page.evaluate("window.switchCalls") == [["/project", "blocked"], ["/project", "topic"]]
+        assert page.evaluate("window.switchCalls") == [
+            ["/project", "blocked"], ["/project", "topic"], ["/project", "topic/remote"],
+        ]
         browser.close()
     return 0
 

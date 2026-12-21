@@ -88,7 +88,7 @@ export function gitSwitchBranch(baseDir: string, branch: string): Promise<void> 
   return invoke("git_switch_branch", { baseDir, branch });
 }
 
-export function gitTrackBranch(baseDir: string, branch: string): Promise<void> {
+export function gitTrackBranch(baseDir: string, branch: string): Promise<string> {
   return invoke("git_track_branch", { baseDir, branch });
 }
 

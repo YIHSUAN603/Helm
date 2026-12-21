@@ -291,8 +291,12 @@ function ChangedFilesPanelContent({
       return;
     }
     void mutate(async () => {
-      if (remoteBranch) await gitTrackBranch(selected.path, remoteBranch);
-      else if (localBranch) await gitSwitchBranch(selected.path, localBranch);
+      if (remoteBranch) {
+        const trackedBranch = await gitTrackBranch(selected.path, remoteBranch);
+        setBranchChoice({ checkout: checkoutKey, value: `local:${trackedBranch}` });
+        return;
+      }
+      if (localBranch) await gitSwitchBranch(selected.path, localBranch);
       // Switching off the default branch should keep this worktree selected.
       selectWorktree(selected.path);
     });

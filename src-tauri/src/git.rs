@@ -342,24 +342,35 @@ fn switch_branch(base_dir: &str, branch: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn track_branch(base_dir: &str, branch: &str) -> Result<(), String> {
+fn track_branch(base_dir: &str, branch: &str) -> Result<String, String> {
     let root = selected_root(base_dir)?;
     if !remote_branches(&root)?.iter().any(|name| name == branch) {
         return Err("Expected a remote-tracking branch. Refresh and try again.".into());
     }
+    let remotes = checked_git(&root, &["remote"])?;
+    let remote = std::str::from_utf8(&remotes)
+        .map_err(|error| error.to_string())?
+        .lines()
+        .filter(|remote| {
+            branch
+                .strip_prefix(remote)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|remote| remote.len())
+        .ok_or("The selected branch has no configured remote. Refresh and try again.")?;
+    let local = &branch[remote.len() + 1..];
     checked_git(
         &root,
         &[
-            "switch",
+            "branch",
             "--track",
-            "--no-guess",
-            "--no-overwrite-ignore",
             "--no-recurse-submodules",
             "--",
+            local,
             &format!("refs/remotes/{branch}"),
         ],
     )?;
-    Ok(())
+    Ok(local.to_owned())
 }
 
 #[tauri::command]
@@ -370,7 +381,7 @@ pub async fn git_switch_branch(base_dir: String, branch: String) -> Result<(), S
 }
 
 #[tauri::command]
-pub async fn git_track_branch(base_dir: String, branch: String) -> Result<(), String> {
+pub async fn git_track_branch(base_dir: String, branch: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || track_branch(&base_dir, &branch))
         .await
         .map_err(|error| error.to_string())?
@@ -1421,10 +1432,17 @@ mod tests {
         assert_eq!(list.branches, ["main"]);
         assert_eq!(current_branch(dir).as_deref(), Some("main"));
         assert!(track_branch(root, "upstream/HEAD").is_err());
-        track_branch(root, "upstream/topic/one").unwrap();
-        assert_eq!(current_branch(dir).as_deref(), Some("topic/one"));
         assert_eq!(
-            checked_git(dir, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).unwrap(),
+            track_branch(root, "upstream/topic/one").unwrap(),
+            "topic/one"
+        );
+        assert_eq!(current_branch(dir).as_deref(), Some("main"));
+        assert_eq!(
+            checked_git(
+                dir,
+                &["rev-parse", "--symbolic-full-name", "topic/one@{upstream}"]
+            )
+            .unwrap(),
             b"refs/remotes/upstream/topic/one\n"
         );
         assert_eq!(
@@ -1554,6 +1572,55 @@ mod tests {
         assert_eq!(branch(), b"target\n");
         assert_eq!(std::fs::read(linked.join(file)).unwrap(), b"target\n");
         assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"base\n");
+    }
+
+    #[test]
+    fn tracking_a_remote_branch_preserves_the_current_checkout_and_index() {
+        let Some(repo) = TestRepo::init("track-branch", "main") else {
+            return;
+        };
+        let dir = &repo.0;
+        let root = dir.to_str().unwrap();
+        std::fs::write(dir.join("file.txt"), "remote version\n").unwrap();
+        checked_git(dir, &["add", "file.txt"]).unwrap();
+        commit_staged(root, "remote version", Some("main"), None).unwrap();
+        checked_git(dir, &["remote", "add", "team/origin", "."]).unwrap();
+        checked_git(
+            dir,
+            &["update-ref", "refs/remotes/team/origin/topic/ui", "HEAD"],
+        )
+        .unwrap();
+
+        std::fs::write(dir.join("file.txt"), "main version\n").unwrap();
+        checked_git(dir, &["add", "file.txt"]).unwrap();
+        commit_staged(root, "main version", Some("main"), None).unwrap();
+        std::fs::write(dir.join("file.txt"), "staged edit\n").unwrap();
+        checked_git(dir, &["add", "file.txt"]).unwrap();
+        std::fs::write(dir.join("file.txt"), "unstaged edit\n").unwrap();
+
+        assert_eq!(
+            track_branch(root, "team/origin/topic/ui").unwrap(),
+            "topic/ui"
+        );
+        assert!(track_branch(root, "team/origin/topic/ui").is_err());
+        assert_eq!(
+            checked_git(
+                dir,
+                &["rev-parse", "--symbolic-full-name", "topic/ui@{upstream}"]
+            )
+            .unwrap(),
+            b"refs/remotes/team/origin/topic/ui\n"
+        );
+        assert!(switch_branch(root, "topic/ui").is_err());
+        assert_eq!(current_branch(dir).as_deref(), Some("main"));
+        assert_eq!(
+            checked_git(dir, &["show", ":file.txt"]).unwrap(),
+            b"staged edit\n"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("file.txt")).unwrap(),
+            b"unstaged edit\n"
+        );
     }
 
     #[test]
