@@ -10,6 +10,7 @@ import type { ConfigOption, ContentBlock } from "../../acp/types";
 import { handleDismissKey } from "../../focus/focusUtils";
 import { useT } from "../../i18n";
 import { useSessionStore, type Session } from "../../store/sessions";
+import { useSettingsStore } from "../../store/settings";
 import { AgentMark } from "../AgentMark/AgentMark";
 import "./AcpView.css";
 
@@ -177,6 +178,7 @@ function ModelPicker({ id, options, disabled, pending, error, onClose }: {
 
 export function AcpView({ id, restored, active }: { id: string; restored: boolean; active: boolean }) {
   const t = useT();
+  const fontSize = useSettingsStore((state) => state.fontSize);
   const session = useSessionStore((state) => state.sessions.find((item) => item.id === id));
   const view = useSyncExternalStore(
     (listener) => subscribeOnFrame(id, listener),
@@ -262,7 +264,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   }
 
   return (
-    <section className="acp-pane" data-agent={session?.agentId ?? undefined}
+    <section className="acp-pane" data-agent={session?.agentId ?? undefined} style={{ fontSize }}
       aria-label={t("acp.conversation", { agent: agentName })} onKeyDown={onKeyDown}>
       <header className="acp-header">
         <AgentMark agentId={session?.agentId} />
