@@ -10,6 +10,8 @@ import { prefixLabel } from "./prefix.ts";
 
 export const KEYMAP: KeyBinding[] = [
   { key: "p", mod: true, shift: true, commandId: "palette:open" },
+  { code: "Digit1", mod: true, shift: true, commandId: "agent:launch-codex" },
+  { code: "Digit2", mod: true, shift: true, commandId: "agent:launch-claude" },
 ];
 
 function bindingMatches(b: KeyBinding, e: KeyEventLike): boolean {

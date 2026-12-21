@@ -338,6 +338,8 @@ pub fn run() {
             git::git_changed_files,
             git::git_worktrees,
             git::git_switch_branch,
+            git::git_track_branch,
+            git::git_fetch,
             git::git_worktree_status,
             git::git_stage_file,
             git::git_commit_staged,

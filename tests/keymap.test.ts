@@ -1,5 +1,5 @@
 // 全域快捷鍵 keymap 純函式測試（不需 GUI / Tauri）。
-// prefix（Ctrl+A）改制後 KEYMAP 只剩 ⌘⇧P；序列鍵位測試見 prefix.test.ts。
+// 序列鍵位測試見 prefix.test.ts。
 // 執行：node --experimental-strip-types tests/keymap.test.ts
 import assert from "node:assert";
 import { matchBinding, shortcutLabel } from "../src/commands/keymap.ts";
@@ -44,6 +44,23 @@ function ev(partial: Partial<KeyEventLike>): KeyEventLike {
   );
 }
 
+{
+  check(
+    "Ctrl+Shift+1 → agent:launch-codex（不受 Shift 字元影響）",
+    matchBinding(ev({ key: "!", code: "Digit1", ctrlKey: true, shiftKey: true })) ===
+      "agent:launch-codex",
+  );
+  check(
+    "Cmd+Shift+2 → agent:launch-claude（不受 Shift 字元影響）",
+    matchBinding(ev({ key: "@", code: "Digit2", metaKey: true, shiftKey: true })) ===
+      "agent:launch-claude",
+  );
+  check(
+    "Shift+2 不啟動 Claude Code",
+    matchBinding(ev({ key: "@", code: "Digit2", shiftKey: true })) === null,
+  );
+}
+
 // 純終端鍵與已移除的舊直接綁定一律不可比中
 {
   check("Ctrl+C 不比中", matchBinding(ev({ key: "c", code: "KeyC", ctrlKey: true })) === null);
@@ -73,6 +90,8 @@ function ev(partial: Partial<KeyEventLike>): KeyEventLike {
 {
   check("mac label ⇧⌘P", shortcutLabel("palette:open", true) === "⇧⌘P");
   check("win label Ctrl+Shift+P", shortcutLabel("palette:open", false) === "Ctrl+Shift+P");
+  check("Codex label Ctrl+Shift+1", shortcutLabel("agent:launch-codex", false) === "Ctrl+Shift+1");
+  check("Claude Code label ⇧⌘2", shortcutLabel("agent:launch-claude", true) === "⇧⌘2");
   check(
     "prefix 委派 mac ⌃A %",
     shortcutLabel("layout:split-right", true) === "⌃A %",

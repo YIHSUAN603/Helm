@@ -265,7 +265,13 @@ export const zhTW: Record<string, string> = {
   "files.branch": "分支",
   "files.currentBranch": "目前分支：{branch}",
   "files.switchBranch": "切換分支",
-  "files.openBranchWorktree": "開啟分支 Space",
+  "files.viewBranchWorktree": "查看 Worktree",
+  "files.localBranches": "本機分支",
+  "files.remoteBranches": "遠端分支",
+  "files.fetchBranches": "取得遠端分支",
+  "files.fetchingBranches": "取得中…",
+  "files.fetchNoRemote": "此儲存庫尚未設定遠端。",
+  "files.trackBranch": "建立追蹤分支",
   "files.branchInWorktree": "已在 {path} 開啟",
   "files.branchWorktreeUnavailable": "此分支已在無法使用的 Worktree 開啟。",
   "files.detached": "分離 HEAD",
@@ -398,6 +404,8 @@ export const zhTW: Record<string, string> = {
 
   // Commands
   "command.paletteOpen": "命令面板",
+  "command.launchCodex": "在新終端開啟 Codex",
+  "command.launchClaude": "在新終端開啟 Claude Code",
   "command.splitRight": "向右分割",
   "command.splitDown": "向下分割",
   "command.closePane": "關閉 Pane",

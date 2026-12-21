@@ -171,6 +171,19 @@ def main() -> int:
         expect(general).to_be_focused()
         page.get_by_role("tabpanel").locator("select").first.select_option("en")
         expect(page.locator("html")).to_have_attribute("lang", "en")
+        page.keyboard.press("Escape")
+
+        terminal = page.locator('.pane[data-active="true"] .xterm-helper-textarea')
+        terminal.focus()
+        for digit, command in ((1, "codex"), (2, "claude")):
+            page.keyboard.press(f"Control+Shift+Digit{digit}")
+            expect(page.locator(".session-item")).to_have_count(1 + digit)
+            session_id = page.locator(".session-item.active").get_attribute("data-session-id")
+            page.wait_for_function(
+                "([id, command]) => window.terminalWrites.some(write => write.id === id && write.data === command + '\\r')",
+                arg=[session_id, command],
+            )
+            expect(terminal).to_be_focused()
         browser.close()
     return 0
 

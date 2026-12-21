@@ -4,6 +4,32 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.28.3](https://github.com/YIHSUAN603/Helm/releases/tag/v0.28.3) - 2026-12-21
+
+### Added
+
+- `Ctrl+Shift+1` opens Codex and `Ctrl+Shift+2` opens Claude Code in a new terminal (`⇧⌘1` / `⇧⌘2` on macOS). Holding the keys down opens only one terminal.
+
+### Changed
+
+- Creating a local tracking branch from a remote branch in the Git panel no longer switches to it. Your current branch, staged changes and unstaged edits stay as they are; the branch picker selects the new branch so you can switch with **Switch branch** when you're ready.
+
+## [0.28.2](https://github.com/YIHSUAN603/Helm/releases/tag/v0.28.2) - 2026-12-21
+
+### Added
+
+- The Git panel can fetch remote branches. The branch picker groups local and remote branches, and selecting a remote branch lets you create and switch to a local tracking branch.
+
+### Changed
+
+- The Worktree section now contains the action for opening a worktree in a Space. If a branch is already checked out in another worktree, the branch picker lets you view that worktree.
+
+## [0.28.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.28.1) - 2026-12-21
+
+### Fixed
+
+- On Windows, console windows no longer flash on screen every few seconds. The Git panel's background refresh, which keeps running while the panel is closed, launched each `git` command in a visible console window.
+
 ## [0.28.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.28.0) - 2026-12-20
 
 ### Added

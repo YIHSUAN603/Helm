@@ -269,7 +269,13 @@ export const en: Record<string, string> = {
   "files.branch": "Branch",
   "files.currentBranch": "Current branch: {branch}",
   "files.switchBranch": "Switch branch",
-  "files.openBranchWorktree": "Open branch Space",
+  "files.viewBranchWorktree": "View worktree",
+  "files.localBranches": "Local branches",
+  "files.remoteBranches": "Remote branches",
+  "files.fetchBranches": "Fetch remote branches",
+  "files.fetchingBranches": "Fetching…",
+  "files.fetchNoRemote": "This repository has no configured remotes.",
+  "files.trackBranch": "Track branch",
   "files.branchInWorktree": "Checked out in {path}",
   "files.branchWorktreeUnavailable": "This branch is checked out in an unavailable worktree.",
   "files.detached": "Detached HEAD",
@@ -404,6 +410,8 @@ export const en: Record<string, string> = {
 
   // Commands
   "command.paletteOpen": "Command Palette",
+  "command.launchCodex": "Open Codex in a new terminal",
+  "command.launchClaude": "Open Claude Code in a new terminal",
   "command.splitRight": "Split Right",
   "command.splitDown": "Split Down",
   "command.closePane": "Close Pane",

@@ -9,7 +9,7 @@ import { focusActiveTerminal, focusRegion, handleDismissKey } from "../../focus/
 import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 import { useT } from "../../i18n";
 import {
-  gitCommitStaged, gitPull, gitPush, gitStageFile, gitSwitchBranch,
+  gitCommitStaged, gitFetch, gitPull, gitPush, gitStageFile, gitSwitchBranch, gitTrackBranch,
   type GitChangedFile, type GitWorktree, type GitWorktreeFile,
 } from "../../ipc/git";
 import { useWorkspaceChanges } from "./WorkspaceChanges";
@@ -225,14 +225,20 @@ function ChangedFilesPanelContent({
   // The behind count is only as fresh as the last fetch, and pull fetches first,
   // so any tracking branch may pull.
   const canPull = !!sync?.tracking && !busy;
-  const [branchChoice, setBranchChoice] = useState<{ checkout: string; branch: string }>();
+  const [branchChoice, setBranchChoice] = useState<{ checkout: string; value: string }>();
+  const [fetching, setFetching] = useState(false);
   const branches = repo?.branches ?? [];
-  const branchValue = branchChoice?.checkout === checkoutKey && branches.includes(branchChoice.branch)
-    ? branchChoice.branch
-    : selectedBranch ?? "";
-  const branchWorktree = repo?.worktrees.find(({ branch, path }) => branch === branchValue && path !== selected?.path);
-  const canSwitchBranch = !!branchValue && branchValue !== selectedBranch && !busy
+  const remoteBranches = repo?.remoteBranches ?? [];
+  const choice = branchChoice?.checkout === checkoutKey ? branchChoice.value : undefined;
+  const localBranch = branches.find((branch) => choice === `local:${branch}`) ?? selectedBranch;
+  const remoteBranch = remoteBranches.find((branch) => choice === `remote:${branch}`);
+  const branchValue = remoteBranch ? `remote:${remoteBranch}` : localBranch ? `local:${localBranch}` : "";
+  const branchWorktree = localBranch && !remoteBranch ? repo?.worktrees.find(
+    ({ branch, path }) => branch === localBranch && path !== selected?.path,
+  ) : undefined;
+  const canSwitchBranch = !!(remoteBranch || (localBranch && localBranch !== selectedBranch)) && !busy
     && (!branchWorktree || isAvailableWorktree(branchWorktree));
+  const canFetch = !!repo?.hasRemotes && !busy;
   const [width, setWidth] = useState(loadGitPanelWidth);
   const panelRef = useRef<HTMLElement>(null);
   // Set when a stage change starts from a focused row (or its +/- button):
@@ -281,14 +287,28 @@ function ChangedFilesPanelContent({
   const switchBranch = () => {
     if (!selected || !canSwitchBranch) return;
     if (branchWorktree) {
-      openInSpace(branchWorktree);
+      selectWorktree(branchWorktree.path);
       return;
     }
     void mutate(async () => {
-      await gitSwitchBranch(selected.path, branchValue);
+      if (remoteBranch) {
+        const trackedBranch = await gitTrackBranch(selected.path, remoteBranch);
+        setBranchChoice({ checkout: checkoutKey, value: `local:${trackedBranch}` });
+        return;
+      }
+      if (localBranch) await gitSwitchBranch(selected.path, localBranch);
       // Switching off the default branch should keep this worktree selected.
       selectWorktree(selected.path);
     });
+  };
+  const fetchBranches = async () => {
+    if (!selected || !canFetch) return;
+    setFetching(true);
+    try {
+      await mutate(() => gitFetch(selected.path));
+    } finally {
+      setFetching(false);
+    }
   };
   const changeStage = (root: string, path: string, scope: "staged" | "unstaged", stage: boolean) => {
     if (busy) return;
@@ -478,6 +498,7 @@ function ChangedFilesPanelContent({
   const pushTitle = !sync?.remote ? t("files.pushNoRemote")
     : sync.tracking && sync.ahead === 0 ? t("files.pushUpToDate", { target: sync.target ?? "" })
     : t(sync.tracking ? "files.pushTo" : "files.publishTo", { target: sync.target ?? "" });
+  const branchAction = t(branchWorktree ? "files.viewBranchWorktree" : remoteBranch ? "files.trackBranch" : "files.switchBranch");
 
   return (
     <aside
@@ -542,59 +563,12 @@ function ChangedFilesPanelContent({
           </select>
           {selected && (
             <>
-              <div className="files-branch-picker">
-                <label className="files-field-label" htmlFor="git-branch">{t("files.branch")}</label>
-                <div className="files-branch-controls">
-                  <select
-                    className="files-select"
-                    id="git-branch"
-                    title={`${t("files.branch")} (b)`}
-                    aria-describedby="git-branch-current"
-                    value={branchValue}
-                    disabled={branches.length === 0}
-                    onChange={(event) => setBranchChoice({ checkout: checkoutKey, branch: event.target.value })}
-                    onKeyDown={(event) => {
-                      if (event.key !== "Enter" || event.shiftKey || hasNonShiftModifier(event)) return;
-                      event.preventDefault();
-                      switchBranch();
-                    }}
-                  >
-                    {!selectedBranch && <option value="" disabled>{t("files.detached")}</option>}
-                    {selectedBranch && !branches.includes(selectedBranch) && (
-                      <option value={selectedBranch}>{selectedBranch}</option>
-                    )}
-                    {branches.map((branch) => (
-                      <option key={branch} value={branch}>
-                        {branch}{branch === repo.primaryBranch && ` (${t("files.primaryBranch")})`}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    className="files-button files-branch-action"
-                    aria-disabled={!canSwitchBranch}
-                    title={branchWorktree ? `${branchWorktree.path} (Enter)` : `${t("files.switchBranch")} (Enter)`}
-                    onClick={switchBranch}
-                  >
-                    {t(branchWorktree ? "files.openBranchWorktree" : "files.switchBranch")}
-                  </button>
-                </div>
-                <p id="git-branch-current" className="files-branch-current" title={selectedBranch ?? selectedHead}>
-                  {t("files.currentBranch", { branch: selectedBranch ?? t("files.detached") })}
-                  {branchWorktree && (
-                    <span className="files-branch-worktree" title={branchWorktree.path}>
-                      {isAvailableWorktree(branchWorktree)
-                        ? t("files.branchInWorktree", { path: displayFolderPath(branchWorktree.path, 36) })
-                        : t("files.branchWorktreeUnavailable")}
-                    </span>
-                  )}
-                </p>
-              </div>
               <dl className="files-worktree-details">
                 <dt>{t("files.path")}</dt>
                 <dd title={selected.path}>{displayFolderPath(selected.path, 44)}</dd>
               </dl>
               <button
+                type="button"
                 className="files-button files-open-worktree"
                 title={`${t("files.openWorktree")} (o)`}
                 onClick={() => openInSpace(selected)}
@@ -603,6 +577,79 @@ function ChangedFilesPanelContent({
               </button>
             </>
           )}
+        </div>
+      )}
+
+      {repo && selected && (
+        <div className="files-branch-picker">
+          <div className="files-branch-heading">
+            <label className="files-field-label" htmlFor="git-branch">{t("files.branch")}</label>
+            <button
+              type="button"
+              className="files-button"
+              aria-disabled={!canFetch}
+              title={t(repo.hasRemotes ? "files.fetchBranches" : "files.fetchNoRemote")}
+              onClick={() => void fetchBranches()}
+            >
+              {t(fetching ? "files.fetchingBranches" : "files.fetchBranches")}
+            </button>
+          </div>
+          <div className="files-branch-controls">
+            <select
+              className="files-select"
+              id="git-branch"
+              title={`${t("files.branch")} (b)`}
+              aria-describedby="git-branch-current"
+              value={branchValue}
+              disabled={branches.length === 0 && remoteBranches.length === 0}
+              onChange={(event) => setBranchChoice({ checkout: checkoutKey, value: event.target.value })}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.shiftKey || hasNonShiftModifier(event)) return;
+                event.preventDefault();
+                switchBranch();
+              }}
+            >
+              {!selectedBranch && <option value="" disabled>{t("files.detached")}</option>}
+              {(selectedBranch || branches.length > 0) && (
+                <optgroup label={t("files.localBranches")}>
+                  {selectedBranch && !branches.includes(selectedBranch) && (
+                    <option value={`local:${selectedBranch}`}>{selectedBranch}</option>
+                  )}
+                  {branches.map((branch) => (
+                    <option key={branch} value={`local:${branch}`}>
+                      {branch}{branch === repo.primaryBranch && ` (${t("files.primaryBranch")})`}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {remoteBranches.length > 0 && (
+                <optgroup label={t("files.remoteBranches")}>
+                  {remoteBranches.map((branch) => (
+                    <option key={branch} value={`remote:${branch}`}>{branch}</option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            <button
+              type="button"
+              className="files-button"
+              aria-disabled={!canSwitchBranch}
+              title={`${branchAction} (Enter)`}
+              onClick={switchBranch}
+            >
+              {branchAction}
+            </button>
+          </div>
+          <p id="git-branch-current" className="files-branch-current" title={selectedBranch ?? selectedHead}>
+            {t("files.currentBranch", { branch: selectedBranch ?? t("files.detached") })}
+            {branchWorktree && (
+              <span className="files-branch-worktree" title={branchWorktree.path}>
+                {isAvailableWorktree(branchWorktree)
+                  ? t("files.branchInWorktree", { path: displayFolderPath(branchWorktree.path, 36) })
+                  : t("files.branchWorktreeUnavailable")}
+              </span>
+            )}
+          </p>
         </div>
       )}
 

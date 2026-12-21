@@ -2,7 +2,7 @@
 name = "helm-ctl"
 # 跟主程式 helm 的版號一致：helm-ctl 和 Helm 一起打包發佈，`helm-ctl --version`
 # 應該等於使用者看到的 Helm 版本。
-version = "0.28.0"
+version = "0.28.3"
 description = "Command-line control for Helm, usable only from inside a Helm terminal"
 authors = ["Aries Chao"]
 edition = "2021"

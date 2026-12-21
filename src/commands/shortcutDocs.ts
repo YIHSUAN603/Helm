@@ -30,6 +30,8 @@ export interface ShortcutSection {
  */
 const COMMAND_TITLE_KEYS: Record<string, string> = {
   "palette:open": "command.paletteOpen",
+  "agent:launch-codex": "command.launchCodex",
+  "agent:launch-claude": "command.launchClaude",
   "layout:split-right": "command.splitRight",
   "layout:split-down": "command.splitDown",
   "layout:close-pane": "command.closePane",
