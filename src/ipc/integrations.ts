@@ -1,13 +1,11 @@
 // CLI agent 整合安裝（Rust 端 integrations.rs）：查詢/寫入使用者層級的
-// Claude Code hooks 與 statusline 設定；Codex 只回報狀態與產生片段（不自動改它的設定檔）。
+// Claude Code hooks 與 statusline 設定；Codex 只回報 hooks 狀態與產生片段（不自動改它的設定檔）。
 import { invoke } from "@tauri-apps/api/core";
 
 export interface IntegrationStatus {
   claudeHooks: boolean;
   /** "none" 未設定 / "helm" 我們裝的 / "other" 使用者自己的。 */
   claudeStatusline: "none" | "helm" | "other";
-  codexOsc9: boolean;
-  codexConfigPath: string | null;
   /** hooks.json 或 config.toml 的 [hooks] 已接上 Helm（是否已在 /hooks 信任讀不到）。 */
   codexHooks: boolean;
   codexHooksDisabled: boolean;

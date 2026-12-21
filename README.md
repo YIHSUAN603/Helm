@@ -179,36 +179,35 @@ fullscreen.
   unstaging, committing, switching branches, fast-forward pulls, and pushes.
   Agent-reported files also appear in a separate section grouped by session.
 
-## Agent integrations (optional, recommended)
+## Agent integrations (optional)
 
-Out of the box Helm detects an agent's state by reading what's on screen,
-which can lag or misread when an agent's UI changes between versions.
-Claude Code and Codex also provide official channels, and Helm can use
-them for instant, precise detection:
+Nothing needs installing for Helm to know what an agent is doing. Claude Code
+(2.1.351 and later) and Codex (0.179.0 and later) report their own state —
+working, waiting for approval, done — to the terminal, and Helm reads those
+reports directly. Older versions fall back to reading what's on screen.
 
-- **Claude Code hooks** — open Settings → **Agent integrations** and click
-  **Install**. This adds a small forwarding hook to
-  `~/.claude/settings.json`, so Claude Code itself tells Helm the moment it
-  needs approval (including the exact command or file), when a turn ends,
-  and which files changed. Outside Helm the hook does nothing.
-- **Claude Code statusline** — a separate opt-in install that also reports
-  live cost, remaining context, and plan usage. If you already have a
-  custom statusline, Helm won't touch it — see below to wire it up by hand.
-- **Codex notifications** — Helm reads OSC 9 for command and edit approvals,
-  plan questions, MCP input requests, async questions, and turn completion.
-  Merge the snippet from Settings into `[tui]` in `$CODEX_HOME/config.toml`
-  (`~/.codex/config.toml` by default), then restart Codex. Async questions
-  appear in the notification center while Codex continues working.
+The integrations in Settings → **Agent integrations** are optional extras,
+each adding information the agents don't report on their own:
+
+- **Claude Code hooks** — click **Install**. This adds a small forwarding hook
+  to `~/.claude/settings.json` that tells Helm which files changed (with full
+  paths), your latest prompt and the agent's last reply for the session brief,
+  and the conversation ID, so a restart resumes the exact conversation rather
+  than the most recent one in that folder (`claude --continue`). Outside Helm
+  the hook does nothing.
+- **Claude Code statusline** — a separate opt-in install that reports live
+  cost, remaining context, and plan usage. If you already have a custom
+  statusline, Helm won't touch it — see below to wire it up by hand.
 - **Codex hooks** — Settings generates a `hooks.json` snippet for the Helm
   events missing from your user configuration. Merge it into the file shown
   in Settings, then run `/hooks` in Codex to review and trust the entries.
-  Hooks report approval details, changed files, plan updates, your prompt,
-  and the last reply. They also let Helm resume the exact conversation by ID.
-  Without a captured ID, `codex resume --last` selects the most recent
-  interactive conversation in the pane's working directory.
+  Hooks report the exact approval prompt, changed files, plan updates, your
+  prompt, and the last reply. They also let Helm resume the exact
+  conversation by ID. Without a captured ID, `codex resume --last` selects the
+  most recent interactive conversation in the pane's working directory.
 
-Screen reading stays on as a fallback, so everything keeps working if you
-skip this — approvals just take a moment longer to detect.
+Codex's OSC 9 desktop notifications are no longer required. If you already
+enabled them in `config.toml`, Helm still reads them.
 
 ### Integrating a statusline you already have
 

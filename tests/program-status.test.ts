@@ -32,8 +32,22 @@ test("sub-task reports are not the program's own state", () => {
 });
 
 test("profiles without programStatus never match", () => {
-  assert.ok(!matchesProgram(codex, { state: "working", app: "claude-code" }));
   assert.ok(!matchesProgram(GENERIC_PROFILE, { state: "working", app: "claude-code" }));
+});
+
+// Codex 0.179.0 不需設定就送 OSC 7501（ConPTY 實測：`state=idle:app=codex`）。
+test("codex profile accepts its own reports only", () => {
+  assert.ok(matchesProgram(codex, { state: "idle", app: "codex" }));
+  assert.ok(!matchesProgram(codex, { state: "working", app: "claude-code" }));
+  assert.ok(!matchesProgram(claude, { state: "working", app: "codex" }));
+});
+
+// Codex 的 blocked 不帶 msg：給 approval 類型，提示文字留給畫面掃描補上。
+test("codex permission block without msg → approval waiting, no prompt", () => {
+  assert.deepStrictEqual(
+    deriveProgramSignal(codex, { state: "blocked", kind: "permission", app: "codex" }),
+    { action: "waiting", kind: "approval", prompt: undefined },
+  );
 });
 
 test("a non-string app from agents.json counts as unset", () => {

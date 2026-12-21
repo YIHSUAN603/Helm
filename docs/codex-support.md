@@ -18,5 +18,12 @@ questions ending in `?` or `？` immediately above an idle composer also enter
 waiting state, including when shortcut/context hints appear below the composer.
 Questions remain distinct from approvals and do not expose one-click approval.
 Busy terminal titles or the working indicator prevent incomplete prose questions
-from being classified as waiting. OSC 9 notifications and terminal title signals
-remain additional detection sources configured through Helm's integrations UI.
+from being classified as waiting.
+
+Codex 0.179.0 reports its own state through OSC 7501 (`state=idle:app=codex`,
+plus working / blocked / done) without any configuration, and Helm uses those
+reports as the primary state source. A blocked report carries
+`kind=permission` but no message, so the prompt text still comes from the
+screen or the `PermissionRequest` hook. Terminal title signals remain a
+fallback, and OSC 9 notifications are still read when a user has enabled them
+in `config.toml`, but Helm no longer asks for that setting.
