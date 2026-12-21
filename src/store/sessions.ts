@@ -29,6 +29,7 @@ import { notify } from "../ipc/notify";
 import { getProfile } from "../agents/registry";
 import { t } from "../i18n";
 import { acpPermissionButtons, stopAcp } from "../acp/runtime";
+import { acpLauncherKey, EMPTY_CONVERSATION, type AcpConversation } from "../acp/conversation";
 import { createAcpLaunch } from "../acp/launch";
 import type { ChangedFile } from "../agents/extract";
 import type { AcpLaunchSpec, AgentLauncher, AgentState, PromptKind } from "../agents/types";
@@ -40,6 +41,7 @@ export interface Session {
   id: string;
   kind?: "pty" | "acp";
   acp?: AcpLaunchSpec;
+  acpConversation?: AcpConversation;
   title: string;
   status: SessionStatus; // 活動燈（無 agent 時使用）
   createdAt: number;
@@ -171,6 +173,8 @@ interface SessionState {
     identity: { agentSessionId?: string; transcriptPath?: string },
   ) => void;
   setAcpSessionId: (id: string, sessionId: string) => void;
+  setAcpConversation: (id: string, conversation: AcpConversation) => void;
+  setAcpLauncher: (id: string, launcher: AgentLauncher, launch: AcpLaunchSpec, conversation: AcpConversation, env?: Record<string, string>) => void;
   /** PTY 在 agent 工作中死掉 → interrupted 提醒（不是工作中則什麼都不做）。 */
   markInterrupted: (id: string) => void;
   /** 停滯偵測命中 → stalled 提醒（一次停滯只發一次）。 */
@@ -340,7 +344,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const { sessions, activeId, emptyWorkspaceId } = get();
     const session: Session = {
       id,
-      ...(acp && { kind: "acp", acp }),
+      ...(acp && launcher && {
+        kind: "acp", acp,
+        acpConversation: { ...EMPTY_CONVERSATION, activeKey: acpLauncherKey(launcher) },
+      }),
       // 標題編號從既有清單推導（同 nextWorkspaceName）：module counter 撐不過
       // 重啟，還原 3 個 session 之後新建的又會叫 "Session 1"。
       title: launcher?.label ?? nextSessionTitle(sessions),
@@ -348,7 +355,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       createdAt: Date.now(),
       workspaceId: workspaceId ?? resolveFocusedWorkspace(sessions, activeId, emptyWorkspaceId),
       cwd,
-      env: acp ? undefined : startup?.env,
+      env: startup?.env,
       agentId: profileId,
       agentRunning: acp !== undefined || profileId !== null,
       agentLabel: acp && profile.id === "generic" ? launcher?.label : profileId ? profile.label : undefined,
@@ -638,6 +645,31 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ? { ...x, agentSessionIds: ids ? [...ids] : undefined, transcriptPath }
           : x,
       ),
+    }));
+  },
+
+  setAcpConversation: (id, acpConversation) => {
+    set(({ sessions }) => ({
+      sessions: sessions.map((session) => session.id === id ? { ...session, acpConversation } : session),
+    }));
+  },
+
+  setAcpLauncher: (id, launcher, acp, acpConversation, env) => {
+    forgetAgentRuntime(id, get().clearApproval);
+    const profile = getProfile(launcher.profileId);
+    set(({ sessions }) => ({
+      sessions: sessions.map((session) => session.id === id ? {
+        ...session,
+        ...AGENT_USAGE_RESET,
+        acp,
+        acpConversation,
+        env,
+        agentId: launcher.profileId,
+        agentLabel: profile.id === "generic" ? launcher.label : profile.label,
+        agentState: undefined,
+        agentRunning: false,
+        status: "idle",
+      } : session),
     }));
   },
 

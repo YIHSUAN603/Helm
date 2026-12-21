@@ -30,3 +30,14 @@ export function createAcpLaunch(
     env: recipeEnv || spec.env ? { ...recipeEnv, ...spec.env } : undefined,
   };
 }
+
+/** Earlier ACP snapshots stored only the merged environment for the active adapter. */
+export function recoverAcpRecipeEnv(
+  launch: AcpLaunchSpec,
+  launcher: AgentLauncher | undefined,
+): Record<string, string> | undefined {
+  if (!launcher?.acp || !launch.env) return undefined;
+  const owned = new Set(Object.keys(launcher.acp.env ?? {}));
+  const entries = Object.entries(launch.env).filter(([key]) => !owned.has(key));
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}

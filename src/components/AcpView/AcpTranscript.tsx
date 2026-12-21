@@ -1,8 +1,9 @@
 import { Component, lazy, memo, Suspense } from "react";
 import { cleanAcpText } from "../../acp/decode";
-import type { TranscriptEntry } from "../../acp/transcript";
+import { changedFilesFromTool, type TranscriptEntry } from "../../acp/transcript";
 import type { ContentBlock, ToolCall } from "../../acp/types";
 import { useT } from "../../i18n";
+import { useUiStore } from "../../store/ui";
 
 const AcpMarkdown = lazy(() => import("./AcpMarkdown"));
 
@@ -30,7 +31,7 @@ function blockText(block: ContentBlock): string | undefined {
   if (block.type === "resource" && "text" in block.resource) return block.resource.text;
 }
 
-function ToolEntry({ tool }: { tool: Readonly<ToolCall> }) {
+function ToolEntry({ tool, sessionId }: { tool: Readonly<ToolCall>; sessionId: string }) {
   const t = useT();
   const status = tool.status ?? "pending";
   const title = cleanAcpText(tool.title);
@@ -42,10 +43,16 @@ function ToolEntry({ tool }: { tool: Readonly<ToolCall> }) {
     <span className="acp-tool-title" title={title}>{title}</span>
     <span className="acp-tool-status">{t("acp.toolStatus." + status)}</span>
   </>;
+  const files = new Map(changedFilesFromTool(tool).map((file) => [file.path, file]));
   const output = tool.content?.map((item, index) => {
     if (item.type === "diff") {
+      const file = files.get(item.path);
       return <div className="acp-diff" key={index}>
         <code>{cleanAcpText(item.path)}</code>
+        {file && <button type="button" aria-label={t("files.openDiff", { path: cleanAcpText(file.path) })}
+          onClick={(event) => useUiStore.getState().openDiff({ ...file, sessionId, focusOrigin: event.currentTarget })}>
+          {t("acp.reviewDiff")}
+        </button>}
         {item.oldText !== null && <>
           <div>{t("acp.before")}</div>
           <pre className="acp-before">{cleanAcpText(item.oldText)}</pre>
@@ -74,13 +81,14 @@ function ToolEntry({ tool }: { tool: Readonly<ToolCall> }) {
 
 // Transcript updates replace only the streaming entry. Keep previous Markdown
 // trees intact as chunks arrive or the user types in the composer.
-const Entry = memo(function Entry({ entry, agentName, startsReply }: {
+const Entry = memo(function Entry({ entry, agentName, startsReply, sessionId }: {
   entry: TranscriptEntry;
   agentName: string;
   startsReply: boolean;
+  sessionId: string;
 }) {
   const t = useT();
-  if (entry.kind === "tool") return <ToolEntry tool={entry.tool} />;
+  if (entry.kind === "tool") return <ToolEntry tool={entry.tool} sessionId={sessionId} />;
   if (entry.kind === "thought") {
     return <details className="acp-entry acp-thought">
       <summary>{t("acp.thought")}</summary>
@@ -88,10 +96,12 @@ const Entry = memo(function Entry({ entry, agentName, startsReply }: {
     </details>;
   }
   const isUser = entry.kind === "user";
-  return <article className={"acp-entry acp-" + entry.kind} aria-label={isUser ? t("acp.role.user") : agentName}>
+  return <article className={"acp-entry acp-" + entry.kind} aria-label={isUser ? t("acp.role.user") : entry.agent ?? agentName}>
     <span className="acp-message-mark" aria-hidden="true">{isUser ? "›" : startsReply ? "•" : ""}</span>
     <div className="acp-message-body">
+      {startsReply && entry.agent && <div className="acp-message-agent">{cleanAcpText(entry.agent)}</div>}
       {isUser ? <div className="acp-plain">{cleanAcpText(entry.text)}</div> : <MessageText text={entry.text} />}
+      {entry.fileNames?.map((name, index) => <pre key={"archived-file-" + index}>{name}</pre>)}
       {entry.attachments.map((block, index) => {
         const text = blockText(block);
         return text && <pre key={index}>{cleanAcpText(text)}</pre>;
@@ -100,16 +110,21 @@ const Entry = memo(function Entry({ entry, agentName, startsReply }: {
   </article>;
 });
 
-export const TranscriptEntries = memo(function TranscriptEntries({ entries, agentName }: {
+export const TranscriptEntries = memo(function TranscriptEntries({ entries, agentName, sessionId }: {
   entries: readonly TranscriptEntry[];
   agentName: string;
+  sessionId: string;
 }) {
   let replied = false;
+  let agent: string | undefined;
   return entries.map((entry, index) => {
     if (entry.kind === "user") replied = false;
-    const startsReply = entry.kind === "agent" && !replied;
-    if (startsReply) replied = true;
-    return <Entry key={entry.kind === "tool" ? "tool:" + entry.tool.toolCallId : index}
-      entry={entry} agentName={agentName} startsReply={startsReply} />;
+    const startsReply = entry.kind === "agent" && (!replied || agent !== entry.agent);
+    if (startsReply) {
+      replied = true;
+      agent = entry.agent;
+    }
+    return <Entry key={entry.kind === "tool" && !entry.archived ? "tool:" + entry.tool.toolCallId : index}
+      entry={entry} agentName={agentName} startsReply={startsReply} sessionId={sessionId} />;
   });
 });

@@ -1,5 +1,5 @@
 import type {
-  AvailableCommand, ConfigOption, ContentBlock, InitializeResult, NewSessionResult,
+  AgentAuthMethod, AvailableCommand, ConfigOption, ContentBlock, InitializeResult, NewSessionResult,
   PermissionRequest, PlanEntry, PromptResult, SessionModeState, SessionUpdate,
   ToolCallContent, ToolCallUpdate, UsageCost,
 } from "./types.ts";
@@ -321,6 +321,11 @@ function namedId(value: unknown) {
   return { id: id(item.id), ...named(item) };
 }
 
+function agentAuthMethod(value: unknown): AgentAuthMethod | null {
+  const item = record(value);
+  return item.type === undefined || item.type === "agent" ? namedId(item) : null;
+}
+
 function choice(value: unknown) {
   const item = record(value);
   return { value: controlFreeString(item.value, MAX_ID), ...named(item) };
@@ -446,7 +451,24 @@ export function decodeInitializeResult(value: unknown): InitializeResult | null 
         const info = record(value);
         return { name: label(info.name), version: label(info.version), title: optional(label, info.title) };
       }, item.agentInfo),
-      authMethods: item.authMethods == null ? [] : array(namedId, item.authMethods),
+      authMethods: item.authMethods == null ? [] : validItems(agentAuthMethod, item.authMethods),
+    };
+  }, value);
+}
+
+export function decodeAuthenticateResult(value: unknown): Record<string, never> | null {
+  return read((v) => {
+    record(v);
+    return {};
+  }, value);
+}
+
+export function decodeReconnectResult(value: unknown): Omit<NewSessionResult, "sessionId"> | null {
+  return read((v) => {
+    const item = record(v);
+    return {
+      modes: read(modes, item.modes) ?? undefined,
+      configOptions: read(configOptions, item.configOptions) ?? undefined,
     };
   }, value);
 }

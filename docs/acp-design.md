@@ -1,6 +1,6 @@
 # Helm ACP 整合設計稿（Agent Client Protocol）
 
-> 狀態：P0 與 `/model` 已實作。ACP 歷史接續、斜線補全、檔案拖放和 `helm-ctl cancel` 仍在規劃中。
+> 狀態：已支援 ACP Registry、對話內切換 agent、預覽任務交接、接續原工作階段、斜線補全及選取檔案。檔案拖放和 `helm-ctl cancel` 仍在規劃中。
 
 讓 Helm 成為 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）的 **client**：除了現有的「PTY + 被動掃描」session，再多一種「ACP session」——Helm 以子行程啟動支援 ACP 的 agent，透過 stdio 上的 JSON-RPC 直接收到結構化的訊息、工具呼叫、diff 與審批請求，不必從畫面猜狀態。
 
@@ -53,7 +53,7 @@
 | 方向 | 方法 | 用途 |
 |---|---|---|
 | C→A | `initialize` | `protocolVersion: 1`（整數）、`clientCapabilities`、`clientInfo { name, version }`；回 `agentCapabilities`、`agentInfo`、`authMethods` |
-| C→A | `session/new` | `cwd`（絕對路徑）、`mcpServers: []`；回 `sessionId`，可能附 `modes`、`configOptions` |
+| C→A | `session/new` | `cwd`（絕對路徑）、`mcpServers`（工作區未設定時為空陣列）；回 `sessionId`，可能附 `modes`、`configOptions` |
 | C→A | `session/load` | 需 `agentCapabilities.loadSession`；agent 先以 `session/update` **重播整段歷史**再回應 |
 | C→A | `session/resume` | 需 `sessionCapabilities.resume`；不重播，回 `{}` |
 | C→A | `session/prompt` | `prompt: ContentBlock[]`；回 `{ stopReason }`：`end_turn`／`max_tokens`／`max_turn_requests`／`refusal`／`cancelled` |
@@ -79,8 +79,8 @@
 | `tool_call` | `toolCallId`、`title`、`kind`、`status`、`content`、`locations`、`rawInput` | 工具卡片、狀態燈、變更檔案 |
 | `tool_call_update` | 除 `toolCallId` 外皆選填；`content` 整個取代 | 同上 |
 | `plan` | `entries[] { content, priority, status }` | 提醒卡的「進度」（`Session.tasks`） |
-| `available_commands_update` | `availableCommands[] { name, description, input? }` | 目前保存於對話狀態，供 P1 的 `/` 補全使用 |
-| `current_mode_update`／`config_option_update` | | `/model` 讀取 `configOptions` 的模型與推理強度。模式選單列於 P1。 |
+| `available_commands_update` | `availableCommands[] { name, description, input? }` | 對話輸入框的 `/` 補全 |
+| `current_mode_update`／`config_option_update` | | 代理程式設定選單的模型、推理強度與權限模式 |
 | `usage_update` | `used`、`size`、`cost?: { amount, currency }` | 工具列 context 與費用 |
 | `session_info_update` | | 標題（受 `titleLocked` 約束） |
 
@@ -150,7 +150,7 @@ acp?: {
 };
 ```
 
-執行期資料（不持久化）放在 `src/acp/runtime.ts`：capabilities、pending permission（JSON-RPC request id ↔ options）、目前這一輪是否進行中、對話紀錄。對話紀錄**不進 Zustand store**：串流 chunk 的頻率和 PTY 輸出一樣高，不能每個 chunk 都觸發全域 store 更新；`AcpView` 以 subscribe + rAF 合併的方式讀取。
+執行期資料放在 `src/acp/runtime.ts`：capabilities、pending permission（JSON-RPC request id ↔ options）、目前這一輪是否進行中、串流紀錄。`AcpView` 以 subscribe + rAF 合併方式讀取串流 chunk。Helm 在回合邊界將有長度上限的使用者和 agent 文字、各 launcher 的 session ID 與交接位置寫進 Zustand 的 `Session.acpConversation`，讓重啟後仍可讀取。
 
 ### 4.4 Launcher 設定
 
@@ -219,21 +219,45 @@ acp?: {
 `Pane` 依 `session.kind` 渲染 `Terminal` 或 `AcpView`；版面樹只算幾何，不受影響，ACP pane 可以和 PTY pane 放在同一個分割群組。
 
 - 對話紀錄包含使用者訊息、支援 Markdown 的 agent 回覆、可收合的思考內容，以及可展開檢視輸出或 diff 的工具卡片。
-- 輸入框以 Enter 送出、Shift+Enter 換行。一輪進行中時停用輸入框。`availableCommands` 補全和拖放檔案插入 `resource_link` 列於 P1。
+- 輸入框以 Enter 送出、Shift+Enter 換行。一輪進行中時停用輸入框。`/` 補全只列出 agent 宣告的指令。`@` 開啟原生檔案選擇器，所選檔案以 `resource_link` 送出。
 - 處理中的一輪可用 `Esc`（輸入框為空時）或 `Ctrl+C`（沒有選取文字時）送出 `session/cancel`。
-- `/model` 開啟 Helm 的設定選單，可變更 adapter 透過 `configOptions` 提供的模型和推理強度。一般模式切換與舊式 `modes` 的 `session/set_mode` 後備路徑列於 P1。
+- 點選輸入框旁的設定或輸入 `/model`，可變更 adapter 提供的模型、推理強度和權限模式。只支援舊版 `modes` 的 adapter 使用 `session/set_mode`。
 - **鍵盤分層**：`isTextEntry` 將帶有 `data-agent-input` 的 ACP 輸入框視為終端輸入區，保留 `Ctrl+A` 前綴。一般文字欄位維持原生編輯快捷鍵。
 
-## 6. 持久化與重啟
+## 6. 對話切換、持久化與重啟
 
-- 快照新增選填的 `kind` 和 `acp`。ACP 啟動規格快照含 `command`、`args`、選填的 `env` 與上一個 `sessionId`。舊快照缺少 `kind` 時視為 PTY，沿用現有的 `SNAPSHOT_VERSION`。
-- Helm 保存啟動規格和 adapter 回傳的 session ID。對話歷史仍由 agent 管理。
-- 目前還原 ACP pane 時顯示「啟動代理程式」。點擊後使用快照的啟動規格呼叫 `session/new` 建立新對話。
-- P1 接續規劃會依 capabilities 選擇：
-  1. `loadSession` → `session/load`，agent 重播歷史，對話視圖完整恢復；
-  2. 只有 `resume` → `session/resume`，對話視圖顯示「已接續，先前內容未重播」；
-  3. 都沒有 → 開新 session，並在視圖頂端說明無法接續。
-- P1 規劃以 `session/load` 回應為重播結束的界線。重播期間的 `session/update` 會更新畫面，並略過桌面通知。
+- 新增工作階段的選單以 **ACP → 選擇 agent** 分組。Registry 可搜尋官方目錄並從 `npx` 或 `uvx` 啟動固定版本的套件。安裝前會顯示完整指令，包含項目要設定的環境變數。環境變數只接受開關旗標（例如關閉自動更新，值限 0／1／true／false 等）；值是其他內容、會改變 `npx`／`uvx` 載入方式、下載來源或 TLS 驗證的變數（例如 `NODE_OPTIONS`、`UV_INDEX_URL`、proxy），以及 Helm 保留的變數、版本無法固定的項目，一律改列為手動設定。Helm 保存使用者選定的版本，可從 Registry 對話框移除啟動器。原生套件可依代理程式的文件安裝，再加入自訂 launcher。既有的終端工作階段與 `helm-ctl --launcher "Claude Code (ACP)"` 等標籤沿用原本的查找行為。
+- 對話標頭的「切換代理程式」沿用目前的 Helm pane ID、工作目錄、歷史與工作區。在回合與審批完成後切換；工作中的 agent 可先用 Esc 取消。前一個行程會先退出，再啟動選定的 agent。若目標 adapter 無法啟動，可在原 pane 重試，或直接按「切回原代理程式」重新接續。
+- Helm 記住各 launcher 對應的 ACP session ID。切換後，輸入區顯示是接續原工作階段或開啟新的工作階段。使用者可在送出前預覽缺少的近期對話、上一個目標和任務。選擇「只送出這則訊息」或執行 agent 宣告的斜線指令時，交接會保留到下一則訊息。切換本身不會傳送 prompt。
+- 切回原 agent 或重啟後選擇啟動時，Helm 依 `initialize` 回報的能力呼叫 `session/load` 或 `session/resume`。原 session 不存在或未提供接續能力時，Helm 在建立新的 ACP session 時顯示提示，讓使用者下次送出訊息時交接。登入或傳輸失敗會保留原 ID，供使用者處理後重試。
+- 快照在本機應用程式資料目錄以明文保存有長度上限的使用者和 agent 文字、附件檔名、發言 agent、交接位置及各 launcher 的 session ID。文字跟著 Helm 工作階段保存，即使切換 adapter 帳號，畫面仍會顯示同一份歷史，下一則訊息也可能攜帶交接內容。需要隔開帳號或敏感內容時，請建立新的 Helm 工作階段。重啟時可先閱讀保存的文字。附件 URI、工具細節和審批是即時資料。舊快照沒有新增欄位時仍可開啟。回放時 Helm 以原 agent 的已保存訊息辨識重複內容，不回放先前的審批與通知。
+- 內建 launcher 有固定 ID。自訂 ACP launcher 可以在 `acp.id` 設定一個唯一 ID，改顯示名稱時仍能找到相同 launcher 的 ACP session。舊設定則沿用原本的標籤、profile 和啟動指令識別。
+
+### 6.1 共用專案規則與 Skills
+
+每個 ACP agent 都從這個 pane 的工作目錄啟動。把共用指令放在 repo 的 `AGENTS.md`，讓 Codex 依原生規則按目錄層級載入。Claude Code 的版本或專案設定需要使用 `CLAUDE.md` 時，在同層放置 `CLAUDE.md`，以 `@AGENTS.md` 匯入。Codex 從 `.agents/skills/` 探索 repo Skills，Claude Code 專案 Skills 使用 `.claude/skills/`。共用 Skill 可以維護一份 `SKILL.md`，並依 repo 的分發方式把它放到兩邊可探索的位置。
+
+驗證時從同一個 Helm 工作區啟動兩個 adapter，讓兩家各自讀取一條可辨識的專案指令並使用同一個 Skill。原生探索行為取決於實際執行的 adapter 與其 CLI／SDK 版本。
+[Codex 專案指令](https://learn.chatgpt.com/docs/agent-configuration/agents-md) · [Codex Skills](https://learn.chatgpt.com/docs/build-skills) · [Claude Code 專案指令](https://code.claude.com/docs/en/memory) · [Claude Code Skills](https://code.claude.com/docs/en/skills)
+
+### 6.2 共用工作區 MCP
+
+在 Helm 應用程式設定目錄的 `agents.json` 加入 `acpWorkspaceMcp`，鍵為 `helm-ctl workspaces --json` 回傳的工作區 ID。重新啟動 Helm 載入設定。
+
+```json
+{
+  "acpWorkspaceMcp": {
+    "<workspace-id>": [
+      { "name": "local-tools", "command": "/absolute/path/to/trusted-mcp", "args": ["--stdio"] },
+      { "name": "remote-tools", "type": "http", "url": "https://example.com/mcp" }
+    ]
+  }
+}
+```
+
+只為所需工作區設定清單。Agent 會啟動其中的 stdio 命令，或連線到指定的 `http` / `sse` URL。Helm 在 ACP session 建立與接續時傳送清單；若 agent 未宣告某種遠端傳輸能力，會略過該伺服器並列出名稱。清單與憑證不寫進 session 快照。需要自訂認證的 MCP 伺服器可由各 agent 的原生設定與授權流程處理。
+
+驗證時在 Claude Code 呼叫一個共用 MCP 工具，再切換到 Codex 執行相同操作。之後切回 Claude Code，確認工具可用且原對話只顯示一份。 [ACP MCP session setup](https://agentclientprotocol.com/protocol/v1/session-setup)
 
 ## 7. helm-ctl
 
@@ -271,7 +295,7 @@ acp?: {
 6. **不注入 hook 環境變數**（`HELM_SESSION_ID`／`HELM_EVENT_TOKEN`）：ACP 已涵蓋，hook 再送一份只會重複；agent 的 hook 轉發因為沒有 token 而被 hook server 丟棄，這是刻意的。實測發現有 ACP 沒給、hook 才有的資料時再議。`HELM_EVENT_PORT` 是例外：helm-ctl CLI 以 `HELM_EVENT_PORT` + `HELM_CTL_TOKEN` 連線，所以**只在注入 `HELM_CTL_TOKEN` 時一起注入**。Helm 自己若是從 Helm 終端機啟動（開發時），繼承來的這四個變數（含 `HELM_CTL_TOKEN`）一律先在 spawn 時移除。
 7. **Markdown**：原始 P0 採純文字。現行介面透過 `react-markdown` 顯示 agent 回覆，原始 HTML 保留為文字，圖片連結只呈現替代文字。
 8. **ACP pane 不附帶終端機**：需要時用分割開一個 PTY pane。
-9. **認證**：P0 只顯示指引（例如「請先在終端機執行 `claude /login`」）；`authenticate` 與 `auth.terminal` 等 P1 實測各 adapter 後再決定。
+9. **認證**：Helm 依 `auth_required` 和 `authMethods` 顯示登入方式。使用者選擇 agent 提供的 ACP 登入方式後，Helm 呼叫 `authenticate` 並重試啟動或接續。Claude Code 與 Codex 也提供 CLI 登入指引。
 10. **v2**：凍結後再評估。v2 的 `session/prompt` 只回 `messageId`，turn 結束改由 `state_update` 表示，`stateMap.ts` 要多一個輸入來源；因為 v1 已不宣告 fs／terminal，v2 的移除對 Helm 幾乎沒有影響。
 11. **Windows 的行程樹終止**：P0 以 `taskkill /T /F /PID` 實作，不新增 Job Object 依賴；代價是 Helm 異常結束時子行程可能殘留，P1 再評估。
 
@@ -281,7 +305,7 @@ acp?: {
 |---|---|---|
 | P0 | Claude Code／Codex launcher、ACP 對話與取消、權限審批、用量、提醒卡、變更檔案、啟動規格快照、helm-ctl `new --prompt`／`send` | ACP agent 可接收 prompt，並由 ApprovalPanel 回覆明確的選項 |
 | 已補上的介面功能 | Markdown 回覆、`/model` 模型與推理強度選單 | adapter 提供選項時，可從 ACP 窗格切換模型和推理強度 |
-| P1 | Gemini launcher、權限模式選單、斜線補全、檔案拖放、`session/load` 接續、helm-ctl `cancel` | 重啟後可接續對話 |
+| P1 | 檔案拖放、helm-ctl `cancel` | 可拖入檔案並從 helm-ctl 取消回合 |
 | P2 | `send --wait --reply`（§7.3）、子 agent 顯示（`subagent_update`）、v2 opt-in | 主控可取得 worker 的結構化結果 |
 
 測試策略：

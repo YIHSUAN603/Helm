@@ -52,7 +52,11 @@ def main():
         """)
         page.route("**/src/ipc/pty.ts*", instrument_pty)
         page.route("**/src/ipc/dialog.ts*", lambda route: route.fulfill(
-            body="export const pickFolder = async () => window.__folderPath; export const pickImage = async () => null;",
+            body="""
+                export const pickFolder = async () => window.__folderPath;
+                export const pickFiles = async () => [];
+                export const pickImage = async () => null;
+            """,
             content_type="text/javascript",
         ))
         boot(page)

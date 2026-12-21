@@ -279,6 +279,7 @@ async function runSend(
         not_ready: "The ACP agent is still waiting to start",
         busy: "The ACP agent is already handling a prompt",
         exited: "The ACP agent has exited",
+        handoff_changed: "The ACP handoff changed before sending",
       };
       return fail({ code: "invalid_state", message: messages[result.reason] });
     }

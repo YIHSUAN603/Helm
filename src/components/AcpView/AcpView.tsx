@@ -1,17 +1,23 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
 import {
-  cancelAcpTurn, getAcpView, selectAcpPermission, sendAcpPrompt, setAcpSessionConfig, startAcp, subscribeAcp,
+  authenticateAcp, cancelAcpTurn, getAcpHandoff, getAcpView, selectAcpPermission, sendAcpPrompt,
+  setAcpSessionConfig, setAcpSessionMode, startAcp, subscribeAcp, switchAcpAgent,
 } from "../../acp/runtime";
+import { acpLauncherKey, matchesAcpLauncher, restoreAcpHistory } from "../../acp/conversation";
 import { cleanAcpText } from "../../acp/decode";
+import { acpFileLink, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES, type AcpFileLink } from "../../acp/promptInput";
 import { contextLeftPercent } from "../../acp/transcript";
-import type { ConfigOption } from "../../acp/types";
-import { getProfile } from "../../agents/registry";
+import type { AvailableCommand, ConfigOption, SessionModeState } from "../../acp/types";
+import { getProfile, listLaunchers } from "../../agents/registry";
 import { handleDismissKey } from "../../focus/focusUtils";
 import { useT } from "../../i18n";
+import { pickFiles } from "../../ipc/dialog";
 import { openExternalUrl } from "../../ipc/opener";
 import { useSessionStore, type Session } from "../../store/sessions";
 import { useSettingsStore } from "../../store/settings";
+import type { AcpInstallGuide } from "../../agents/types";
+import { SidebarMenu } from "../SessionSidebar/SidebarMenu";
 import { AgentMark } from "../AgentMark/AgentMark";
 import { TranscriptEntries } from "./AcpTranscript";
 import "./AcpView.css";
@@ -25,24 +31,11 @@ const statusSymbols = {
   exited: "×",
 } as const;
 
-const installGuides = [
-  {
-    command: "claude-agent-acp",
-    package: "@agentclientprotocol/claude-agent-acp",
-    docs: "https://github.com/agentclientprotocol/claude-agent-acp#standalone-executables",
-  },
-  {
-    command: "codex-acp",
-    package: "@agentclientprotocol/codex-acp",
-    docs: "https://github.com/agentclientprotocol/codex-acp#installation",
-  },
-];
-
-function AdapterSetup({ command }: { command: string }) {
+function AdapterSetup({ command, guide }: { command: string; guide?: AcpInstallGuide }) {
   const t = useT();
-  const guide = installGuides.find((item) => item.command === command);
   const [copyLabel, setCopyLabel] = useState("acp.copyInstall");
-  const install = guide && `npm install -g ${guide.package}`;
+  const install = guide?.command;
+  const docs = guide?.docs;
 
   async function copyInstall() {
     if (!install) return;
@@ -57,10 +50,10 @@ function AdapterSetup({ command }: { command: string }) {
   return <div className="acp-setup">
     <div>{t(guide ? "acp.installInTerminal" : "acp.hintInstall", { command })}</div>
     {guide && <>
-      <pre><code>{install}</code></pre>
+      {install && <pre><code>{install}</code></pre>}
       <div className="acp-setup-actions">
-        <button type="button" aria-live="polite" onClick={() => void copyInstall()}>{t(copyLabel)}</button>
-        <button type="button" onClick={() => void openExternalUrl(guide.docs)}>{t("acp.installDocs")}</button>
+        {install && <button type="button" aria-live="polite" onClick={() => void copyInstall()}>{t(copyLabel)}</button>}
+        {docs && <button type="button" onClick={() => void openExternalUrl(docs)}>{t("acp.installDocs")}</button>}
       </div>
     </>}
     <div>{t("acp.installRetry")}</div>
@@ -99,9 +92,10 @@ function selectedConfigLabel(option: SelectConfig | undefined) {
   return cleanAcpText(label ?? option.currentValue).trim();
 }
 
-function ModelPicker({ id, options, disabled, pending, error, onClose }: {
+function ModelPicker({ id, options, modes, disabled, pending, error, onClose }: {
   id: string;
   options: SelectConfig[];
+  modes?: SessionModeState;
   disabled: boolean;
   pending?: boolean;
   error?: string;
@@ -117,7 +111,7 @@ function ModelPicker({ id, options, disabled, pending, error, onClose }: {
   return <div className="acp-model-picker" ref={panel} role="group" aria-label={t("acp.modelPicker")}
     onKeyDown={(event) => handleDismissKey(event, onClose)}>
     {options.map((option) => <label key={option.id}>
-      <span>{t(option.category === "model" ? "acp.model" : "acp.reasoningEffort")}</span>
+      <span>{t(option.category === "model" ? "acp.model" : option.category === "mode" ? "acp.mode" : "acp.reasoningEffort")}</span>
       <select value={option.currentValue} disabled={disabled} onChange={(event) => {
         close.current?.focus();
         void setAcpSessionConfig(id, option.id, event.target.value);
@@ -129,7 +123,16 @@ function ModelPicker({ id, options, disabled, pending, error, onClose }: {
           : <option key={item.value} value={item.value}>{item.name}</option>)}
       </select>
     </label>)}
-    {options.length === 0 && <div role="status">{t("acp.modelUnavailable")}</div>}
+    {modes && <label>
+      <span>{t("acp.mode")}</span>
+      <select value={modes.currentModeId} disabled={disabled} onChange={(event) => {
+        close.current?.focus();
+        void setAcpSessionMode(id, event.target.value);
+      }}>
+        {modes.availableModes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
+      </select>
+    </label>}
+    {options.length === 0 && !modes && <div role="status">{t("acp.modelUnavailable")}</div>}
     {pending && <div role="status">{t("acp.modelUpdating")}</div>}
     {error && <div role="alert">{t("acp.modelError")} <span>{error}</span></div>}
     <button type="button" ref={close} onClick={onClose}>{t("acp.modelDone")}</button>
@@ -164,6 +167,13 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const [draft, setDraft] = useState("");
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [showLatest, setShowLatest] = useState(false);
+  const [skipHandoff, setSkipHandoff] = useState<string>();
+  const [handoffChanged, setHandoffChanged] = useState(false);
+  const [files, setFiles] = useState<AcpFileLink[]>([]);
+  const [fileError, setFileError] = useState(false);
+  const [commandIndex, setCommandIndex] = useState(0);
+  const [dismissedCommands, setDismissedCommands] = useState<string>();
+  const picking = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const statusControl = useRef<HTMLDivElement>(null);
@@ -176,21 +186,44 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const showStart = view.phase === "idle" && restored;
   const showLaunch = showStart || view.canRetry;
   const command = cleanAcpText(session?.acp?.command ?? "").trim();
-  const cwd = cleanAcpText(view.cwd ?? session?.cwd ?? "~");
+  const directory = view.cwd ?? session?.cwd;
+  const cwd = cleanAcpText(directory ?? "~");
   const adapter = command.split(/[\\/]/).pop() || command;
   const agentName = getAgentName(session) || adapter || t("acp.role.agent");
   const status = view.permission ? "approval" : view.busy ? "running" : view.phase;
   const statusKey = status === "approval" || status === "running" ? "acp." + status : "acp.phase." + status;
   const statusLabel = t(statusKey);
-  const hasHistory = view.transcript.entries.length > 0 || view.notices.length > 0;
+  const storedHistory = session?.acpConversation?.history;
+  const restoredEntries = useMemo(() => restoreAcpHistory(storedHistory ?? []), [storedHistory]);
+  const entries = view.phase === "idle" ? restoredEntries : view.transcript.entries;
+  const hasHistory = entries.length > 0 || view.notices.length > 0;
+  const acpLaunch = session?.acp;
+  const acpLaunchers = listLaunchers().filter(({ acp }) => acp);
+  const currentLauncher = acpLaunch && acpLaunchers.find((launcher) =>
+    matchesAcpLauncher(launcher, session?.acpConversation?.activeKey, acpLaunch, session?.agentId ?? null));
+  const alternatives = acpLaunchers.filter((launcher) => launcher !== currentLauncher);
   const permission = view.permission;
   const usage = view.transcript.usage;
   const contextRemaining = usage && contextLeftPercent(usage.used, usage.size);
   const config = view.transcript.configOptions?.filter((item): item is SelectConfig => item.type === "select");
   const modelConfig = config?.find((item) => item.category === "model");
   const effortConfig = config?.find((item) => item.category === "thought_level");
+  const modeConfig = config?.find((item) => item.category === "mode");
+  const modes = !modeConfig && view.transcript.modes
+    ? { ...view.transcript.modes, currentModeId: view.transcript.currentModeId ?? view.transcript.modes.currentModeId }
+    : undefined;
+  const mode = selectedConfigLabel(modeConfig) || modes?.availableModes.find(({ id }) => id === modes.currentModeId)?.name;
   const model = selectedConfigLabel(modelConfig);
   const effort = selectedConfigLabel(effortConfig);
+  const handoff = canSend ? getAcpHandoff(id) : undefined;
+  const handoffKey = handoff && session?.acp?.sessionId
+    ? JSON.stringify([session.acp.sessionId, session.acpConversation?.activeKey, handoff])
+    : undefined;
+  const authFailure = view.startupFailure?.kind === "authRequired" ? view.startupFailure : undefined;
+  const slashCommand = isAcpSlashCommand(draft, view.transcript.availableCommands);
+  const commands = canSend && draft !== dismissedCommands && draft !== "/model"
+    ? matchAcpCommands(draft, view.transcript.availableCommands)
+    : [];
 
   useEffect(() => {
     if (!restored) startAcp(id);
@@ -235,21 +268,79 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     else if (view.busy) cancel.current?.focus();
   }, [active, canSend, view.busy]);
 
+  function completeCommand(command: AvailableCommand) {
+    setDraft("/" + command.name + " ");
+    setCommandIndex(0);
+    input.current?.focus();
+  }
+
+  async function addFiles() {
+    if (!canSend || picking.current) return;
+    picking.current = true;
+    setFileError(false);
+    try {
+      const paths = await pickFiles(directory);
+      const links = paths.map(acpFileLink).filter((file) => file !== undefined);
+      const combined = [...new Map([...files, ...links].map((file) => [file.uri, file])).values()];
+      if (paths.length !== links.length || combined.length > MAX_ACP_FILES) setFileError(true);
+      setFiles(combined.slice(0, MAX_ACP_FILES));
+      if (draft.trim() === "@") setDraft("");
+    } catch {
+      setFileError(true);
+    } finally {
+      picking.current = false;
+      input.current?.focus();
+    }
+  }
+
   function submit() {
-    if (!draft.trim()) return;
+    if (!draft.trim() && !files.length) return;
+    if (draft.trim() === "@") {
+      void addFiles();
+      return;
+    }
     if (canSend && draft.trim() === "/model") {
       setDraft("");
       setShowModelPicker(true);
       return;
     }
-    if (sendAcpPrompt(id, draft).ok) {
+    const result = sendAcpPrompt(id, draft, {
+      handoff: handoff && skipHandoff !== handoffKey ? handoff : null,
+      files,
+    });
+    if (result.ok) {
       setDraft("");
+      setFiles([]);
+      setFileError(false);
+      setSkipHandoff(undefined);
+      setHandoffChanged(false);
       jumpToLatest();
+    } else if (result.reason === "handoff_changed") {
+      setHandoffChanged(true);
     }
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+    if (event.target === input.current && commands.length) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        setCommandIndex((index) => (index + step + commands.length) % commands.length);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDismissedCommands(draft);
+        return;
+      }
+      const selected = commands[commandIndex] ?? commands[0];
+      if (event.key === "Enter" && !event.shiftKey && ("/" + selected.name !== draft || selected.input)) {
+        event.preventDefault();
+        completeCommand(selected);
+        return;
+      }
+    }
     if (event.target === input.current && event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       submit();
@@ -267,7 +358,20 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
       aria-label={t("acp.conversation", { agent: agentName })} onKeyDown={onKeyDown}>
       <header className="acp-header">
         <AgentMark agentId={session?.agentId} />
-        <strong className="acp-agent-name" title={agentName}>{agentName}</strong>
+        <div className="acp-agent-identity">
+          <strong className="acp-agent-name" title={agentName}>{agentName}</strong>
+          {alternatives.length > 0 && <SidebarMenu
+            label={t("acp.switchAgent")}
+            triggerText="⇄"
+            triggerClass="acp-switch-agent"
+            menuClass="acp-switch-agent-menu"
+            disabled={view.phase === "starting" || view.busy || !!view.permission || view.configPending}
+            items={alternatives.map((launcher) => ({
+              id: acpLauncherKey(launcher), label: launcher.label, mode: "ACP", agentId: launcher.profileId,
+              onSelect: () => void switchAcpAgent(id, launcher),
+            }))}
+          />}
+        </div>
         <details className="acp-connection" onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
         }} onKeyDown={(event) => {
@@ -301,12 +405,24 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
               if (event.target instanceof Element && event.target.closest("summary")) stickToBottom.current = false;
             }}>
             <div className="acp-entries" ref={history}>
-              <TranscriptEntries entries={view.transcript.entries} agentName={agentName} />
+              <TranscriptEntries entries={entries} agentName={agentName} sessionId={id} />
               {view.notices.map((entry, index) => <div className="acp-entry acp-notice" key={index}>
                 <strong role={entry.key === "acp.startError" ? "alert" : undefined}>
-                  {entry.hint === "acp.hintInstall" ? t("acp.adapterMissing", { command }) : t(entry.key)}
+                  {entry.hint === "acp.hintInstall" ? t("acp.adapterMissing", { command }) :
+                    entry.hint === "acp.hintAuth" ? t("acp.authRequired") :
+                      entry.key === "acp.startError" && view.startupFailure?.kind === "timeout" ? t("acp.startTimeout") : t(entry.key)}
                 </strong>
-                {entry.hint === "acp.hintInstall" ? <AdapterSetup command={command} /> : entry.hint && <div>{t(entry.hint)}</div>}
+                {entry.hint === "acp.hintInstall" && <AdapterSetup command={command} guide={currentLauncher?.acp?.install} />}
+                {entry.hint === "acp.hintAuth" && <div className="acp-setup">
+                  {!authFailure?.authMethods?.length && <div>{t(entry.hint)}</div>}
+                  {authFailure?.authMethods?.map((method) => <button type="button" key={method.id}
+                    disabled={!view.canRetry} title={method.description}
+                    onClick={() => {
+                      statusControl.current?.focus({ preventScroll: true });
+                      authenticateAcp(id, method.id);
+                    }}>{method.name}</button>)}
+                  {authFailure?.loginCommand && <code>{authFailure.loginCommand}</code>}
+                </div>}
                 {entry.detail && (entry.key === "acp.startError" ? <details className="acp-error-details">
                   <summary>{t("acp.errorDetails")}</summary>
                   <pre>{cleanAcpText(entry.detail)}</pre>
@@ -350,11 +466,32 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
               statusControl.current?.focus({ preventScroll: true });
               startAcp(id, view.canRetry);
             }}
-          >{t(view.canRetry ? "acp.retry" : "acp.start")}</button></div> : (
+          >{t(view.canRetry ? "acp.retry" : "acp.start")}</button>
+            {view.canSwitchBack && <button className="acp-primary" type="button" onClick={() => {
+              statusControl.current?.focus({ preventScroll: true });
+              void switchAcpAgent(id);
+            }}>{t("acp.switchBack")}</button>}
+          </div> : (
             <div className="acp-compose-content">
+              {canSend && view.connection && <div className="acp-session-state" aria-live="polite">
+                {t("acp.session." + view.connection, { agent: agentName })}
+              </div>}
+              {handoff && <div className="acp-handoff" key={handoffKey}>
+                <details open={handoffChanged || undefined}>
+                  <summary>{t("acp.handoffPreview", { agent: agentName })}</summary>
+                  <pre>{handoff}</pre>
+                </details>
+                {slashCommand ? <div>{t("acp.handoffDeferredForCommand")}</div> : <label>
+                  <input type="checkbox" checked={skipHandoff === handoffKey}
+                    onChange={(event) => setSkipHandoff(event.target.checked ? handoffKey : undefined)} />
+                  {t("acp.skipHandoff")}
+                </label>}
+                {handoffChanged && <div role="alert">{t("acp.handoffChanged")}</div>}
+              </div>}
               {showModelPicker && view.phase === "ready" && <ModelPicker
                 id={id}
-                options={[modelConfig, effortConfig].filter((option) => option !== undefined)}
+                options={[modelConfig, effortConfig, modeConfig].filter((option) => option !== undefined)}
+                modes={modes}
                 disabled={!canSend || view.configPending === true}
                 pending={view.configPending}
                 error={view.configError}
@@ -363,17 +500,39 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   input.current?.focus();
                 }}
               />}
+              {commands.length > 0 && <ul className="acp-command-list" id={id + "-acp-commands"} aria-label={t("acp.commands")}>
+                {commands.map((command, index) => <li key={command.name}>
+                  <button type="button" data-current={index === commandIndex ? "" : undefined}
+                    onClick={() => completeCommand(command)}>
+                    <code>/{command.name}{command.input?.hint && " " + command.input.hint}</code>
+                    {command.description && <span>{command.description}</span>}
+                  </button>
+                </li>)}
+              </ul>}
+              {files.length > 0 && <ul className="acp-attachments" aria-label={t("acp.attachments")}>
+                {files.map((file) => <li key={file.uri}>
+                  <span title={file.uri}>{file.name}</span>
+                  {canSend && <button type="button" onClick={() => setFiles((previous) => previous.filter(({ uri }) => uri !== file.uri))}
+                    aria-label={t("acp.removeAttachment", { file: file.name })}>×</button>}
+                </li>)}
+              </ul>}
+              {fileError && <div role="alert" className="acp-compose-error">{t("acp.fileError", { limit: MAX_ACP_FILES })}</div>}
               <div className="acp-compose-field">
                 <span className="acp-compose-mark" aria-hidden="true">›</span>
                 <textarea
                   data-agent-input
                   ref={input}
                   aria-label={t("acp.prompt", { agent: agentName })}
+                  aria-controls={commands.length ? id + "-acp-commands" : undefined}
                   placeholder={t("acp.prompt", { agent: agentName })}
                   disabled={!canSend}
                   value={draft}
                   rows={1}
-                  onChange={(event) => setDraft(event.target.value)}
+                  onChange={(event) => {
+                    setDraft(event.target.value);
+                    setCommandIndex(0);
+                    setDismissedCommands(undefined);
+                  }}
                 />
                 {view.busy ? <button
                   ref={cancel}
@@ -382,20 +541,27 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   type="button"
                   onClick={() => cancelAcpTurn(id)}
                 ><span aria-hidden="true">■</span> {t("acp.cancel")}</button> :
-                  <button className="acp-primary acp-send" type="submit" disabled={!canSend || view.configPending || !draft.trim()}
+                  <button className="acp-primary acp-send" type="submit" disabled={!canSend || view.configPending || (!draft.trim() && !files.length)}
                     aria-label={t("acp.send")} title={t("acp.send")}>
                     <span aria-hidden="true">↵</span>
                   </button>}
               </div>
+              {canSend && <div className="acp-input-actions">
+                <button type="button" onClick={() => void addFiles()} title={t("acp.attachFile")} aria-label={t("acp.attachFile")}>@</button>
+                {(model || effort || mode) && <button className="acp-model" type="button" onClick={() => setShowModelPicker((shown) => !shown)}
+                  disabled={view.configPending} aria-expanded={showModelPicker} aria-label={t("acp.modelPicker")}>
+                  {[[model, effort].filter(Boolean).join(" "), mode].filter(Boolean).join(" · ")}
+                </button>}
+              </div>}
               <div className="acp-compose-footer">
-                {model && <span className="acp-model" title={model}>{model}{effort && ` ${effort}`}</span>}
+                {model && !canSend && <span className="acp-model" title={model}>{model}{effort && ` ${effort}`}</span>}
                 <code className="acp-cwd" title={cwd}><bdi>{cwd}</bdi></code>
                 {contextRemaining !== undefined && <span className="acp-context">
                   {t("toolbar.contextLeftValue", { percent: Math.floor(contextRemaining) })}
                 </span>}
               </div>
               {canSend && <div className="acp-hint">
-                {t("acp.newline")}{(modelConfig || effortConfig) && <> · {t("acp.modelHint")}</>}
+                {t("acp.newline")}{(modelConfig || effortConfig || modeConfig || modes) && <> · {t("acp.modelHint")}</>}
               </div>}
             </div>
           )}

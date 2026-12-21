@@ -195,6 +195,12 @@ export const BUILTIN_LAUNCHERS: AgentLauncher[] = [
   { label: "Shell", command: "", profileId: null },
   { label: "Claude Code", command: "claude", profileId: "claude-code" },
   { label: "Codex", command: "codex", profileId: "codex" },
-  { label: "Claude Code (ACP)", command: "", profileId: "claude-code", acp: { command: "claude-agent-acp" } },
-  { label: "Codex (ACP)", command: "", profileId: "codex", acp: { command: "codex-acp" } },
+  { label: "Claude Code (ACP)", command: "", profileId: "claude-code", acp: { id: "claude-code", command: "claude-agent-acp", install: {
+    command: "npm install -g @agentclientprotocol/claude-agent-acp",
+    docs: "https://github.com/agentclientprotocol/claude-agent-acp#standalone-executables",
+  } } },
+  { label: "Codex (ACP)", command: "", profileId: "codex", acp: { id: "codex", command: "codex-acp", install: {
+    command: "npm install -g @agentclientprotocol/codex-acp",
+    docs: "https://github.com/agentclientprotocol/codex-acp#installation",
+  } } },
 ];

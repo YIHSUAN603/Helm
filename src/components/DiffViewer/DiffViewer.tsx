@@ -118,6 +118,10 @@ export function DiffViewer() {
 
   const onClose = () => {
     closeDiff();
+    if (target.focusOrigin?.isConnected) {
+      target.focusOrigin.focus();
+      if (document.activeElement === target.focusOrigin) return;
+    }
     if (!filesOpen) {
       focusActiveTerminal();
       return;
@@ -141,7 +145,7 @@ export function DiffViewer() {
       const file = target.repoFiles[(idx + delta + target.repoFiles.length) % target.repoFiles.length];
       openDiff({ ...target, ...file, scope: target.listScope ?? target.scope, listScope: undefined });
     } else if (next) {
-      openDiff({ ...next, sessionId: target.sessionId });
+      openDiff({ ...next, sessionId: target.sessionId, focusOrigin: target.focusOrigin });
     }
   };
 

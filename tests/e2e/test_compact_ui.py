@@ -34,14 +34,26 @@ def main() -> int:
         launcher = page.get_by_role("button", name="選擇終端類型")
         launcher.click()
         expect(page.get_by_role("menuitem").locator(".sidebar-launcher-label")).to_have_text([
-            "Shell", "Claude Code", "Codex", "Claude Code", "Codex",
+            "Shell", "Claude Code", "Codex",
         ])
         expect(page.get_by_role("menuitem").locator(".sidebar-mode")).to_have_text([
-            "終端", "終端", "終端", "ACP", "ACP",
+            "終端", "終端", "終端",
         ])
         expect(page.get_by_role("menuitem", name="Shell")).to_be_focused()
         page.keyboard.press("End")
-        expect(page.get_by_role("menuitem", name="Codex (ACP)", exact=True)).to_be_focused()
+        acp_entry = page.get_by_role("menuitem", name="ACP", exact=True)
+        expect(acp_entry).to_be_focused()
+        page.keyboard.press("Enter")
+        acp_menu = page.get_by_role("menu", name="ACP", exact=True)
+        expect(acp_menu.get_by_role("menuitem", name="返回工作階段類型")).to_be_focused()
+        expect(acp_menu.locator(".sidebar-launcher-label")).to_have_text(["Claude Code", "Codex"])
+        expect(acp_menu.locator(".sidebar-mode")).to_have_text(["ACP", "ACP"])
+        page.keyboard.press("End")
+        expect(acp_menu.get_by_role("menuitem", name="設定自訂代理程式", exact=True)).to_be_focused()
+        page.keyboard.press("ArrowUp")
+        expect(acp_menu.get_by_role("menuitem", name="瀏覽 ACP Registry", exact=True)).to_be_focused()
+        page.keyboard.press("ArrowUp")
+        expect(acp_menu.get_by_role("menuitem", name="Codex (ACP)", exact=True)).to_be_focused()
         page.keyboard.press("Escape")
         expect(launcher).to_be_focused()
         launcher.click()

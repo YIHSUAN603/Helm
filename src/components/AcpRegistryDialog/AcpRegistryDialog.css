@@ -1,0 +1,45 @@
+.acp-registry-dialog {
+  box-sizing: border-box;
+  width: min(580px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--sidebar-bg);
+  color: var(--fg);
+}
+
+.acp-registry-dialog::backdrop { background: #0006; }
+
+.acp-registry-dialog > header,
+.acp-registry-dialog > footer,
+.acp-registry-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.acp-registry-dialog > header,
+.acp-registry-dialog > footer { padding: 12px; }
+.acp-registry-dialog > header { justify-content: space-between; }
+.acp-registry-dialog h2 { margin: 0; font-size: 16px; }
+
+.acp-registry-dialog button,
+.acp-registry-dialog input {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--app-bg);
+  color: inherit;
+  font: inherit;
+}
+
+.acp-registry-dialog button { cursor: pointer; }
+.acp-registry-dialog button:hover { background: var(--hover); }
+.acp-registry-dialog > input { box-sizing: border-box; width: calc(100% - 24px); margin-inline: 12px; }
+.acp-registry-list { max-height: min(60vh, calc(100vh - 170px)); overflow: auto; padding: 0 12px; font-size: 13px; }
+.acp-registry-list p { margin: 8px 0; color: var(--muted); }
+.acp-registry-list ul { padding: 0; margin: 0; list-style: none; }
+.acp-registry-list li { padding-block: 12px; border-top: 1px solid var(--border); }
+.acp-registry-list code { display: block; margin: 6px 0; overflow-wrap: anywhere; user-select: text; }

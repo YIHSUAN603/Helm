@@ -29,6 +29,7 @@ import { DEFAULT_WORKSPACE_ID } from "./workspaceGroups.ts";
 import { TASKS_CAP } from "./sessionBrief.ts";
 import type { BriefTask } from "../agents/hookEvents.ts";
 import { normalizeAcpLaunch } from "../acp/launch.ts";
+import { normalizeAcpConversation, type AcpConversation } from "../acp/conversation.ts";
 import type { AcpLaunchSpec } from "../agents/types.ts";
 
 /**
@@ -49,6 +50,7 @@ export type SnapshotSessionStatus = "idle" | "busy" | "exited";
 export interface SnapshotSession {
   kind?: "pty" | "acp";
   acp?: AcpLaunchSpec;
+  acpConversation?: AcpConversation;
   id: string;
   title: string;
   status: SnapshotSessionStatus;
@@ -112,6 +114,7 @@ export interface SessionSnapshot {
 export interface ProjectableSession {
   kind?: "pty" | "acp";
   acp?: AcpLaunchSpec;
+  acpConversation?: AcpConversation;
   id: string;
   title: string;
   status: SnapshotSessionStatus;
@@ -180,7 +183,12 @@ export function projectSnapshot(input: ProjectSnapshotInput): SessionSnapshot {
     };
     if (s.cwd !== undefined) out.cwd = s.cwd;
     if (s.kind) out.kind = s.kind;
-    if (s.kind === "acp" && s.acp) out.acp = normalizeAcpLaunch(s.acp);
+    if (s.kind === "acp" && s.acp) {
+      const env = s.acp.env && Object.fromEntries(Object.entries(s.acp.env)
+        .filter(([key, value]) => value !== s.env?.[key]));
+      out.acp = normalizeAcpLaunch({ ...s.acp, env: env && Object.keys(env).length ? env : undefined });
+      if (s.acpConversation) out.acpConversation = s.acpConversation;
+    }
     if (s.env && Object.keys(s.env).length > 0) out.env = { ...s.env };
     if (s.titleLocked) out.titleLocked = true;
     if (s.agentLabel !== undefined) out.agentLabel = s.agentLabel;
@@ -270,6 +278,7 @@ function normalizeSession(item: unknown): SnapshotSession | null {
     cwd,
     kind,
     acp,
+    acpConversation,
     env,
     titleLocked,
     agentId,
@@ -306,6 +315,8 @@ function normalizeSession(item: unknown): SnapshotSession | null {
     out.acp = normalizeAcpLaunch(acp);
     if (!out.acp) return null;
     out.kind = kind;
+    const conversation = normalizeAcpConversation(acpConversation);
+    if (conversation) out.acpConversation = conversation;
   } else if (kind === "pty") {
     out.kind = kind;
   }
@@ -568,6 +579,7 @@ export function snapshotFieldsEqual(a: ProjectableSession, b: ProjectableSession
     a.workspaceId === b.workspaceId &&
     a.cwd === b.cwd &&
     a.kind === b.kind &&
+    a.acpConversation === b.acpConversation &&
     a.acp?.command === b.acp?.command &&
     a.acp?.sessionId === b.acp?.sessionId &&
     sameStringArray(a.acp?.args, b.acp?.args) &&

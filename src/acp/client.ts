@@ -1,7 +1,8 @@
 import {
-  decodeConfigResult, decodeInitializeResult, decodeLine, decodeModeResult,
-  decodeNewSessionResult, decodePermissionRequest, decodePromptResult, decodeSessionUpdate,
+  decodeAuthenticateResult, decodeConfigResult, decodeInitializeResult, decodeLine, decodeModeResult,
+  decodeNewSessionResult, decodeReconnectResult, decodePermissionRequest, decodePromptResult, decodeSessionUpdate,
 } from "./decode.ts";
+import type { AcpMcpServer } from "./mcp.ts";
 import type { RpcId } from "./decode.ts";
 import type {
   ContentBlock, PermissionOutcome, PermissionRequest, SessionUpdate,
@@ -78,8 +79,22 @@ export class AcpClient {
     return result;
   }
 
-  newSession(cwd: string) {
-    return this.request("session/new", { cwd, mcpServers: [] }, decodeNewSessionResult);
+  authenticate(methodId: string) {
+    return this.request("authenticate", { methodId }, decodeAuthenticateResult);
+  }
+
+  newSession(cwd: string, mcpServers: readonly AcpMcpServer[] = []) {
+    return this.request("session/new", { cwd, mcpServers }, decodeNewSessionResult);
+  }
+
+  async reconnectSession(
+    method: "session/load" | "session/resume",
+    sessionId: string,
+    cwd: string,
+    mcpServers: readonly AcpMcpServer[],
+  ) {
+    const result = await this.request(method, { sessionId, cwd, mcpServers }, decodeReconnectResult);
+    return { ...result, sessionId };
   }
 
   prompt(sessionId: string, blocks: readonly ContentBlock[]) {
@@ -91,7 +106,7 @@ export class AcpClient {
   }
 
   setMode(sessionId: string, modeId: string) {
-    return this.request("session/set_mode", { sessionId, modeId }, decodeModeResult);
+    return this.request("session/set_mode", { sessionId, modeId }, decodeModeResult, CONFIG_TIMEOUT_MS);
   }
 
   cancel(sessionId: string): void {

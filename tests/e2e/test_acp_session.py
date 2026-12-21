@@ -33,10 +33,16 @@ export async function acpWrite(id, line) {
   window.__acpWrites.push({ id, ...request, processId: id });
   const { deliver } = process;
   const reply = (result) => deliver({ id: request.id, result });
-  const sessionId = "session-" + id;
+  const sessionId = "session-" + id + (window.__switchTest ? "-" + process.command : "");
   const update = (data) => deliver({ method: "session/update", params: { sessionId, update: data } });
   if (request.method === "initialize") {
-    const initialized = () => reply({ protocolVersion: 1 });
+    const initialized = () => reply({
+      protocolVersion: 1, agentCapabilities: window.__switchTest ? { loadSession: true } : {},
+      authMethods: process.command === window.__authAcpCommand ? [
+        { id: "provider", name: "Provider sign-in", type: "agent" },
+        { id: "terminal", name: "Terminal sign-in", type: "terminal", args: ["--login"] },
+      ] : [],
+    });
     if (process.command === "shared-acp") window.__finishAcpHandshake = initialized;
     else initialized();
   }
@@ -51,12 +57,24 @@ export async function acpWrite(id, line) {
       options: process.model === "fast" ? [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }]
         : [{ value: "high", name: "High" }] },
   ];
+  if (request.method === "authenticate" && request.params.methodId === "provider") {
+    process.authenticated = true;
+    reply({});
+  }
   if (request.method === "session/new") {
-    if (process.command === window.__authAcpCommand) {
-      deliver({ id: request.id, error: { code: -32000, message: "Authentication required" } });
+    if (process.command === window.__authAcpCommand && !process.authenticated) {
+      deliver({ id: request.id, error: { code: -32000, message: "Error" } });
     } else {
+      update({ sessionUpdate: "available_commands_update", availableCommands: [
+        { name: "review", description: "Review a file", input: { hint: "path" } },
+      ] });
       reply({ sessionId, configOptions: process.command === "shared-acp" ? [] : configOptions() });
     }
+  }
+  if (request.method === "session/load") {
+    update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Original project task" } });
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Completed an initial pass." } });
+    reply({ configOptions: configOptions() });
   }
   if (request.method === "session/set_config_option") {
     const { configId, value } = request.params;
@@ -75,6 +93,14 @@ export async function acpWrite(id, line) {
   }
   if (request.method === "session/prompt") {
     process.prompt = request.id;
+    if (window.__switchTest) {
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text",
+        text: request.params.prompt[0]?.text?.startsWith("/review ") ? "Review command executed." :
+          process.command === "claude-agent-acp" ? "Completed an initial pass." : "Picked up the work." },
+      });
+      reply({ stopReason: "end_turn" });
+      return;
+    }
     if (request.params.prompt[0].text === "Check working status") {
       window.__finishAcpTurn = () => reply({ stopReason: "end_turn" });
       return;
@@ -134,10 +160,30 @@ def main():
             ("**/src/ipc/pty.ts", PTY),
             ("**/src/ipc/ctl.ts", CTL),
             ("**/src/ipc/acp.ts", ACP),
+            ("**/src/ipc/dialog.ts", """
+                export async function pickFiles() { return ["/repo/spec #1.txt"]; }
+                export async function pickFolder() { return null; }
+                export async function pickImage() { return null; }
+                export async function pickSpriteSheet() { return null; }
+            """),
+            ("**/src/ipc/opener.ts", """
+                export async function openExternalUrl(url) {
+                    (window.__acpExternalUrls ??= []).push(url);
+                }
+            """),
             ("**/src/ipc/notify.ts", NOTIFY),
             ("**/@tauri-apps_api_path.js*", PATH),
         ]:
             mock(pattern, source)
+        mock("**/src/ipc/acpRegistry.ts", """
+            export async function fetchAcpCatalog() {
+                return [
+                  { id: "registry-example", name: "Registry Example", version: "1.2.3",
+                    distribution: { runtime: "npx", package: "example-acp@1.2.3", args: ["acp"] } },
+                  { id: "registry-native", name: "Registry Native", version: "1.2.3" },
+                ];
+            }
+        """)
         boot(page)
         page.wait_for_function("window.__ctlListening && window.__ptySpawned?.length")
         caller = page.evaluate("window.__ptySpawned[0]")
@@ -153,11 +199,28 @@ def main():
         page.locator(".sidebar-session-launchers").first.click()
         claude_mark = '[data-agent-mark="claude-code"]'
         codex_mark = '[data-agent-mark="codex"]'
+        expect(page.get_by_role("menuitem", name="Claude Code", exact=True).locator(claude_mark)).to_be_visible()
+        page.get_by_role("menuitem", name="ACP", exact=True).click()
         claude_launcher = page.get_by_role("menuitem", name="Claude Code (ACP)", exact=True)
         expect(claude_launcher.locator(claude_mark)).to_be_visible()
         expect(page.get_by_role("menuitem", name="Codex (ACP)", exact=True).locator(codex_mark)).to_be_visible()
-        expect(page.get_by_role("menuitem", name="Claude Code", exact=True).locator(claude_mark)).to_be_visible()
         expect(claude_launcher.locator(".sidebar-mode")).to_have_text("ACP")
+        page.get_by_role("menuitem", name="瀏覽 ACP Registry", exact=True).click()
+        catalog = page.get_by_role("dialog", name="瀏覽 ACP Registry")
+        expect(catalog.get_by_text("Registry Example", exact=True)).to_be_visible()
+        catalog.get_by_role("button", name="開啟官方 Registry 網站").click()
+        catalog.get_by_role("button", name="關閉", exact=True).click()
+        page.locator(".sidebar-session-launchers").first.click()
+        page.get_by_role("menuitem", name="ACP", exact=True).click()
+        page.get_by_role("menuitem", name="設定自訂代理程式", exact=True).click()
+        r.eq("ACP menu opens catalog and custom setup without starting an adapter", page.evaluate(
+            "() => [window.__acpExternalUrls, window.__acpSpawns.length]",
+        ), [[
+            "https://agentclientprotocol.com/get-started/registry",
+            "https://github.com/YIHSUAN603/Helm#supported-agents--customization",
+        ], 0])
+        page.locator(".sidebar-session-launchers").first.click()
+        page.get_by_role("menuitem", name="ACP", exact=True).click()
         claude_launcher.click()
         prompt = page.locator('.pane[data-active="true"] [data-agent-input]')
         expect(prompt).to_be_enabled()
@@ -184,9 +247,13 @@ def main():
         r.eq("ACP uses its own pane", page.locator('.pane[data-active="true"] .xterm').count(), 0)
         r.eq("ctl get identifies ACP", ctl("get", {"target": target})["result"]["session"]["kind"], "acp")
 
+        prompt.fill("/rev")
+        expect(page.locator(".acp-command-list")).to_contain_text("/review path")
+        prompt.press("Enter")
+        expect(prompt).to_have_value("/review ")
         prompt.fill("/model")
         prompt.press("Enter")
-        picker = page.get_by_role("group", name="模型設定")
+        picker = page.get_by_role("group", name="代理程式設定")
         model = picker.get_by_role("combobox", name="模型", exact=True)
         effort = picker.get_by_role("combobox", name="推理強度")
         expect(model).to_be_focused()
@@ -279,7 +346,7 @@ def main():
             font_size.fill(str(size))
             expect(prompt).to_have_css("font-size", f"{size}px")
             expect(reply).to_have_css("font-size", f"{size}px")
-            expect(header.locator(".acp-status")).to_have_css("font-size", f"{size * .85:g}px")
+            expect(header.locator(".acp-status")).to_have_css("font-size", f"{size * .92:g}px")
         page.locator(".settings-close").click()
         expect(pane.locator(".acp-markdown strong")).to_have_text("updated")
         tool = pane.locator('details.acp-tool[data-status="completed"]')
@@ -287,6 +354,11 @@ def main():
         tool.locator("summary").first.click()
         expect(tool.locator(".acp-diff pre")).to_be_visible()
         expect(tool.locator(".acp-diff pre")).to_have_text("Hello")
+        transcript_diff = tool.get_by_role("button", name="檢視變更：/repo/sample.txt")
+        transcript_diff.click()
+        expect(page.locator(".diff-card")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(transcript_diff).to_be_focused()
         replies = pane.locator(".acp-agent")
         expect(pane.locator(".acp-user .acp-message-mark")).to_have_text("›")
         r.check("the user prompt fills the transcript width", pane.locator(".acp-user").evaluate("""element => {
@@ -430,11 +502,109 @@ def main():
             "id => window.__acpSpawns.filter(options => options.id === id).length", failed), 2)
 
         page.evaluate("window.__authAcpCommand = 'claude-agent-acp'")
-        r.check("ctl opens an ACP session that requires sign-in", ctl(
-            "new", {"launcher": "Claude Code (ACP)", "focus": True})["ok"])
-        expect(active_pane.get_by_text("請先用代理程式的 CLI 登入。")).to_be_visible()
+        sign_in = ctl("new", {"launcher": "Claude Code (ACP)", "focus": True})["result"]["id"]
+        expect(active_pane.get_by_text("claude auth login", exact=True)).to_be_visible()
         expect(copy_install).to_have_count(0)
         expect(retry).to_be_enabled()
+        expect(active_pane.get_by_role("button", name="Terminal sign-in")).to_have_count(0)
+        active_pane.get_by_role("button", name="Provider sign-in").click()
+        expect(prompt).to_be_enabled()
+        r.eq("explicit sign-in authenticates then starts the same Helm session", page.evaluate(
+            """id => window.__acpWrites.filter(x => x.processId === id)
+              .map(x => [x.method, x.params?.methodId ?? null])""", sign_in),
+            [["initialize", None], ["session/new", None],
+             ["initialize", None], ["authenticate", "provider"], ["session/new", None]])
+        page.evaluate("""() => {
+          window.__authAcpCommand = undefined;
+          window.__switchTest = true;
+        }""")
+        switching = ctl("new", {"launcher": "Claude Code (ACP)", "focus": True})["result"]["id"]
+        expect(prompt).to_be_enabled()
+        prompt.fill("Original project task")
+        prompt.press("Enter")
+        expect(transcript.get_by_text("Completed an initial pass.", exact=True)).to_be_visible()
+        header.get_by_role("button", name="切換代理程式").click()
+        header.get_by_role("menuitem", name="Codex (ACP)").click()
+        expect(header.locator(codex_mark)).to_be_visible()
+        expect(prompt).to_be_enabled()
+        expect(active_pane.get_by_text("已開啟新的 Codex 工作階段")).to_be_visible()
+        expect(transcript.get_by_text("Completed an initial pass.", exact=True)).to_be_visible()
+        prompt.fill("/review spec.txt")
+        expect(active_pane.get_by_text("執行斜線指令時，交接內容會保留到下一則訊息。")).to_be_visible()
+        prompt.press("Enter")
+        expect(transcript.get_by_text("Review command executed.", exact=True)).to_be_visible()
+        command_prompt = page.evaluate("""id => window.__acpWrites.filter(x => x.processId === id &&
+          x.method === 'session/prompt').at(-1).params.prompt""", switching)
+        r.eq("an advertised slash command precedes and defers the handoff", command_prompt,
+             [{"type": "text", "text": "/review spec.txt"}])
+        active_pane.locator(".acp-handoff summary").click()
+        expect(active_pane.locator(".acp-handoff pre")).to_contain_text("Original project task")
+        prompt.fill("Continue the project task")
+        prompt.press("Enter")
+        expect(transcript.get_by_text("Picked up the work.", exact=True)).to_be_visible()
+        handoff = page.evaluate("""id => window.__acpWrites.find(x => x.processId === id &&
+          x.params?.prompt?.some(block => block.text === 'Continue the project task')).params.prompt""", switching)
+        r.check("the next prompt receives bounded prior context", "Original project task" in handoff[0]["text"])
+        r.eq("the current prompt is a distinct block", handoff[-1]["text"], "Continue the project task")
+        header.get_by_role("button", name="切換代理程式").click()
+        header.get_by_role("menuitem", name="Claude Code (ACP)").click()
+        expect(header.locator(claude_mark)).to_be_visible()
+        expect(prompt).to_be_enabled()
+        expect(active_pane.get_by_text("已接續 Claude Code 原本的工作階段")).to_be_visible()
+        expect(transcript.get_by_text("Completed an initial pass.", exact=True)).to_have_count(1)
+        r.check("switching back loads the prior ACP session in the same pane", page.evaluate(
+            """id => window.__acpWrites.some(x => x.processId === id && x.method === 'session/load' &&
+              x.params.sessionId === 'session-' + id + '-claude-agent-acp')""", switching,
+        ))
+        r.eq("all switched processes keep the same workspace directory", page.evaluate(
+            "id => window.__acpSpawns.filter(x => x.id === id).map(x => x.cwd)", switching,
+        ), ["/repo", "/repo", "/repo"])
+
+        page.evaluate("window.__missingAcpCommand = 'codex-acp'")
+        header.get_by_role("button", name="切換代理程式").click()
+        header.get_by_role("menuitem", name="Codex (ACP)").click()
+        expect(active_pane.get_by_role("alert")).to_have_text("找不到 ACP 指令：codex-acp")
+        expect(retry).to_be_enabled()
+        active_pane.get_by_role("button", name="切回原代理程式").click()
+        expect(header.locator(claude_mark)).to_be_visible()
+        expect(prompt).to_be_enabled()
+        expect(transcript.get_by_text("Completed an initial pass.", exact=True)).to_have_count(1)
+        expect(transcript.get_by_text("Picked up the work.", exact=True)).to_be_visible()
+        r.eq("rollback reconnects to the same Claude ACP ID", page.evaluate(
+            """id => window.__acpWrites.filter(x => x.processId === id && x.method === 'session/load')
+              .map(x => x.params.sessionId)""", switching,
+        ), ["session-" + switching + "-claude-agent-acp"] * 2)
+
+        active_pane.get_by_role("checkbox", name="只送出這則訊息").check()
+        active_pane.get_by_role("button", name="附加檔案").click()
+        expect(active_pane.get_by_role("button", name="移除 spec #1.txt")).to_be_visible()
+        prompt.fill("Continue without previous context")
+        prompt.press("Enter")
+        expect(prompt).to_be_enabled()
+        skipped = page.evaluate("""id => window.__acpWrites.filter(x => x.processId === id &&
+          x.method === 'session/prompt').at(-1).params.prompt""", switching)
+        r.eq("skipping a handoff sends only the draft and selected file", skipped, [
+            {"type": "text", "text": "Continue without previous context"},
+            {"type": "resource_link", "uri": "file:///repo/spec%20%231.txt", "name": "spec #1.txt"},
+        ])
+        active_pane.locator(".acp-handoff summary").click()
+        expect(active_pane.locator(".acp-handoff pre")).to_contain_text("Picked up the work.")
+        expect(active_pane.locator(".acp-handoff pre")).not_to_contain_text("Continue without previous context")
+
+        page.locator(".sidebar-session-launchers").first.click()
+        page.get_by_role("menuitem", name="ACP", exact=True).click()
+        page.get_by_role("menuitem", name="瀏覽 ACP Registry", exact=True).click()
+        catalog.get_by_role("searchbox").fill("Registry Example")
+        expect(catalog.get_by_text("Registry Native", exact=True)).to_have_count(0)
+        catalog.get_by_role("button", name="使用 npx 安裝並啟動 Registry Example（example-acp@1.2.3）").click()
+        page.wait_for_function("window.__acpSpawns.at(-1)?.command === 'npx'")
+        r.eq("Registry selection starts the explicit pinned package and keeps it as a launcher", page.evaluate(
+            """() => [window.__acpSpawns.at(-1).args, JSON.parse(localStorage.getItem('helm.acp.registryAgents'))[0].id]""",
+        ), [["--yes", "--", "example-acp@1.2.3", "acp"], "registry-example"])
+        page.locator(".sidebar-session-launchers").first.click()
+        page.get_by_role("menuitem", name="ACP", exact=True).click()
+        expect(page.get_by_role("menuitem", name="Registry Example (ACP)", exact=True)).to_be_visible()
+
         ctx.close()
         browser.close()
     return r.report("ACP session")

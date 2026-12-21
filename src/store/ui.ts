@@ -5,11 +5,12 @@ import type { GitChangedFile } from "../ipc/git";
 
 /** Which changed file the diff viewer is showing. */
 export type DiffTarget =
-  | (ChangedFile & { sessionId: string; repoRoot?: never; repoFiles?: never })
+  | (ChangedFile & { sessionId: string; repoRoot?: never; repoFiles?: never; focusOrigin?: HTMLElement })
   | (GitChangedFile & {
       repoRoot: string;
       repoFiles: GitChangedFile[];
       sessionId?: never;
+      focusOrigin?: never;
       source?: never;
       scope?: "staged" | "unstaged";
       /** Scope of the panel section `repoFiles` came from; differs from

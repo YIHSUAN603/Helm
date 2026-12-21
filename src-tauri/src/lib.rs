@@ -1,4 +1,5 @@
 mod acp;
+mod acp_registry;
 mod appstore;
 mod background;
 mod codex_usage;
@@ -316,6 +317,7 @@ pub fn run() {
             acp::acp_write,
             acp::acp_kill,
             acp::acp_stderr,
+            acp_registry::fetch_acp_registry,
             ctl::ctl_reply,
             config::read_agents_config,
             appstore::read_app_file,

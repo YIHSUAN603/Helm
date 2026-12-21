@@ -7,6 +7,12 @@ export async function pickFolder(defaultPath?: string): Promise<string | null> {
   return typeof res === "string" ? res : null;
 }
 
+/** Native file picker opened at the active working directory. */
+export async function pickFiles(defaultPath?: string): Promise<string[]> {
+  const paths = await open({ directory: false, multiple: true, defaultPath });
+  return Array.isArray(paths) ? paths : [];
+}
+
 /** Native image-file picker; returns the chosen absolute path or null if cancelled. */
 export async function pickImage(): Promise<string | null> {
   const res = await open({

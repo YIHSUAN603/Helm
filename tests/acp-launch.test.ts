@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAcpLaunch } from "../src/acp/launch.ts";
-import { normalizeLauncher } from "../src/agents/registry.ts";
+import { createAcpLaunch, recoverAcpRecipeEnv } from "../src/acp/launch.ts";
+import { normalizeConfiguredLaunchers, normalizeLauncher } from "../src/agents/registry.ts";
 import { cleanAcpText } from "../src/acp/decode.ts";
 
 const launcher = {
@@ -33,4 +33,19 @@ test("ACP launch spec copies arguments and merges recipe env under launcher env"
 
 test("ACP text removes terminal escapes and bidi overrides while preserving line breaks", () => {
   assert.equal(cleanAcpText("\x1b[31mRed\x1b[0m\n\t\x1b]0;bad\x07Hi\u202e"), "Red\n\tHi");
+});
+
+test("legacy ACP env keeps recipe-only values and drops the former launcher's settings", () => {
+  const legacy = createAcpLaunch(launcher, { MODE: "recipe", WORKSPACE: "test" })!;
+  const env = recoverAcpRecipeEnv(legacy, launcher);
+  assert.deepEqual(env, { WORKSPACE: "test" });
+  assert.deepEqual(createAcpLaunch({ ...launcher, acp: { command: "different-agent" } }, env)?.env,
+    { WORKSPACE: "test" });
+  assert.equal(recoverAcpRecipeEnv(legacy, undefined), undefined);
+});
+
+test("duplicate explicit ACP identifiers register the first configured launcher only", () => {
+  const first = { ...launcher, acp: { ...launcher.acp, id: "shared" } };
+  const second = { ...first, label: "Different launcher" };
+  assert.deepEqual(normalizeConfiguredLaunchers([first, second]), [first]);
 });

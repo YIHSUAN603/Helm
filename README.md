@@ -433,6 +433,33 @@ support for another CLI agent (or customize how approvals are detected),
 create or edit an `agents.json` file in Helm's config directory — no code
 required, just describes how to recognize the tool and its states.
 
+For ACP agents, open **+ Terminal → ACP → Browse ACP Registry**. Use the
+list in Helm to find and install supported pinned npm or PyPI packages using
+`npx` (included in Node.js) or `uvx` (included in uv). Helm shows the exact
+command, including any environment variables the entry sets, before you install.
+An entry may only set on/off flags (such as disabling auto-update); entries whose
+variables carry other values, or touch how `npx`/`uvx` load code, download or verify
+TLS (such as `NODE_OPTIONS`, `UV_INDEX_URL` or proxy settings), are listed for manual setup only.
+The launcher stays in the ACP menu, and you can remove it from the Registry dialog. For a
+manual or native installation, follow the agent's instructions and add its stdio command to the
+`launchers` array in Helm's `agents.json`. Use an empty outer `command`
+and place the executable and its arguments under `acp`. For example, if
+OpenCode is installed:
+
+```json
+{
+  "launchers": [{
+    "label": "OpenCode (ACP)",
+    "command": "",
+    "profileId": null,
+    "acp": { "id": "opencode", "command": "opencode", "args": ["acp"] }
+  }]
+}
+```
+
+Keep any existing entries in `agents.json`, then restart Helm and choose the
+new launcher from the ACP submenu.
+
 ## Building from source
 
 Prefer to run Helm from source, or contribute to it?
