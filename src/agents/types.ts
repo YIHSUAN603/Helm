@@ -188,8 +188,16 @@ export interface AgentLauncher {
   label: string;
   /** 啟動後寫入 PTY 的指令；空字串代表純 shell。 */
   command: string;
+  acp?: { command: string; args?: string[]; env?: Record<string, string> };
   /** 對應的 profile id；純 shell 為 null。 */
   profileId: string | null;
+}
+
+export interface AcpLaunchSpec {
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  sessionId?: string;
 }
 
 /** 使用者 agents.json 的結構（皆選填，與內建合併）。 */

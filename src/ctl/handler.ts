@@ -4,6 +4,7 @@
 // 不變量：每個請求一定得到回覆。任何例外都轉成 ok:false 回去 —— 前端不回，Rust
 // 只能等到期限才回 unavailable，腳本會誤以為 Helm 沒在跑。
 import { useSessionStore, type Session } from "../store/sessions";
+import { sendAcpPrompt } from "../acp/runtime";
 import { useSettingsStore } from "../store/settings";
 import { useWorkspaceStore } from "../store/workspaces";
 import { useLayoutStore } from "../store/layout";
@@ -161,7 +162,9 @@ async function execute(callerId: string, cmd: unknown, args: unknown): Promise<C
       const prompt = target.pendingApproval ?? "";
       // 直接走 ApprovalPanel 同一個函式：markApprovalAnswered、clearNotifyDedupe
       // 等副作用和使用者親手按完全一樣。
-      respondApproval(target.id, target.agentId, req.cmd === "approve");
+      if (!respondApproval(target.id, target.agentId, req.cmd === "approve")) {
+        return fail({ code: "invalid_state", message: "The requested approval option is unavailable" });
+      }
       recordCtlAudit({
         action: req.cmd,
         callerTitle: callerTitle(callerId),
@@ -259,14 +262,29 @@ async function runSend(
   callerId: string,
 ): Promise<CtlResponse> {
   if (target.status === "exited") {
-    return fail({ code: "invalid_state", message: "This session's terminal has exited" });
+    return fail({ code: "invalid_state", message: "This session has exited" });
   }
   // 寫入「之前」的值：`send --wait done` 拿它當 after，比對的是送出之後才發生的
   // 邊緣，送出當下殘留的上一輪 done 不會讓 wait 立刻返回。
   const before = stateBookOf(target.id).seq;
   // isUserInput = true（§10 已決定）：等同使用者打字，剛開的空 session 也會因此
   // 被標成已使用，行為和真的打字一致。
-  await ptyWrite(target.id, encodeSendData(req.text, req.paste, req.enter), true);
+  if (target.kind === "acp") {
+    if (target.agentState === "waiting") {
+      return fail({ code: "invalid_state", message: "The ACP agent is waiting for a permission decision" });
+    }
+    const result = sendAcpPrompt(target.id, req.text);
+    if (!result.ok) {
+      const messages = {
+        not_ready: "The ACP agent is still waiting to start",
+        busy: "The ACP agent is already handling a prompt",
+        exited: "The ACP agent has exited",
+      };
+      return fail({ code: "invalid_state", message: messages[result.reason] });
+    }
+  } else {
+    await ptyWrite(target.id, encodeSendData(req.text, req.paste, req.enter), true);
+  }
   recordSendInfluence(callerId, target.id);
   // 稽核只記長度：送出的文字可能是密碼，不能留在通知中心與 events.jsonl。
   recordCtlAudit(

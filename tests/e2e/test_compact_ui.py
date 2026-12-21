@@ -33,14 +33,16 @@ def main() -> int:
         expect(page.locator(".session-item")).to_have_count(2)
         launcher = page.get_by_role("button", name="選擇終端類型")
         launcher.click()
-        expect(page.get_by_role("menuitem")).to_have_text(["Shell", "Claude Code", "Codex"])
+        expect(page.get_by_role("menuitem")).to_have_text([
+            "Shell", "Claude Code", "Codex", "Claude Code (ACP)", "Codex (ACP)",
+        ])
         expect(page.get_by_role("menuitem", name="Shell")).to_be_focused()
         page.keyboard.press("End")
-        expect(page.get_by_role("menuitem", name="Codex")).to_be_focused()
+        expect(page.get_by_role("menuitem", name="Codex (ACP)", exact=True)).to_be_focused()
         page.keyboard.press("Escape")
         expect(launcher).to_be_focused()
         launcher.click()
-        page.get_by_role("menuitem", name="Codex").click()
+        page.get_by_role("menuitem", name="Codex", exact=True).click()
         expect(page.locator(".session-item")).to_have_count(3)
 
         ids = page.evaluate("""async () => {

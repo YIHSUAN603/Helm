@@ -114,11 +114,13 @@ function autoResumeCommand(s: SnapshotSession): string | undefined {
 
 /** 快照裡的一筆 → 執行期 Session。差異就是那條分層原則的全部內容。 */
 function toSession(s: SnapshotSession): Session {
-  const launchCommand = autoResumeCommand(s);
+  const launchCommand = s.kind === "acp" ? undefined : autoResumeCommand(s);
   return {
     id: s.id, // 絕不重新產生：它同時是 PTY key、HELM_SESSION_ID 與 hook 路由 key
     title: s.title,
-    status: s.status,
+    status: s.kind === "acp" ? "idle" : s.status,
+    kind: s.kind,
+    acp: s.acp,
     createdAt: s.createdAt,
     workspaceId: s.workspaceId,
     cwd: s.cwd,

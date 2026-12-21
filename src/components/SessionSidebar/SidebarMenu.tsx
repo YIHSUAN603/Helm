@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { handleDismissKey } from "../../focus/focusUtils";
 import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
+import { AgentMark } from "../AgentMark/AgentMark";
 import "./SidebarMenu.css";
 
 interface SidebarMenuItem {
@@ -8,6 +9,7 @@ interface SidebarMenuItem {
   label: string;
   onSelect: () => void;
   danger?: boolean;
+  acpAgentId?: string | null;
 }
 
 interface SidebarMenuProps {
@@ -106,7 +108,7 @@ export function SidebarMenu({
       </button>
       {open && (
         <div ref={menuRef} id={id} role="menu" className={`sidebar-menu-options ${menuClass}`} aria-label={label}>
-          {items.map(({ id, label, onSelect, danger }) => (
+          {items.map(({ id, label, onSelect, danger, acpAgentId }) => (
             <button
               key={id}
               type="button"
@@ -118,7 +120,9 @@ export function SidebarMenu({
                 onSelect();
               }}
             >
-              {label}
+              {acpAgentId !== undefined ? (
+                <span className="agent-mark-label"><AgentMark agentId={acpAgentId} /><span>{label}</span></span>
+              ) : label}
             </button>
           ))}
         </div>

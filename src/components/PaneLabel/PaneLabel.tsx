@@ -14,6 +14,7 @@ import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 import { handleDismissKey } from "../../focus/focusUtils";
 import type { AgentLauncher } from "../../agents/types";
 import { useT } from "../../i18n";
+import { AgentMark } from "../AgentMark/AgentMark";
 import "./PaneLabel.css";
 
 function isContextMenuKey(e: React.KeyboardEvent): boolean {
@@ -151,7 +152,9 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
                   closeMenu(false);
                 }}
               >
-                {l.label}
+                {l.acp ? (
+                  <span className="agent-mark-label"><AgentMark agentId={l.profileId} /><span>{l.label}</span></span>
+                ) : l.label}
               </button>
             ))}
           </div>

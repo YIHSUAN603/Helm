@@ -18,6 +18,7 @@ export function NewSessionButton({ workspaceId }: { workspaceId: string }) {
         items={listLaunchers().map((launcher, index) => ({
           id: `${launcher.label}-${index}`,
           label: launcher.label,
+          acpAgentId: launcher.acp ? launcher.profileId : undefined,
           onSelect: () => newSession(launcher, workspaceId),
         }))}
       />

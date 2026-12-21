@@ -25,6 +25,15 @@ const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 const UNSAFE_KEY = /[\x00-\x1f\x7f-\x9f]/;
 const INVALID = new Error("Invalid ACP value");
 
+export function cleanAcpText(value: string): string {
+  return value
+    .replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)/g, "")
+    .replace(/(?:\x1b[P^_X]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c)/g, "")
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]/g, "")
+    .replace(CONTROLS, "")
+    .replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+}
+
 function read<T>(decode: Decoder<T>, value: unknown): T | null {
   try {
     return decode(value);
@@ -70,7 +79,7 @@ export function truncateDisplayText(value: string, max: number): string {
 
 function displayText(value: unknown, max: number): string {
   if (typeof value !== "string") throw INVALID;
-  return truncateDisplayText(value, max).replace(CONTROLS, "");
+  return truncateDisplayText(cleanAcpText(value), max);
 }
 
 function label(value: unknown): string {

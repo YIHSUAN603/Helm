@@ -28,6 +28,8 @@ import {
 import { DEFAULT_WORKSPACE_ID } from "./workspaceGroups.ts";
 import { TASKS_CAP } from "./sessionBrief.ts";
 import type { BriefTask } from "../agents/hookEvents.ts";
+import { normalizeAcpLaunch } from "../acp/launch.ts";
+import type { AcpLaunchSpec } from "../agents/types.ts";
 
 /**
  * 快照格式版本。認不得（或缺）就整份丟棄冷啟動，永不 migrate —— 猜錯舊格式
@@ -45,6 +47,8 @@ export type SnapshotSessionStatus = "idle" | "busy" | "exited";
 
 /** 一個 pane 的 durable 狀態。 */
 export interface SnapshotSession {
+  kind?: "pty" | "acp";
+  acp?: AcpLaunchSpec;
   id: string;
   title: string;
   status: SnapshotSessionStatus;
@@ -106,6 +110,8 @@ export interface SessionSnapshot {
 
 /** projectSnapshot 讀得到的欄位（結構型別，store 的 Session 可直接餵進來）。 */
 export interface ProjectableSession {
+  kind?: "pty" | "acp";
+  acp?: AcpLaunchSpec;
   id: string;
   title: string;
   status: SnapshotSessionStatus;
@@ -173,6 +179,8 @@ export function projectSnapshot(input: ProjectSnapshotInput): SessionSnapshot {
       agentId: s.agentId,
     };
     if (s.cwd !== undefined) out.cwd = s.cwd;
+    if (s.kind) out.kind = s.kind;
+    if (s.kind === "acp" && s.acp) out.acp = normalizeAcpLaunch(s.acp);
     if (s.env && Object.keys(s.env).length > 0) out.env = { ...s.env };
     if (s.titleLocked) out.titleLocked = true;
     if (s.agentLabel !== undefined) out.agentLabel = s.agentLabel;
@@ -260,6 +268,8 @@ function normalizeSession(item: unknown): SnapshotSession | null {
     createdAt,
     workspaceId,
     cwd,
+    kind,
+    acp,
     env,
     titleLocked,
     agentId,
@@ -278,6 +288,7 @@ function normalizeSession(item: unknown): SnapshotSession | null {
   if (!isStatus(status)) return null;
   if (typeof createdAt !== "number" || !Number.isFinite(createdAt)) return null;
   if (typeof workspaceId !== "string" || workspaceId === "") return null;
+  if (kind !== undefined && kind !== "pty" && kind !== "acp") return null;
   if (agentId !== null && typeof agentId !== "string") return null;
   if (cwd !== undefined && typeof cwd !== "string") return null;
   if (titleLocked !== undefined && typeof titleLocked !== "boolean") return null;
@@ -291,6 +302,13 @@ function normalizeSession(item: unknown): SnapshotSession | null {
     return null;
   }
   const out: SnapshotSession = { id, title, status, createdAt, workspaceId, agentId };
+  if (kind === "acp") {
+    out.acp = normalizeAcpLaunch(acp);
+    if (!out.acp) return null;
+    out.kind = kind;
+  } else if (kind === "pty") {
+    out.kind = kind;
+  }
   if (cwd !== undefined) out.cwd = cwd;
   // env 逐項挑選而非整個 session 判死：壞掉的環境變數頂多讓 PTY 少一個變數，
   // 為此丟掉整個 pane（連同它的 cwd、標題、agent 身分）是不成比例的懲罰。
@@ -549,6 +567,11 @@ export function snapshotFieldsEqual(a: ProjectableSession, b: ProjectableSession
     a.createdAt === b.createdAt &&
     a.workspaceId === b.workspaceId &&
     a.cwd === b.cwd &&
+    a.kind === b.kind &&
+    a.acp?.command === b.acp?.command &&
+    a.acp?.sessionId === b.acp?.sessionId &&
+    sameStringArray(a.acp?.args, b.acp?.args) &&
+    sameEnv(a.acp?.env, b.acp?.env) &&
     sameEnv(a.env, b.env) &&
     Boolean(a.titleLocked) === Boolean(b.titleLocked) &&
     a.agentId === b.agentId &&

@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { BUILTIN_LAUNCHERS, BUILTIN_PROFILES, GENERIC_PROFILE } from "./builtins.ts";
 import { deriveNotifySignal } from "./engine.ts";
 import { normalizeResume } from "./resume.ts";
+import { normalizeAcpLaunch } from "../acp/launch.ts";
 import type { AgentConfig, AgentLauncher, AgentProfile } from "./types";
 
 let profiles = new Map<string, AgentProfile>();
@@ -42,6 +43,17 @@ export function normalizeProfile(p: AgentProfile): AgentProfile {
   return { ...p, resume: normalizeResume(p.resume) };
 }
 
+export function normalizeLauncher(raw: unknown): AgentLauncher | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { label, command, profileId, acp } = raw as Record<string, unknown>;
+  if (typeof label !== "string" || !label.trim() || typeof command !== "string") return null;
+  if (profileId !== null && typeof profileId !== "string") return null;
+  if (acp === undefined) return { label, command, profileId };
+  const spec = normalizeAcpLaunch(acp);
+  if (!spec || command !== "") return null;
+  return { label, command, profileId, acp: { command: spec.command, args: spec.args, env: spec.env } };
+}
+
 /** 啟動時載入使用者設定。自訂 launcher 可以覆寫同名、同 profile 的內建選項。 */
 export async function initRegistry(): Promise<void> {
   reset();
@@ -50,7 +62,9 @@ export async function initRegistry(): Promise<void> {
     if (!raw) return;
     const cfg = JSON.parse(raw) as AgentConfig;
     for (const p of cfg.profiles ?? []) profiles.set(p.id, normalizeProfile(p));
-    const configured = cfg.launchers ?? [];
+    const configured = Array.isArray(cfg.launchers)
+      ? cfg.launchers.map(normalizeLauncher).filter((launcher) => launcher !== null)
+      : [];
     launchers = [
       ...launchers.filter((launcher) => !configured.some((custom) =>
         custom.label === launcher.label && custom.profileId === launcher.profileId,

@@ -29,6 +29,7 @@ SUITES = (
     "test_terminal_restore",
     "test_workspace_folder",
     "test_program_status",
+    "test_acp_session",
     "test_notification_actions",
     "test_toolbar_usage",
     "test_workspace_changes",

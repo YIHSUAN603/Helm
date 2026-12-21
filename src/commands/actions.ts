@@ -4,6 +4,7 @@
 import { focusedWorkspaceId, markVisibleDoneSeen, useSessionStore, type Session } from "../store/sessions";
 import { initialSessionTracker } from "../store/initialSession";
 import { clearNotifyDedupe, isBusyState } from "../store/notificationRouter";
+import { respondAcpPermission } from "../acp/runtime";
 import { markApprovalAnswered } from "../store/approvalSuppress";
 import { readApprovalDetails } from "../store/promptNotifications";
 import { clearHookWaiting, hasHookWaiting } from "../store/scanState";
@@ -317,17 +318,23 @@ export function respondApproval(
   agentId: string | null,
   approve: boolean,
   shownDetails?: string,
-): void {
+): boolean {
   const store = useSessionStore.getState();
   const session = store.sessions.find((s) => s.id === id);
   const prompt = session?.pendingApproval;
-  if (!prompt || session.agentState !== "waiting" || session.agentId !== agentId || session.status === "exited") return;
+  if (!prompt || session.agentState !== "waiting" || session.agentId !== agentId || session.status === "exited") return false;
+  if (session.kind === "acp") {
+    if ((!shownDetails || session.approvalDetails === shownDetails) &&
+        respondAcpPermission(id, approve ? "approve" : "reject")) return true;
+    activateSession(id);
+    return false;
+  }
   const profile = getProfile(agentId);
   // Same fallback as handleScan, so a card showing the hook prompt still answers.
   const fallback = hasHookWaiting(id) ? prompt : undefined;
   if (shownDetails && readApprovalDetails(id, profile, fallback) !== shownDetails) {
     activateSession(id);
-    return;
+    return false;
   }
   // The TUI repaints past the menu asynchronously; scans in that window still
   // see the old prompt and would resurrect the approval just answered.
@@ -338,6 +345,7 @@ export function respondApproval(
   // Explicit response resets notification dedupe: a NEW approval with the
   // exact same prompt text must notify immediately.
   clearNotifyDedupe(id);
+  return true;
 }
 
 /** Respond to every pending approval in the focused workspace only. */
@@ -453,7 +461,7 @@ export function resizeActivePane(dir: NavDir): void {
  * - profile 加上記下來的 agent session id 能組出一條指令（resolveResumePlan）。
  */
 export function resumePlanForSession(sess: Session | undefined): ResumePlan | null {
-  if (!sess?.agentId || sess.status === "exited" || isBusyState(sess.agentState)) {
+  if (!sess?.agentId || sess.kind === "acp" || sess.status === "exited" || isBusyState(sess.agentState)) {
     return null;
   }
   return resolveResumePlan(
@@ -502,6 +510,8 @@ export function resumeActiveAgent(): void {
 
 /** screen-style C-a a / C-a C-a: write a literal Ctrl+A (0x01) to the active PTY. */
 export function sendPrefixLiteral(): void {
-  const { activeId } = useSessionStore.getState();
-  if (activeId) void ptyWrite(activeId, "\x01");
+  const { activeId, sessions } = useSessionStore.getState();
+  if (activeId && sessions.find((session) => session.id === activeId)?.kind !== "acp") {
+    void ptyWrite(activeId, "\x01");
+  }
 }

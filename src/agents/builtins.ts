@@ -190,4 +190,6 @@ export const BUILTIN_LAUNCHERS: AgentLauncher[] = [
   { label: "Shell", command: "", profileId: null },
   { label: "Claude Code", command: "claude", profileId: "claude-code" },
   { label: "Codex", command: "codex", profileId: "codex" },
+  { label: "Claude Code (ACP)", command: "", profileId: "claude-code", acp: { command: "claude-agent-acp" } },
+  { label: "Codex (ACP)", command: "", profileId: "codex", acp: { command: "codex-acp" } },
 ];

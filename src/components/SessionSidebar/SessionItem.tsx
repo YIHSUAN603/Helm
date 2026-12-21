@@ -20,6 +20,7 @@ import {
 import { focusActiveTerminal, focusRegion } from "../../focus/focusUtils";
 import { chooseWorkspaceFolder } from "../../commands/workspaceFolder";
 import { useT } from "../../i18n";
+import { AgentMark } from "../AgentMark/AgentMark";
 import { useSidebarDragContext } from "./dragContext";
 import { resolveSidebarShortcut } from "./sidebarKeymap";
 
@@ -214,7 +215,10 @@ export const SessionItem = memo(function SessionItem({
         /* The full title (agent CLIs write 40-char titles that the row clips,
            and the clipped part is the informative half) and the rename hint
            live in the hover card, SessionPeek. */
-        <span className="session-name">{s.title}</span>
+        <>
+          {s.acpAgentId !== undefined && <AgentMark agentId={s.acpAgentId} />}
+          <span className="session-name">{s.title}</span>
+        </>
       )}
       {!confirming && (
         <button

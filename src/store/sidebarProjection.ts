@@ -13,6 +13,7 @@ export type SidebarSession = Pick<
   "id" | "title" | "status" | "workspaceId" | "agentState" | "doneSeen" | "pendingApproval"
 > & {
   activeAgentId: string | null;
+  acpAgentId?: string | null;
   agentLabel?: string;
   promptText?: string;
 };
@@ -48,13 +49,16 @@ let prevInput: Session[] | null = null;
 let prevOutput: SidebarSession[] = [];
 let cache = new Map<string, SidebarSession>();
 
-function sameProjected(s: Session, p: SidebarSession, activeAgentId: string | null): boolean {
+function sameProjected(
+  s: Session, p: SidebarSession, activeAgentId: string | null, acpAgentId: string | null | undefined,
+): boolean {
   return (
     s.id === p.id &&
     s.title === p.title &&
     s.status === p.status &&
     s.workspaceId === p.workspaceId &&
     activeAgentId === p.activeAgentId &&
+    acpAgentId === p.acpAgentId &&
     (activeAgentId ? s.agentLabel : undefined) === p.agentLabel &&
     s.agentState === p.agentState &&
     s.doneSeen === p.doneSeen &&
@@ -74,8 +78,9 @@ export function projectSidebarSessions(sessions: Session[]): SidebarSession[] {
   const output = sessions.map((s, i) => {
     const prev = cache.get(s.id);
     const activeAgentId = activeAgentIdFor(s);
+    const acpAgentId = s.kind === "acp" ? s.agentId : undefined;
     const proj =
-      prev && sameProjected(s, prev, activeAgentId)
+      prev && sameProjected(s, prev, activeAgentId, acpAgentId)
         ? prev
         : {
             id: s.id,
@@ -83,6 +88,7 @@ export function projectSidebarSessions(sessions: Session[]): SidebarSession[] {
             status: s.status,
             workspaceId: s.workspaceId,
             activeAgentId,
+            acpAgentId,
             agentLabel: activeAgentId ? s.agentLabel : undefined,
             agentState: s.agentState,
             doneSeen: s.doneSeen,

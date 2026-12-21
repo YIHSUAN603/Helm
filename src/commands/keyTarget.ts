@@ -11,6 +11,7 @@ export interface KeyTargetLike {
   isContentEditable?: boolean;
   /** Element lives inside an xterm container. */
   inTerminal?: boolean;
+  inAgentInput?: boolean;
 }
 
 // Input types that behave like a text box (an absent type defaults to "text").
@@ -30,7 +31,7 @@ const TEXT_INPUT_TYPES = new Set([
  * so treating it as a text field would kill the prefix everywhere it matters.
  */
 export function isTextEntry(t: KeyTargetLike | null): boolean {
-  if (!t || t.inTerminal) return false;
+  if (!t || t.inTerminal || t.inAgentInput) return false;
   if (t.isContentEditable) return true;
   if (t.tagName === "TEXTAREA") return true;
   if (t.tagName !== "INPUT") return false;
@@ -51,5 +52,6 @@ export function isTextEntryElement(target: EventTarget | null): boolean {
     inputType: el.tagName === "INPUT" ? input.type?.toLowerCase() : undefined,
     isContentEditable: input.isContentEditable,
     inTerminal: el.closest(".xterm") !== null,
+    inAgentInput: el.closest("[data-agent-input]") !== null,
   });
 }

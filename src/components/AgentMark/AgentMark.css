@@ -1,0 +1,67 @@
+.agent-mark {
+  --agent-mark-size: 16px;
+  position: relative;
+  display: inline-block;
+  flex: none;
+  inline-size: var(--agent-mark-size);
+  block-size: var(--agent-mark-size);
+  vertical-align: middle;
+  color: var(--muted);
+}
+
+.agent-mark::before,
+.agent-mark::after {
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+}
+
+.agent-mark[data-agent-mark="claude-code"] {
+  color: color-mix(in srgb, var(--c-peach) 65%, var(--fg));
+  color: light-dark(#af4e18, var(--c-peach));
+}
+
+.agent-mark[data-agent-mark="claude-code"]::before {
+  content: "";
+  clip-path: polygon(50% 0%, 62% 36%, 100% 50%, 62% 64%, 50% 100%, 37% 64%, 0% 50%, 37% 36%);
+}
+
+.agent-mark[data-agent-mark="codex"] {
+  color: var(--acp-codex-color);
+  background: linear-gradient(currentColor, currentColor) center / 12% 36% no-repeat;
+}
+
+.agent-mark[data-agent-mark="codex"]::before {
+  content: "";
+  clip-path: polygon(26% 12%, 36% 22%, 13% 50%, 36% 78%, 26% 88%, 0% 50%);
+}
+
+.agent-mark[data-agent-mark="codex"]::after {
+  content: "";
+  clip-path: polygon(74% 12%, 64% 22%, 87% 50%, 64% 78%, 74% 88%, 100% 50%);
+}
+
+.agent-mark[data-agent-mark="generic"]::before {
+  content: "";
+  inset: 24%;
+  border-radius: 2px;
+  transform: rotate(45deg);
+}
+
+.agent-mark-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  vertical-align: middle;
+}
+
+.app {
+  --acp-codex-color: color-mix(in srgb, var(--c-blue) 55%, #7964d8);
+}
+
+@media (forced-colors: active) {
+  .agent-mark[data-agent-mark] {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+}

@@ -61,7 +61,7 @@ check(
   JSON.stringify(Object.keys(view).sort()) ===
     JSON.stringify(
       [
-        "id", "name", "spawnedBy", "firstMessage", "title", "active", "restored", "workspace", "cwd", "agent", "state",
+        "id", "kind", "name", "spawnedBy", "firstMessage", "title", "active", "restored", "workspace", "cwd", "agent", "state",
         "stateSince", "stateSeq", "stalled", "prompt", "usage",
       ].sort(),
     ),
@@ -71,6 +71,10 @@ for (const secret of ["secret-env", "secret-goal", "secret-note", "secret-reply"
 }
 check("不輸出 env / note / goal / lastReply / changedFiles 鍵", !/"(env|note|goal|lastReply|changedFiles|launchCommand)"/.test(json));
 check("active 依 activeId", view.active === true);
+check("PTY is the default kind", view.kind === "pty");
+const acpSession = { ...full, kind: "acp" as const, acp: { command: "private-adapter", args: [] } };
+const acpView = toPublicSession(acpSession, ctx);
+check("ACP exposes pane kind without launch spec", acpView.kind === "acp" && !JSON.stringify(acpView).includes("private-adapter"));
 check(
   "name / spawnedBy / firstMessage 來自執行期記帳",
   view.name === "worker-1" && view.spawnedBy === "s0" && view.firstMessage === "pending",

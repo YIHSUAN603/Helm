@@ -4,6 +4,7 @@
 // （見 App.tsx 的 handleProgramStatus），不會改動 session store，沒有事件可聽。
 // 工作的數量等於「還在啟動中的 worker」數，間隔 250ms 的檢查成本可以忽略。
 import { useSessionStore } from "../store/sessions";
+import { getAcpView, sendAcpPrompt } from "../acp/runtime";
 import { getProgramStatus } from "../store/scanState";
 import { ptyWrite } from "../ipc/pty";
 import { encodeSendData } from "./protocol";
@@ -35,10 +36,13 @@ export function startFirstMessageJob(
         setFirstMessage(sessionId, "expired");
         return;
       }
-      if (isReadyForFirstMessage(getProgramStatus(sessionId))) {
+      const ready = sess.kind === "acp"
+        ? getAcpView(sessionId).phase === "ready" && !getAcpView(sessionId).busy
+        : isReadyForFirstMessage(getProgramStatus(sessionId));
+      if (ready) {
         // 先停掉計時器再 await：寫入期間下一輪檢查不能再送一次。
         clearInterval(timer);
-        void send(callerId, sessionId, sess.title, text);
+        void send(callerId, sessionId, sess.title, text, sess.kind === "acp");
         return;
       }
       if (Date.now() >= deadline) {
@@ -53,10 +57,17 @@ export function startFirstMessageJob(
   }, CHECK_INTERVAL_MS);
 }
 
-async function send(callerId: string, sessionId: string, title: string, text: string): Promise<void> {
+async function send(callerId: string, sessionId: string, title: string, text: string, acp: boolean): Promise<void> {
   try {
     // isUserInput = true：和 send 一樣等同使用者打字（§10）。
-    await ptyWrite(sessionId, encodeSendData(text, true, true), true);
+    if (acp) {
+      if (!sendAcpPrompt(sessionId, text).ok) {
+        setFirstMessage(sessionId, "expired");
+        return;
+      }
+    } else {
+      await ptyWrite(sessionId, encodeSendData(text, true, true), true);
+    }
   } catch (e) {
     console.error("[helm-ctl] first message write failed:", e);
     setFirstMessage(sessionId, "expired");

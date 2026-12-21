@@ -47,6 +47,22 @@ function sess(id: string, over: Partial<ProjectableSession> = {}): ProjectableSe
   };
 }
 
+const savedAcp = sess("acp", {
+  kind: "acp",
+  acp: { command: "adapter", args: ["--acp"], env: { MODE: "test" }, sessionId: "upstream" },
+});
+const savedPty = sess("pty");
+const mixed = projectSnapshot({ sessions: [savedAcp, savedPty], trees: {}, activeId: "acp", savedAt: 1 });
+const normalizedMixed = normalizeSnapshot(JSON.parse(JSON.stringify(mixed)));
+check("ACP launch spec and session ID round-trip", deep(normalizedMixed?.sessions[0]?.acp, savedAcp.acp));
+check("ACP kind round-trips and old panes omit kind", normalizedMixed?.sessions[0]?.kind === "acp" && normalizedMixed.sessions[1]?.kind === undefined);
+check("invalid ACP spec never restores as a shell", normalizeSnapshot({
+  ...mixed, sessions: [{ ...mixed.sessions[0], acp: { command: "adapter", args: [1] } }],
+})?.sessions.length === 0);
+check("changing the ACP session ID schedules persistence", !snapshotFieldsEqual(savedAcp, {
+  ...savedAcp, acp: { ...savedAcp.acp!, sessionId: "new-upstream" },
+}));
+
 /** 由 leaf session id 依序組出一棵 row split 樹（左結合）。 */
 function treeOf(ids: string[]): LayoutNode {
   let root: LayoutNode = leaf(ids[0]);

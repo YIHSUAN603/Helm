@@ -1,6 +1,6 @@
 # Helm ACP 整合設計稿（Agent Client Protocol）
 
-> 狀態：P0 實作中 · 最後更新 2026-12-20
+> 狀態：P0 已實作 · 最後更新 2026-12-20
 
 讓 Helm 成為 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）的 **client**：除了現有的「PTY + 被動掃描」session，再多一種「ACP session」——Helm 以子行程啟動支援 ACP 的 agent，透過 stdio 上的 JSON-RPC 直接收到結構化的訊息、工具呼叫、diff 與審批請求，不必從畫面猜狀態。
 
@@ -143,7 +143,9 @@ spawn 子行程（piped stdio）          client.ts   JSON-RPC 收發、request 
 ```ts
 kind?: "pty" | "acp";          // 缺省為 "pty"：舊快照不必遷移
 acp?: {
-  launcherId: string;          // 哪一個 ACP launcher
+  command: string;            // 建立 pane 時的啟動規格快照
+  args: string[];
+  env?: Record<string, string>;
   sessionId?: string;          // agent 端的 ACP sessionId（同時 append 到 agentSessionIds）
 };
 ```
@@ -163,7 +165,7 @@ acp?: {
 }
 ```
 
-`profileId` 照舊用來顯示名稱、組 resume 指令與 OSC 7501 以外的身分判斷。內建三個 ACP launcher（Claude Code、Codex、Gemini），使用者可在 `agents.json` 加入其他 agent，不需改程式——同 `registry.ts` 的合併規則。
+`profileId` 用來識別與顯示 agent。P0 內建 Claude Code 與 Codex ACP launcher，使用者也可透過 `agents.json` 加入 Gemini 等 adapter。啟動時合併 recipe 與 launcher 的環境變數，同名欄位以 launcher 為準。
 
 ## 5. 接上既有管線
 
@@ -188,7 +190,8 @@ acp?: {
 
 - 收到 `request_permission`：`pendingApproval` = `toolCall.title`，`approvalDetails` = `rawInput` 的摘要（截斷、去控制字元）。
 - `respondApproval` 新增 ACP 分支：`approve` → 第一個 `kind: allow_once` 的選項；`reject` → 第一個 `reject_once`。找不到對應的 kind 時**不猜**，改為聚焦該 pane 讓使用者自己選（同 `shownDetails` 不一致時的處理）。
-- ApprovalPanel 對 ACP session 另外列出 agent 提供的所有選項（含 `allow_always`），因為選項是明確的，不會有「按錯鍵選到別的」問題。
+- ApprovalPanel 提供一次性核准與拒絕。ACP pane 列出 adapter 提供的所有選項，包括 `allow_always`，並使用該選項的 `optionId` 回覆。
+- 支援操作按鈕的桌面通知顯示一次性選項。通知的提示 ID 對應單一請求，逾期按鈕會回到 pane。
 - `session/cancel` 時把所有待處理的權限請求回成 `cancelled`（規格要求）。
 - helm-ctl 的 `approve`／`reject --seq` 不用改：它們走的就是 `respondApproval`，`self_influence` 規則照樣適用。
 
@@ -223,13 +226,13 @@ acp?: {
 
 ## 6. 持久化與重啟
 
-- 快照新增 `kind`、`acp.launcherId`、`acp.sessionId`，都是**選填欄位**，缺省視為 PTY session，所以**不必提高 `SNAPSHOT_VERSION`**（版本不符會丟掉整個檔案，代價太高）。
+- 快照新增選填的 `kind` 和 `acp`。ACP 啟動規格快照含 `command`、`args`、選填的 `env` 與上一個 `sessionId`。舊快照缺少 `kind` 時視為 PTY，沿用現有的 `SNAPSHOT_VERSION`。
 - 對話紀錄不由 Helm 保存——agent 的 session 才是真相，Helm 存一份會變成「看起來還原了但其實沒有」，正是 CLAUDE.md 持久化原則要避免的。
-- 重啟：快照的 `agentRunning` 為真時，重新 spawn 同一個 launcher → `initialize` → 依 capabilities 選擇：
+- P0 還原 ACP pane 時顯示「啟動代理程式」。點擊後使用快照的啟動規格建立新對話。
+- P1 接續規劃會依 capabilities 選擇：
   1. `loadSession` → `session/load`，agent 重播歷史，對話視圖完整恢復；
   2. 只有 `resume` → `session/resume`，對話視圖顯示「已接續，先前內容未重播」；
   3. 都沒有 → 開新 session，並在視圖頂端說明無法接續。
-- `agentRunning` 為假時只顯示空的 ACP pane，不自動啟動 agent（同 `lastLaunchCommand` 不自動重跑的原則）。
 - 重播期間收到的 `session/update` 不觸發通知（避免重啟就噴一堆「完成」）：`runtime.ts` 以「`session/load` 回應之前」為重播期。
 
 ## 7. helm-ctl
@@ -276,9 +279,9 @@ acp?: {
 
 | 階段 | 內容 | 完成時能驗證的事 |
 |---|---|---|
-| P0 POC | `acp.rs`（spawn、分框、行程樹終止、generation）、前端 client／decode／stateMap、Claude Code launcher、最小的 `AcpView`（訊息、工具卡片、輸入框、取消）、審批接 ApprovalPanel | 在 Helm 裡用 ACP 跑 Claude Code 完成一個需要審批的任務；狀態燈、通知、ApprovalPanel 正確 |
-| P1 | Codex／Gemini launcher、`configOptions`（mode／model）、`usage_update`、變更檔案與 diff、`plan` → 提醒卡、快照與 `session/load` 接續、helm-ctl 的 `new`／`send`／`cancel` | helm-fleet 能以 ACP 開 Codex 實作者且 `new --prompt` 成功；重啟後對話可接續 |
-| P2 | `send --wait --reply`（§7.3）、子 agent 顯示（`subagent_update`）、ApprovalPanel 的完整選項、v2 opt-in | 主控不靠 REPORT.md 就能拿到 worker 的結果 |
+| P0 | Claude Code／Codex launcher、ACP 對話與取消、權限審批、用量、提醒卡、變更檔案、啟動規格快照、helm-ctl `new --prompt`／`send` | ACP agent 可接收 prompt，並由 ApprovalPanel 回覆明確的選項 |
+| P1 | Gemini launcher、mode／model 選單、斜線補全、檔案拖放、`session/load` 接續、helm-ctl `cancel` | 重啟後可接續對話 |
+| P2 | `send --wait --reply`（§7.3）、子 agent 顯示（`subagent_update`）、v2 opt-in | 主控可取得 worker 的結構化結果 |
 
 測試策略：
 

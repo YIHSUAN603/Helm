@@ -83,7 +83,7 @@ function regionOf(el: Element | null): FocusRegion {
 function entryPoint(region: FocusRegion): HTMLElement | null {
   if (region === "terminal") {
     return document.querySelector<HTMLElement>(
-      '.pane[data-active="true"] .xterm-helper-textarea',
+      '.pane[data-active="true"] :is(.xterm-helper-textarea, [data-agent-input]:not(:disabled), [data-acp-focus])',
     ) ?? document.querySelector<HTMLElement>('[data-focus-region="terminal"] [data-region-entry]');
   }
   const host = document.querySelector<HTMLElement>(`[data-focus-region="${region}"]`);
