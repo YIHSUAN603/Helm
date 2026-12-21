@@ -404,6 +404,8 @@ export const zhTW: Record<string, string> = {
 
   // Commands
   "command.paletteOpen": "命令面板",
+  "command.launchCodex": "在新終端開啟 Codex",
+  "command.launchClaude": "在新終端開啟 Claude Code",
   "command.splitRight": "向右分割",
   "command.splitDown": "向下分割",
   "command.closePane": "關閉 Pane",

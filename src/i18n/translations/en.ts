@@ -410,6 +410,8 @@ export const en: Record<string, string> = {
 
   // Commands
   "command.paletteOpen": "Command Palette",
+  "command.launchCodex": "Open Codex in a new terminal",
+  "command.launchClaude": "Open Claude Code in a new terminal",
   "command.splitRight": "Split Right",
   "command.splitDown": "Split Down",
   "command.closePane": "Close Pane",

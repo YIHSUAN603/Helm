@@ -811,7 +811,7 @@ function App() {
   }, []);
 
   // 全域快捷鍵：tmux 風格 prefix（Ctrl+A）狀態機優先，pass 才落回 KEYMAP
-  // 直接綁定（現在只剩 ⌘⇧P）。capture phase：搶在 xterm 的按鍵處理之前，
+  // 直接綁定。capture phase：搶在 xterm 的按鍵處理之前，
   // 武裝後的第二鍵無論比中與否都吞掉（tmux 行為），絕不進入終端。
   // 注意：macOS WKWebView 會在原生層吞掉部分 Cmd 組合鍵（實測 ⌘D 到不了 DOM，
   // 選單 accelerator 在 webview 有焦點時也不會觸發）——prefix 用 Ctrl 開頭
@@ -822,7 +822,7 @@ function App() {
       const { armed, arm, disarm } = usePrefixStore.getState();
       // 文字輸入框裡 Ctrl+A 是全選：不武裝前綴，放行給瀏覽器（capture phase
       // 先跑，輸入框自己的 stopPropagation 救不了）。只擋 arm——武裝後的第二鍵
-      // 與 KEYMAP 的 ⌘⇧P 都不是文字編輯鍵，照舊生效。
+      // 與 KEYMAP 的直接綁定都不是文字編輯鍵，照舊生效。
       if (!armed && isPrefixKey(e) && isTextEntryElement(e.target)) {
         return;
       }
@@ -845,7 +845,7 @@ function App() {
       if (!id) return;
       e.preventDefault();
       e.stopPropagation();
-      runCommand(id);
+      if (!e.repeat) runCommand(id);
     };
     // 切走視窗（Cmd+Tab、點選單列）時解除武裝，避免回來時吃掉第一個按鍵。
     const onBlur = () => usePrefixStore.getState().disarm();

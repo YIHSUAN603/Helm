@@ -318,6 +318,8 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | Key | Action |
 | --- | --- |
 | `Ctrl+Shift+P` | Command Palette |
+| `Ctrl+Shift+1` | Open Codex in a new terminal |
+| `Ctrl+Shift+2` | Open Claude Code in a new terminal |
 
 ### Space and terminal lists
 

@@ -3,7 +3,7 @@
 // To add a keyboard-reachable action: add a Command here and, if it needs a
 // hotkey, a PrefixBinding in prefix.ts (Ctrl+A sequences; plus a menu item
 // in lib.rs when useful). Direct bindings in keymap.ts are reserved for the
-// few shortcuts that must work without the prefix (currently only ⌘⇧P).
+// few shortcuts that must work without the prefix.
 import { focusedWorkspaceId, useSessionStore } from "../store/sessions";
 import { groupTreeOf, useLayoutStore } from "../store/layout";
 import { useUiStore } from "../store/ui";
@@ -434,7 +434,12 @@ function staticCommands(): Command[] {
   ];
 }
 
-/** Palette-only commands rebuilt from live sessions / launchers. */
+const AGENT_LAUNCH_COMMANDS = [
+  { profileId: "codex", label: "Codex", id: "agent:launch-codex", titleKey: "command.launchCodex" },
+  { profileId: "claude-code", label: "Claude Code", id: "agent:launch-claude", titleKey: "command.launchClaude" },
+] as const;
+
+/** Commands rebuilt from live sessions / launchers. */
 function dynamicCommands(): Command[] {
   const cmds: Command[] = [];
   for (const s of useSessionStore.getState().sessions) {
@@ -446,10 +451,17 @@ function dynamicCommands(): Command[] {
       run: () => activateSession(s.id),
     });
   }
-  listLaunchers().forEach((l, i) => {
+  const launchCommands = new Map<number, (typeof AGENT_LAUNCH_COMMANDS)[number]>();
+  const launchers = listLaunchers();
+  for (const command of AGENT_LAUNCH_COMMANDS) {
+    const index = launchers.findIndex((l) => l.profileId === command.profileId && l.label === command.label);
+    if (index >= 0) launchCommands.set(index, command);
+  }
+  launchers.forEach((l, i) => {
+    const command = launchCommands.get(i);
     cmds.push({
-      id: `session:new:${i}`,
-      title: t("command.newSessionWith", { label: l.label }),
+      id: command?.id ?? `session:new:${i}`,
+      title: command ? t(command.titleKey) : t("command.newSessionWith", { label: l.label }),
       category: t("category.session"),
       keywords: "new session",
       run: () => newSession(l),
@@ -493,7 +505,7 @@ export function listCommands(): Command[] {
 
 /** Run a command by id; silently ignores unknown or disabled commands. */
 export function runCommand(id: string): void {
-  // 靜態表命中就不建動態清單（動態 id 只來自 palette）。
+  // 靜態表命中就不建動態清單。
   const cmd =
     cachedStaticCommands().find((c) => c.id === id) ??
     dynamicCommands().find((c) => c.id === id);
