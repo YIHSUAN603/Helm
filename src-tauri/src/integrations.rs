@@ -31,13 +31,15 @@ const LEGACY_CMD_MARKER: &str = "%HELM_EVENT_PORT%";
 /// token 在腳本裡，由 refresh_installed_scripts 隨啟動更新，不受此影響。
 const TOKEN_MARKER: &str = "HELM_EVENT_TOKEN";
 
-/// 要安裝的 hook 事件（PermissionRequest = 審批、Stop = 回合結束、
-/// PostToolUse = 工具完成/檔案變更、SessionStart = 一開場就拿到 agent 自己的
-/// session_id，供重啟後接續對話 —— 前三者也帶 session_id，但 SessionStart 讓
-/// 「還沒動過任何工具就重啟」的 session 也能接續）、UserPromptSubmit = 使用者
-/// 送出的指令，作為 session 提醒卡的「目標」。
-const CLAUDE_HOOK_EVENTS: [&str; 5] = [
-    "PermissionRequest",
+/// 要安裝的 hook 事件：只裝 OSC 7501 給不了的資料。Stop = 回合結束與最後一段
+/// 回覆（提醒卡的「Agent 最後說」）、PostToolUse = 工具完成/檔案變更、
+/// SessionStart = 一開場就拿到 agent 自己的 session_id，供重啟後接續對話（其他
+/// 事件也帶 session_id，但 SessionStart 讓「還沒動過任何工具就重啟」的 session
+/// 也能接續）、UserPromptSubmit = 使用者送出的指令，作為提醒卡的「目標」。
+/// 不裝 PermissionRequest：Claude Code 2.1.351 起的 OSC 7501 blocked 回報已帶
+/// 審批提示（"approve Bash: …"），不必安裝。舊安裝留下的 PermissionRequest
+/// 項目照樣有效，不主動移除。
+const CLAUDE_HOOK_EVENTS: [&str; 4] = [
     "Stop",
     "PostToolUse",
     "SessionStart",
@@ -47,6 +49,8 @@ const CLAUDE_HOOK_EVENTS: [&str; 5] = [
 /// Codex 要接的 hook 事件，用途與 CLAUDE_HOOK_EVENTS 相同（兩邊 payload 欄位一致，
 /// 見前端 agents/hookEvents.ts）。SessionStart 帶的 session_id 是
 /// `codex resume <id>` 的原料。UserPromptSubmit 於 0.163.0 實測支援。
+/// 比 Claude Code 多裝 PermissionRequest：Codex（0.179.0）的 OSC 7501 blocked
+/// 回報不帶 msg，精確的審批提示（tool_name + tool_input）只有這個 hook 給得了。
 const CODEX_HOOK_EVENTS: [&str; 5] = [
     "PermissionRequest",
     "Stop",
@@ -201,54 +205,6 @@ fn write_json(path: &PathBuf, value: &Value) -> Result<(), String> {
     std::fs::write(path, text + "\n").map_err(|e| format!("write failed: {e}"))
 }
 
-/// notification_method 是否為 osc9。實測 Codex 0.146.0 接受兩種合法寫法：
-/// 字串 `"osc9"`，以及 externally-tagged 的 unit variant `{ osc9 = {} }`
-/// （`{ type = "osc9" }` 會被拒，key 本身就是變體名）。陣列形式被 Codex 拒絕
-/// （`invalid type: sequence`），故不接受。比對用完全相等，`"not-osc9"` 不算；
-/// 不做大小寫折疊——TOML value 大小寫敏感，且 Codex 認的是小寫。
-fn method_is_osc9(v: Option<&toml::Value>) -> bool {
-    match v {
-        Some(toml::Value::String(s)) => s == "osc9",
-        Some(toml::Value::Table(t)) => t.len() == 1 && t.contains_key("osc9"),
-        _ => false,
-    }
-}
-
-/// Codex 是否已設好 Helm 需要的 OSC 9 通知（純函式，可單元測試）。
-///
-/// Codex 預設送出所有通知，也允許用事件清單篩選。清單須涵蓋 Helm 有接的事件。
-fn codex_osc9_enabled(config: Option<&toml::Table>) -> bool {
-    let Some(tui) = config
-        .and_then(|root| root.get("tui"))
-        .and_then(toml::Value::as_table)
-    else {
-        return false;
-    };
-    let notifications_enabled = match tui.get("notifications") {
-        None | Some(toml::Value::Boolean(true)) => true,
-        Some(toml::Value::Array(events)) => {
-            events.iter().all(toml::Value::is_str)
-                && [
-                    "approval-requested",
-                    "plan-mode-prompt",
-                    "async-question",
-                    "agent-turn-complete",
-                ]
-                .iter()
-                .all(|name| events.iter().any(|event| event.as_str() == Some(*name)))
-        }
-        _ => false,
-    };
-    // condition 必須是 always：Helm 需要在自己視窗有焦點時也收到訊號（焦點抑制
-    // 由 shouldDesktopNotify 自己處理），unfocused 對 Helm 不夠用。
-    notifications_enabled
-        && method_is_osc9(tui.get("notification_method"))
-        && tui
-            .get("notification_condition")
-            .and_then(toml::Value::as_str)
-            == Some("always")
-}
-
 /// 檢查有效的 command handler。只在某個 matcher 下轉發，代表事件沒有完整覆蓋。
 fn has_codex_helm_entry(event: &str, groups: Option<&Value>) -> bool {
     groups.and_then(Value::as_array).is_some_and(|groups| {
@@ -342,8 +298,6 @@ fn statusline_state(settings: &Value) -> &'static str {
 pub struct IntegrationStatus {
     claude_hooks: bool,
     claude_statusline: &'static str,
-    codex_osc9: bool,
-    codex_config_path: Option<PathBuf>,
     codex_hooks: bool,
     codex_hooks_disabled: bool,
 }
@@ -369,14 +323,13 @@ pub fn integration_status() -> IntegrationStatus {
     });
     let claude_statusline = statusline_state(&settings);
     // 只讀不寫；讀不到檔或解析失敗都視為未設定（UI 會給可複製的片段）。
-    let codex_config_path = codex_config_path().ok();
-    let codex_table = codex_config_path.as_deref().and_then(read_codex_config);
+    let codex_table = codex_config_path()
+        .ok()
+        .and_then(|p| read_codex_config(&p));
     let codex_hooks_json = codex_hooks_path().ok().and_then(|p| read_json(&p).ok());
     IntegrationStatus {
         claude_hooks,
         claude_statusline,
-        codex_osc9: codex_osc9_enabled(codex_table.as_ref()),
-        codex_config_path,
         codex_hooks: codex_missing_hook_events(codex_hooks_json.as_ref(), codex_table.as_ref())
             .is_empty(),
         codex_hooks_disabled: codex_hooks_disabled(codex_table.as_ref()),
@@ -608,6 +561,19 @@ mod tests {
         for event in CLAUDE_HOOK_EVENTS {
             assert_eq!(s["hooks"][event].as_array().unwrap().len(), 1);
         }
+    }
+
+    // PermissionRequest 交給 OSC 7501：新安裝不再寫入，舊安裝留下的項目也不動。
+    #[test]
+    fn merge_skips_permission_request_and_keeps_old_entry() {
+        let mut fresh = json!({});
+        merge_claude_hooks(&mut fresh, CMD).unwrap();
+        assert!(fresh["hooks"].get("PermissionRequest").is_none());
+
+        let old = json!([{ "hooks": [{ "type": "command", "command": CMD }] }]);
+        let mut s = json!({ "hooks": { "PermissionRequest": old.clone() } });
+        merge_claude_hooks(&mut s, CMD).unwrap();
+        assert_eq!(s["hooks"]["PermissionRequest"], old);
     }
 
     // 結構不符（hooks 不是物件 / 事件不是陣列）→ 回錯誤，不覆蓋。
@@ -941,168 +907,6 @@ mod tests {
         assert!(STATUSLINE_SCRIPT_PS1.contains("-NoNewline"));
         // 官方 schema 沒有這個欄位（真實路徑是 current_usage.input_tokens）。
         assert!(!STATUSLINE_SCRIPT_PS1.contains("total_input_tokens"));
-    }
-
-    // ---- codex OSC 9 偵測 ----
-
-    fn osc9_enabled_in(toml_text: &str) -> bool {
-        let config = toml_text.parse::<toml::Table>().ok();
-        codex_osc9_enabled(config.as_ref())
-    }
-
-    /// 貼近使用者真實 config.toml 的骨架：多個 section、[tui] 之後還有子表。
-    /// tui_body 放 [tui] 那段。
-    fn codex_config(tui_body: &str) -> String {
-        format!(
-            "model = \"gpt-5\"\n\
-             \n\
-             [projects.\"/home/u/proj\"]\n\
-             trust_level = \"trusted\"\n\
-             \n\
-             [notice.model_migrations]\n\
-             \"gpt-5.2\" = \"gpt-5.3\"\n\
-             \n\
-             {tui_body}\n"
-        )
-    }
-
-    // 使用者真實的寫法：[tui] 下兩個 key，且後面還有 [tui.*] 子表。
-    #[test]
-    fn codex_osc9_detects_plain_tui_table() {
-        let s = codex_config(
-            "[tui]\n\
-             notification_method = \"osc9\"\n\
-             notification_condition = \"always\"\n\
-             \n\
-             [tui.model_availability_nux]\n\
-             \"gpt-5.5\" = 4\n",
-        );
-        assert!(osc9_enabled_in(&s));
-    }
-
-    // 關鍵修正：key 放在別的 table（或 document root）都不算——舊的行掃描會誤判。
-    #[test]
-    fn codex_osc9_ignores_keys_in_other_tables() {
-        let wrong_table = codex_config(
-            "[mcp_servers.foo]\n\
-             notification_method = \"osc9\"\n\
-             notification_condition = \"always\"\n",
-        );
-        assert!(!osc9_enabled_in(&wrong_table));
-        let root = "notification_method = \"osc9\"\nnotification_condition = \"always\"\n";
-        assert!(!osc9_enabled_in(root));
-    }
-
-    // dotted key 是合法 TOML，解析後與 [tui] 同一棵樹 → 必須算已設定。
-    // 注意 dotted key 屬於「前面最近的 table」，故必須放在任何 [section] 之前
-    // （不能用 codex_config，否則會變成 notice.model_migrations.tui）。
-    #[test]
-    fn codex_osc9_accepts_dotted_keys() {
-        let s = "model = \"gpt-5\"\n\
-                 tui.notification_method = \"osc9\"\n\
-                 tui.notification_condition = \"always\"\n\
-                 \n\
-                 [projects.\"/home/u/proj\"]\n\
-                 trust_level = \"trusted\"\n";
-        assert!(osc9_enabled_in(s));
-    }
-
-    // inline table 同理，且同樣要在 [section] 之前。也不能再帶 [tui.*] 子表
-    // ——為 inline table 定義子表是非法 TOML，會讓測試因錯誤的原因而通過。
-    #[test]
-    fn codex_osc9_accepts_inline_table() {
-        let s = "tui = { notification_method = \"osc9\", notification_condition = \"always\" }\n\
-                 \n\
-                 [projects.\"/home/u/proj\"]\n\
-                 trust_level = \"trusted\"\n";
-        assert!(osc9_enabled_in(s));
-    }
-
-    // 實測 Codex 接受 externally-tagged 的 unit variant 寫法。
-    #[test]
-    fn codex_osc9_accepts_method_as_tagged_map() {
-        let s = codex_config(
-            "[tui]\n\
-             notification_method = { osc9 = {} }\n\
-             notification_condition = \"always\"\n",
-        );
-        assert!(osc9_enabled_in(&s));
-    }
-
-    // 實測 Codex 拒絕陣列（invalid type: sequence），故我們也不能算已設定。
-    #[test]
-    fn codex_osc9_rejects_method_array() {
-        let s = codex_config(
-            "[tui]\n\
-             notification_method = [\"osc9\"]\n\
-             notification_condition = \"always\"\n",
-        );
-        assert!(!osc9_enabled_in(&s));
-    }
-
-    // 舊的 starts_with / contains 比對會把這些全放過。
-    #[test]
-    fn codex_osc9_rejects_lookalike_values_and_keys() {
-        let similar = codex_config(
-            "[tui]\n\
-             notification_method = \"not-osc9\"\n\
-             notification_condition = \"always\"\n",
-        );
-        assert!(!osc9_enabled_in(&similar));
-        let prefixed = codex_config(
-            "[tui]\n\
-             notification_method_fallback = \"osc9\"\n\
-             notification_condition = \"always\"\n",
-        );
-        assert!(!osc9_enabled_in(&prefixed));
-        // 行尾註解供出子字串——舊檢查只跳過整行註解。
-        let comment = codex_config(
-            "[tui]\n\
-             notification_method = \"auto\" # osc9 試過會壞\n\
-             notification_condition = \"always\"\n",
-        );
-        assert!(!osc9_enabled_in(&comment));
-    }
-
-    // condition 必須是 always；unfocused 對 Helm 不夠（見 codex_osc9_enabled 註解）。
-    #[test]
-    fn codex_osc9_requires_condition_always() {
-        let s = codex_config(
-            "[tui]\n\
-             notification_method = \"osc9\"\n\
-             notification_condition = \"unfocused\"\n",
-        );
-        assert!(!osc9_enabled_in(&s));
-    }
-
-    // 缺任一 key 都不算。
-    #[test]
-    fn codex_osc9_requires_both_keys() {
-        let no_cond = codex_config("[tui]\nnotification_method = \"osc9\"\n");
-        assert!(!osc9_enabled_in(&no_cond));
-        let no_method = codex_config("[tui]\nnotification_condition = \"always\"\n");
-        assert!(!osc9_enabled_in(&no_method));
-    }
-
-    // 壞 TOML / 空文件 → false，且不得 panic。
-    #[test]
-    fn codex_osc9_handles_malformed_input() {
-        assert!(!osc9_enabled_in("[tui\nnotification_method = "));
-        assert!(!osc9_enabled_in(""));
-        assert!(!osc9_enabled_in("這不是 TOML"));
-    }
-
-    #[test]
-    fn codex_osc9_checks_notification_enablement_and_event_filter() {
-        let base = "[tui]\nnotification_method = 'osc9'\nnotification_condition = 'always'\n";
-        for setting in ["true", "['approval-requested', 'plan-mode-prompt', 'async-question', 'agent-turn-complete', 'future-event']"] {
-            assert!(osc9_enabled_in(&format!("{base}notifications = {setting}")));
-        }
-        for setting in ["false", "[]", "['agent-turn-complete']", "'true'"] {
-            assert!(!osc9_enabled_in(&format!(
-                "{base}notifications = {setting}"
-            )));
-        }
     }
 
     // statusline 偵測：quoted / 未加引號的舊安裝都判為 "helm"；其他 command 判 "other"。

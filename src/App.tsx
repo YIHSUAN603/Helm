@@ -16,7 +16,6 @@ import { Toolbar } from "./components/Toolbar/Toolbar";
 import { ChangedFilesPanel } from "./components/ChangedFilesPanel/ChangedFilesPanel";
 import { WorkspaceChanges } from "./components/ChangedFilesPanel/WorkspaceChanges";
 import { NotificationCenter } from "./components/NotificationCenter/NotificationCenter";
-import { IntegrationHint } from "./components/IntegrationHint/IntegrationHint";
 import { PaneLabel } from "./components/PaneLabel/PaneLabel";
 import { SessionBrief } from "./components/SessionBrief/SessionBrief";
 import { SplitResizers } from "./components/SplitLayout/SplitResizers";
@@ -1031,7 +1030,6 @@ function App() {
               )}
               <ApprovalPanel />
               <NotificationCenter />
-              <IntegrationHint />
             </div>
             <ChangedFilesPanel onOpenWorktree={openWorktreeSpace} />
           </div>

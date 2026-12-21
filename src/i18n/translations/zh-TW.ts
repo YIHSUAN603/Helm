@@ -171,14 +171,16 @@ export const zhTW: Record<string, string> = {
   "settings.updateStatus": "更新狀態",
   "settings.integrations": "Agent 整合",
   "settings.integrationsHint":
-    "連接 CLI 事件，讓 Helm 即時顯示審批與狀態更新。",
-  "settings.integrationClaudeHooks": "Claude Code hooks（審批/狀態）",
+    "Claude Code 與 Codex 會自己向 Helm 回報執行狀態與審批，不需要安裝任何東西。以下項目都是選用，各自補上額外的資訊。",
+  "settings.integrationClaudeHooks": "Claude Code hooks（選用）",
+  "settings.integrationClaudeHooksAdds":
+    "補上：重啟後接續同一段對話、變更檔案的完整路徑，以及提醒卡上的目標與最後回覆。",
   "settings.integrationClaudeHooksHint": "寫入 ~/.claude/settings.json",
-  "settings.integrationClaudeStatusline": "Claude Code statusline（成本/context）",
-  "settings.integrationCodexOsc9": "Codex 通知（OSC 9）",
-  "settings.integrationCodexHint":
-    "將以下設定合併進 {path} 的 [tui] 區段，再重啟 Codex。若使用通知篩選清單，請包含 approval-requested、plan-mode-prompt、async-question 和 agent-turn-complete。",
-  "settings.integrationCodexHooks": "Codex hooks（審批/狀態/接續對話）",
+  "settings.integrationClaudeStatusline": "Claude Code statusline（選用）",
+  "settings.integrationClaudeStatuslineAdds": "補上：費用、context 用量與方案用量條。",
+  "settings.integrationCodexHooks": "Codex hooks（選用）",
+  "settings.integrationCodexHooksAdds":
+    "補上：重啟後接續同一段對話、變更檔案、精確的審批提示，以及提醒卡上的目標與最後回覆。",
   "settings.integrationCodexHooksHint":
     "將以下缺少的事件合併進 {path} 的 hooks 物件。保留其他處理程式，並替換同一事件中舊版的 Helm 項目。",
   "settings.integrationCodexHooksTrust":
@@ -192,12 +194,6 @@ export const zhTW: Record<string, string> = {
   "settings.integrationManual": "已有自訂 statusline，請手動整合",
   "settings.integrationCopy": "複製設定",
   "settings.integrationCopied": "已複製",
-
-  // Integration hint (Codex OSC 9 not configured banner)
-  "integrationHint.codexOsc9":
-    "請完成 Codex 的 OSC 9 通知設定，以接收審批、提問和回合完成通知。",
-  "integrationHint.openSettings": "開啟設定",
-  "integrationHint.dismiss": "不再提示",
 
   // Update
   "update.checking": "檢查更新中…",

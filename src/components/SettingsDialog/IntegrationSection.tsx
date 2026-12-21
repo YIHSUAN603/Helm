@@ -9,20 +9,15 @@ import {
 } from "../../ipc/integrations";
 import { useT } from "../../i18n";
 
-// Codex 開啟 OSC 9 通知所需的 config.toml 片段（Helm 不自動改寫 TOML，
-// 由使用者複製貼上；預設 auto 只對白名單終端發 OSC 9、且 focused 時不發）。
-const CODEX_OSC9_SNIPPET = `[tui]
-notifications = true
-notification_method = "osc9"
-notification_condition = "always"`;
-
 // Agent 整合分頁：查詢/一鍵安裝 Claude Code hooks 與 statusline 轉發，
-// Codex 顯示可複製的 config / hooks 片段。查無狀態時顯示提示。
+// Codex 顯示可複製的 hooks 片段。查無狀態時顯示提示。
+// 狀態與審批不需要這裡的任何項目（兩者都以 OSC 7501 自行回報），所以每一項都
+// 標成選用，並寫明裝了多得到什麼。
 export function IntegrationSection() {
   const t = useT();
   const [status, setStatus] = useState<IntegrationStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState<"osc9" | "hooks" | null>(null);
+  const [copied, setCopied] = useState(false);
   const [hooksSnippet, setHooksSnippet] = useState<CodexHooksSnippet | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -48,22 +43,18 @@ export function IntegrationSection() {
       .catch((e) => setError(String(e)));
   };
 
-  async function copyCodexSettings(kind: "osc9" | "hooks") {
+  async function copyCodexHooks() {
     setError(null);
-    setCopied(null);
+    setCopied(false);
     try {
-      let text = CODEX_OSC9_SNIPPET;
-      if (kind === "hooks") {
-        const snippet = await codexHooksSnippet();
-        setHooksSnippet(snippet);
-        if (!snippet) {
-          setStatus(await integrationStatus());
-          return;
-        }
-        text = snippet.snippet;
+      const snippet = await codexHooksSnippet();
+      setHooksSnippet(snippet);
+      if (!snippet) {
+        setStatus(await integrationStatus());
+        return;
       }
-      await navigator.clipboard.writeText(text);
-      setCopied(kind);
+      await navigator.clipboard.writeText(snippet.snippet);
+      setCopied(true);
     } catch (error) {
       setError(String(error));
     }
@@ -71,6 +62,7 @@ export function IntegrationSection() {
 
   return (
     <>
+      <p className="settings-hint">{t("settings.integrationsHint")}</p>
       <section className="settings-group" aria-labelledby="settings-integration-claude">
         <h2 id="settings-integration-claude" className="settings-group-title">Claude Code</h2>
 
@@ -88,6 +80,7 @@ export function IntegrationSection() {
             </button>
           )}
         </div>
+        <p className="settings-hint">{t("settings.integrationClaudeHooksAdds")}</p>
 
         <div className="settings-row">
           <span>{t("settings.integrationClaudeStatusline")}</span>
@@ -105,6 +98,7 @@ export function IntegrationSection() {
             </button>
           )}
         </div>
+        <p className="settings-hint">{t("settings.integrationClaudeStatuslineAdds")}</p>
         {(!status.claudeHooks || status.claudeStatusline === "none") && (
           <p className="settings-hint">{t("settings.integrationClaudeHooksHint")}</p>
         )}
@@ -112,33 +106,6 @@ export function IntegrationSection() {
 
       <section className="settings-group" aria-labelledby="settings-integration-codex">
         <h2 id="settings-integration-codex" className="settings-group-title">Codex</h2>
-        <div className="settings-row">
-          <span>{t("settings.integrationCodexOsc9")}</span>
-          {status.codexOsc9 ? (
-            <span>{t("settings.integrationConfigured")}</span>
-          ) : (
-            <button
-              className="settings-update-install"
-              onClick={() => void copyCodexSettings("osc9")}
-            >
-              {copied === "osc9" ? t("settings.integrationCopied") : t("settings.integrationCopy")}
-            </button>
-          )}
-        </div>
-        {!status.codexOsc9 && (
-          <>
-            <p className="settings-hint">
-              {t("settings.integrationCodexHint", {
-                path: status.codexConfigPath ?? "~/.codex/config.toml",
-              })}
-            </p>
-            <details className="settings-disclosure">
-              <summary>{t("settings.integrationShowConfig")}</summary>
-              <pre className="settings-snippet">{CODEX_OSC9_SNIPPET}</pre>
-            </details>
-          </>
-        )}
-
         {/* Codex hooks：片段由 Rust 產生（Windows 要先寫轉發腳本、指令裡含它的路徑），
             產生時順便複製。Codex 另有 hook 信任審核，Helm 讀不到，只能提示。 */}
         <div className="settings-row">
@@ -152,12 +119,13 @@ export function IntegrationSection() {
           ) : (
             <button
               className="settings-update-install"
-              onClick={() => void copyCodexSettings("hooks")}
+              onClick={() => void copyCodexHooks()}
             >
-              {copied === "hooks" ? t("settings.integrationCopied") : t("settings.integrationCopy")}
+              {copied ? t("settings.integrationCopied") : t("settings.integrationCopy")}
             </button>
           )}
         </div>
+        <p className="settings-hint">{t("settings.integrationCodexHooksAdds")}</p>
         {!status.codexHooks && !hooksSnippet && (
           <p className="settings-hint">{t("settings.integrationCodexHooksDestination")}</p>
         )}

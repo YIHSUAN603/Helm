@@ -173,14 +173,16 @@ export const en: Record<string, string> = {
   "settings.updateStatus": "Update status",
   "settings.integrations": "Agent integrations",
   "settings.integrationsHint":
-    "Connect CLI events to Helm for timely approvals and status updates.",
-  "settings.integrationClaudeHooks": "Claude Code hooks (approvals/state)",
+    "Claude Code and Codex report their status and approvals to Helm on their own; nothing needs installing. Everything below is optional and adds extra details.",
+  "settings.integrationClaudeHooks": "Claude Code hooks (optional)",
+  "settings.integrationClaudeHooksAdds":
+    "Adds: resuming the same conversation after a restart, full paths of changed files, and the goal and last reply on the session brief.",
   "settings.integrationClaudeHooksHint": "Writes to ~/.claude/settings.json",
-  "settings.integrationClaudeStatusline": "Claude Code statusline (cost/context)",
-  "settings.integrationCodexOsc9": "Codex notifications (OSC 9)",
-  "settings.integrationCodexHint":
-    "Merge these settings into the [tui] section of {path}, then restart Codex. If you use a notification filter, include approval-requested, plan-mode-prompt, async-question, and agent-turn-complete.",
-  "settings.integrationCodexHooks": "Codex hooks (approvals/state/resume)",
+  "settings.integrationClaudeStatusline": "Claude Code statusline (optional)",
+  "settings.integrationClaudeStatuslineAdds": "Adds: cost, context usage, and the plan usage meters.",
+  "settings.integrationCodexHooks": "Codex hooks (optional)",
+  "settings.integrationCodexHooksAdds":
+    "Adds: resuming the same conversation after a restart, changed files, the exact approval prompt, and the goal and last reply on the session brief.",
   "settings.integrationCodexHooksHint":
     "Merge these missing events into the hooks object in {path}. Keep your other handlers and replace any older Helm handler for the same event.",
   "settings.integrationCodexHooksTrust":
@@ -194,12 +196,6 @@ export const en: Record<string, string> = {
   "settings.integrationManual": "Custom statusline exists; integrate manually",
   "settings.integrationCopy": "Copy config",
   "settings.integrationCopied": "Copied",
-
-  // Integration hint (Codex OSC 9 not configured banner)
-  "integrationHint.codexOsc9":
-    "Finish setting up Codex OSC 9 notifications for approvals, questions, and turn completion.",
-  "integrationHint.openSettings": "Open Settings",
-  "integrationHint.dismiss": "Don't remind me again",
 
   // Update
   "update.checking": "Checking for updates…",
