@@ -5,7 +5,6 @@ import { memo, useEffect, useRef, useState } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 import { VisibleFitAddon } from "./visibleFitAddon";
-import { ReplayHistory } from "./ReplayHistory";
 // CanvasAddon 不在這裡 import：renderer 的掛載與落回鏈都在 ./renderer。
 import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -156,7 +155,6 @@ function TerminalImpl({
   const fitRef = useRef<FitAddon | null>(null);
   // State (not a ref): the search bar must re-render once the addon exists.
   const [searchAddon, setSearchAddon] = useState<SearchAddon | null>(null);
-  const [replayHistory, setReplayHistory] = useState<string | null>(null);
   const themeName = useThemeStore((s) => s.name);
   const customThemes = useThemeStore((s) => s.customThemes);
   // 有自訂背景圖時終端底色改為透明，讓背景圖透出（見 resolveXtermTheme / App.css）。
@@ -503,9 +501,7 @@ function TerminalImpl({
       // 是有序的，所以之後的 PTY 位元組不可能插進重播區塊；而重播用裸 write，
       // 不經過 onOutput，因此 onBusy/onIdle/onScan/onStream 與 OSC handler 全都
       // 不會被這些歷史文字觸發。
-      scanFloor = await replayScrollback(term, id, (text) => {
-        if (!disposed) setReplayHistory(text);
-      });
+      scanFloor = await replayScrollback(term, id);
       if (disposed) return;
 
       // A persisted workspace folder can point at an unmounted volume or a
@@ -691,7 +687,6 @@ function TerminalImpl({
   return (
     <div className="terminal-pane">
       <div className="terminal-host" ref={containerRef} />
-      {replayHistory && <ReplayHistory text={replayHistory} />}
       {searchOpen && (
         <TerminalSearchBar search={searchAddon} onClose={closeSearch} />
       )}

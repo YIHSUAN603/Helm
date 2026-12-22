@@ -124,10 +124,7 @@ def main():
             # the scan floor must still land on the new shell's first row.
             first = page.evaluate("id => {const f=window.__scanFloors[id]();return window.__restoreTerms[id].buffer.normal.getLine(f).translateToString(true);}", sid)
             r.check(f"{sid}: scan floor tracks reflow to the first live row", first.startswith("PS> "), first)
-            pane.get_by_role("button", name="查看上次紀錄").click()
-            r.check(f"{sid}: history is accessible without terminal scrolling", f"HISTORY scrollback-{sid}.txt" in pane.locator(".replay-history-content").inner_text())
             page.screenshot(path=f"logs/{sid}.png")
-            pane.get_by_role("button", name="關閉紀錄").click()
         # Active screen full at resize: ConPTY must not pull history into it.
         state = page.evaluate("""async () => {
           const t=window.__restoreTerms['restore-3'];
