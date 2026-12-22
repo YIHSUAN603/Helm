@@ -649,6 +649,38 @@ fn platform_launch(
     }
 }
 
+/// 給其他模組（輸入框的外部編輯器）用：以和 ACP 轉接器相同的規則解析命令
+/// （Windows 的 `.cmd`／`.bat` shim 經 cmd.exe、PATH 用 login shell 探測結果），
+/// 回傳可直接 spawn 的 Command。stdio 與 creation flags 由呼叫端決定。
+pub(crate) fn resolved_command(
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> Result<Command, String> {
+    let path = login_path().or_else(|| std::env::var_os("PATH"));
+    let env = EnvPlan {
+        path: path.clone(),
+        ..EnvPlan::default()
+    };
+    let launch = platform_launch(command, args, &env, cwd)?;
+    let mut cmd = Command::new(&launch.program);
+    cmd.args(&launch.args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if let Some(raw) = &launch.raw_args {
+            cmd.raw_arg(raw);
+        }
+    }
+    if let Some(path) = path {
+        cmd.env("PATH", path);
+    }
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    Ok(cmd)
+}
+
 // ───────────────────────── 環境變數（純函式） ─────────────────────────
 
 /// 子行程環境相對於繼承環境的變更。
@@ -842,7 +874,7 @@ impl StdinQueue {
 }
 
 /// 終止整個行程樹（adapter 底下還有 claude／codex 子行程）。不阻塞呼叫端。
-fn kill_tree(pid: u32, finished: &AtomicBool) {
+pub(crate) fn kill_tree(pid: u32, finished: &AtomicBool) {
     #[cfg(unix)]
     {
         // Unix 不看 finished：leader 收到 SIGTERM 就退出、被讀取執行緒回收之後，

@@ -403,7 +403,7 @@ fn validate_root(base_dir: &str, actual: &str) -> Result<PathBuf, String> {
     Ok(crate::launch::strip_unc(canonical))
 }
 
-fn validate_relative(path: &str) -> Result<(), String> {
+pub(crate) fn validate_relative(path: &str) -> Result<(), String> {
     if path.is_empty()
         || !Path::new(path)
             .components()
@@ -900,7 +900,7 @@ fn read_untracked_patch(rel: &str, reader: impl Read) -> std::io::Result<(String
 /// A `git` invocation with the ambient environment neutralized.
 /// Every path is a separate argv element after `--`; nothing is ever
 /// interpolated into a shell string (same discipline as notify.rs's osascript).
-fn git(dir: &Path) -> Command {
+pub(crate) fn git(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)

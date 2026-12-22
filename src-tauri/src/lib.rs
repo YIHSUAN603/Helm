@@ -3,6 +3,7 @@ mod acp_registry;
 mod appstore;
 mod background;
 mod codex_usage;
+mod composer;
 mod config;
 mod ctl;
 mod fonts;
@@ -336,6 +337,10 @@ pub fn run() {
             integrations::install_claude_statusline,
             integrations::codex_hooks_snippet,
             codex_usage::codex_plan_usage,
+            composer::composer_run_shell,
+            composer::composer_list_files,
+            composer::composer_read_lines,
+            composer::composer_edit_text,
             fonts::list_monospace_fonts,
             git::git_diff_file,
             git::git_changed_files,
