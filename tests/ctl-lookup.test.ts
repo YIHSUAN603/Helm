@@ -46,5 +46,11 @@ check("同一個 profile 有多個 launcher → 取第一個", ln("claude-code")
 check("用完整標籤找", ln("Claude Code (resume)") === "Claude Code (resume)");
 check("純 shell 用標籤找", ln("Shell") === "Shell");
 check("找不到 → not_found", ln("gemini") === "not_found");
+const codexAcp = { label: "Codex (ACP)", profileId: "codex", acp: { command: "codex-acp" } };
+const mixed = [codexAcp, ...launchers];
+const legacy = findLauncher(mixed, "codex");
+check("existing profile IDs still resolve to PTY if ACP precedes it", legacy.ok && legacy.value.label === "Codex");
+const explicit = findLauncher(mixed, "Codex (ACP)");
+check("the full ACP label selects the ACP launcher", explicit.ok && explicit.value === codexAcp);
 
 console.log(`ctl-lookup: ${passed} checks passed`);

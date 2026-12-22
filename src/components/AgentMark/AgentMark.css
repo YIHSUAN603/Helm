@@ -1,0 +1,40 @@
+.agent-mark {
+  --agent-mark-size: 16px;
+  display: inline-block;
+  flex: none;
+  inline-size: var(--agent-mark-size);
+  block-size: var(--agent-mark-size);
+  vertical-align: middle;
+}
+
+.agent-mark[data-agent-mark="generic"] {
+  position: relative;
+  color: var(--muted);
+}
+
+.agent-mark[data-agent-mark="generic"]::before {
+  content: "";
+  position: absolute;
+  inset: 24%;
+  background: currentColor;
+  border-radius: 2px;
+  transform: rotate(45deg);
+}
+
+.agent-mark-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  vertical-align: middle;
+}
+
+.app {
+  --acp-codex-color: color-mix(in srgb, var(--c-blue) 55%, #7964d8);
+}
+
+@media (forced-colors: active) {
+  .agent-mark[data-agent-mark="generic"] {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+}

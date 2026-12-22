@@ -1,13 +1,17 @@
 // Agent registry：合併內建 profiles/launchers 與使用者 agents.json。
 import { invoke } from "@tauri-apps/api/core";
+import { catalogLauncher, savedCatalogAgents } from "./acpCatalog.ts";
 // .ts 副檔名：讓 node 測試（strip-types 模式）能直接載入本模組。
 import { BUILTIN_LAUNCHERS, BUILTIN_PROFILES, GENERIC_PROFILE } from "./builtins.ts";
 import { deriveNotifySignal } from "./engine.ts";
 import { normalizeResume } from "./resume.ts";
-import type { AgentConfig, AgentLauncher, AgentProfile } from "./types";
+import { normalizeAcpLaunch } from "../acp/launch.ts";
+import { normalizeWorkspaceMcp } from "../acp/mcp.ts";
+import type { AcpInstallGuide, AgentConfig, AgentLauncher, AgentProfile } from "./types";
 
 let profiles = new Map<string, AgentProfile>();
 let launchers: AgentLauncher[] = [];
+let acpWorkspaceMcp = new Map<string, unknown>();
 // detectOutput 的編譯快取（null = 無效 regex）：detectProfile 在尚未偵測到
 // agent 的 session 每次 scan 都會跑，不能每次重編。profiles 變動時重建。
 let detectRegexes = new Map<string, RegExp | null>();
@@ -29,6 +33,7 @@ function compileDetectRegexes() {
 function reset() {
   profiles = new Map(BUILTIN_PROFILES.map((p) => [p.id, p]));
   launchers = [...BUILTIN_LAUNCHERS];
+  acpWorkspaceMcp = new Map();
   compileDetectRegexes();
 }
 reset();
@@ -42,6 +47,43 @@ export function normalizeProfile(p: AgentProfile): AgentProfile {
   return { ...p, resume: normalizeResume(p.resume) };
 }
 
+function normalizeInstallGuide(raw: unknown): AcpInstallGuide | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const { command, docs } = raw as AcpInstallGuide;
+  const install = typeof command === "string" && command.length <= 1_000 ? command : undefined;
+  const link = typeof docs === "string" && /^https:\/\//i.test(docs) ? docs : undefined;
+  return install || link ? { command: install, docs: link } : undefined;
+}
+
+export function normalizeLauncher(raw: unknown): AgentLauncher | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { label, command, profileId, acp } = raw as Record<string, unknown>;
+  if (typeof label !== "string" || !label.trim() || typeof command !== "string") return null;
+  if (profileId !== null && typeof profileId !== "string") return null;
+  if (acp === undefined) return { label, command, profileId };
+  const spec = normalizeAcpLaunch(acp);
+  if (!spec || command !== "") return null;
+  const { id: rawId, install: rawInstall } = acp as { id?: unknown; install?: unknown };
+  const id = typeof rawId === "string" && /^[a-zA-Z0-9._-]{1,100}$/.test(rawId) ? rawId : undefined;
+  const install = normalizeInstallGuide(rawInstall);
+  return { label, command, profileId, acp: { command: spec.command, args: spec.args, env: spec.env, ...(id && { id }), ...(install && { install }) } };
+}
+
+export function normalizeConfiguredLaunchers(raw: unknown): AgentLauncher[] {
+  if (!Array.isArray(raw)) return [];
+  const ids = new Set<string>();
+  return raw.flatMap((entry) => {
+    const launcher = normalizeLauncher(entry);
+    if (!launcher) return [];
+    const id = launcher.acp?.id;
+    if (id) {
+      if (ids.has(id)) return [];
+      ids.add(id);
+    }
+    return [launcher];
+  });
+}
+
 /** 啟動時載入使用者設定。自訂 launcher 可以覆寫同名、同 profile 的內建選項。 */
 export async function initRegistry(): Promise<void> {
   reset();
@@ -49,11 +91,15 @@ export async function initRegistry(): Promise<void> {
     const raw = await invoke<string | null>("read_agents_config");
     if (!raw) return;
     const cfg = JSON.parse(raw) as AgentConfig;
+    if (cfg.acpWorkspaceMcp && typeof cfg.acpWorkspaceMcp === "object" && !Array.isArray(cfg.acpWorkspaceMcp)) {
+      acpWorkspaceMcp = new Map(Object.entries(cfg.acpWorkspaceMcp));
+    }
     for (const p of cfg.profiles ?? []) profiles.set(p.id, normalizeProfile(p));
-    const configured = cfg.launchers ?? [];
+    const configured = normalizeConfiguredLaunchers(cfg.launchers);
     launchers = [
       ...launchers.filter((launcher) => !configured.some((custom) =>
-        custom.label === launcher.label && custom.profileId === launcher.profileId,
+        (launcher.acp?.id && custom.acp?.id === launcher.acp.id) ||
+        (custom.label === launcher.label && custom.profileId === launcher.profileId),
       )),
       ...configured,
     ];
@@ -69,7 +115,15 @@ export function getProfile(id: string | null | undefined): AgentProfile {
 }
 
 export function listLaunchers(): AgentLauncher[] {
-  return launchers;
+  const configuredIds = new Set(launchers.map((launcher) => launcher.acp?.id));
+  return [...launchers, ...savedCatalogAgents().flatMap((agent) => {
+    const launcher = catalogLauncher(agent);
+    return launcher?.acp && !configuredIds.has(launcher.acp.id) ? [launcher] : [];
+  })];
+}
+
+export function getAcpWorkspaceMcp(workspaceId: string) {
+  return normalizeWorkspaceMcp(acpWorkspaceMcp.get(workspaceId));
 }
 
 // 最後一次命中的位置（-1 = 沒命中）。空字串命中時手動前進，避免無窮迴圈。

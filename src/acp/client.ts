@@ -1,7 +1,8 @@
 import {
-  decodeConfigResult, decodeInitializeResult, decodeLine, decodeModeResult,
-  decodeNewSessionResult, decodePermissionRequest, decodePromptResult, decodeSessionUpdate,
+  decodeAuthenticateResult, decodeConfigResult, decodeInitializeResult, decodeLine, decodeModeResult,
+  decodeNewSessionResult, decodeReconnectResult, decodePermissionRequest, decodePromptResult, decodeSessionUpdate,
 } from "./decode.ts";
+import type { AcpMcpServer } from "./mcp.ts";
 import type { RpcId } from "./decode.ts";
 import type {
   ContentBlock, PermissionOutcome, PermissionRequest, SessionUpdate,
@@ -46,6 +47,7 @@ export class AcpRequestError extends Error {
 }
 
 const CANCELLED: PermissionOutcome = { outcome: "cancelled" };
+const CONFIG_TIMEOUT_MS = 30_000;
 
 export class AcpClient {
   private readonly send: (line: string) => void;
@@ -77,8 +79,22 @@ export class AcpClient {
     return result;
   }
 
-  newSession(cwd: string) {
-    return this.request("session/new", { cwd, mcpServers: [] }, decodeNewSessionResult);
+  authenticate(methodId: string) {
+    return this.request("authenticate", { methodId }, decodeAuthenticateResult);
+  }
+
+  newSession(cwd: string, mcpServers: readonly AcpMcpServer[] = []) {
+    return this.request("session/new", { cwd, mcpServers }, decodeNewSessionResult);
+  }
+
+  async reconnectSession(
+    method: "session/load" | "session/resume",
+    sessionId: string,
+    cwd: string,
+    mcpServers: readonly AcpMcpServer[],
+  ) {
+    const result = await this.request(method, { sessionId, cwd, mcpServers }, decodeReconnectResult);
+    return { ...result, sessionId };
   }
 
   prompt(sessionId: string, blocks: readonly ContentBlock[]) {
@@ -86,11 +102,11 @@ export class AcpClient {
   }
 
   setConfigOption(sessionId: string, configId: string, value: string | boolean) {
-    return this.request("session/set_config_option", { sessionId, configId, value }, decodeConfigResult);
+    return this.request("session/set_config_option", { sessionId, configId, value }, decodeConfigResult, CONFIG_TIMEOUT_MS);
   }
 
   setMode(sessionId: string, modeId: string) {
-    return this.request("session/set_mode", { sessionId, modeId }, decodeModeResult);
+    return this.request("session/set_mode", { sessionId, modeId }, decodeModeResult, CONFIG_TIMEOUT_MS);
   }
 
   cancel(sessionId: string): void {
@@ -177,18 +193,24 @@ export class AcpClient {
     return pending;
   }
 
-  private async request<T>(method: string, params: object, decode: (value: unknown) => T | null): Promise<T> {
+  private async request<T>(
+    method: string, params: object, decode: (value: unknown) => T | null, timeoutMs?: number,
+  ): Promise<T> {
     if (this.disposed) throw this.disposed;
     const id = this.nextId++;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const result = await new Promise<unknown>((resolve, reject) => {
       this.outgoing.set(id, { resolve, reject });
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(() => this.takeOutgoing(id)?.reject(new Error(`${method} timed out`)), timeoutMs);
+      }
       try {
         this.write({ id, method, params });
       } catch (error) {
         this.outgoing.delete(id);
         reject(error);
       }
-    });
+    }).finally(() => clearTimeout(timer));
     const decoded = decode(result);
     if (decoded === null) throw new Error(`Invalid ACP result for ${method}`);
     return decoded;

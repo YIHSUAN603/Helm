@@ -1,5 +1,6 @@
 // `--workspace` / `--launcher` 參數的查找。純函式，node 測試。
 import type { CtlFailure } from "./protocol.ts";
+import type { AgentLauncher } from "../agents/types.ts";
 
 export type Found<T> = { ok: true; value: T } | { ok: false; failure: CtlFailure };
 
@@ -34,14 +35,16 @@ export function findWorkspace<W extends { id: string; name: string }>(
 /**
  * launcher：AgentLauncher 本身沒有 id 欄位，所以「launcher id」指的是它對應的
  * profile id（例如 `claude-code`，同設計稿的範例）；比不到再退回完整標籤。
- * 同一個 profile 有多個 launcher 時取第一個 —— 與選單順序一致。
+ * profile id 優先配對 PTY launcher，保留既有腳本的啟動方式。ACP 可用完整標籤選取。
  */
-export function findLauncher<L extends { label: string; profileId: string | null }>(
+export function findLauncher<L extends Pick<AgentLauncher, "label" | "profileId" | "acp">>(
   launchers: readonly L[],
   ref: string,
 ): Found<L> {
   const hit =
-    launchers.find((l) => l.profileId === ref) ?? launchers.find((l) => l.label === ref);
+    launchers.find((l) => l.profileId === ref && !l.acp) ??
+    launchers.find((l) => l.profileId === ref) ??
+    launchers.find((l) => l.label === ref);
   if (hit) return { ok: true, value: hit };
   return {
     ok: false,

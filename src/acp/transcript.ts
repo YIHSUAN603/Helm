@@ -15,15 +15,23 @@ const RAW_CAP = 8 * 1024;
 type MessageKind = "user" | "agent" | "thought";
 type Attachment = Exclude<ContentBlock, { type: "text" }>;
 
-interface MessageEntry {
+interface EntryOrigin {
+  readonly archived?: true;
+  readonly agent?: string;
+  readonly peerKey?: string;
+  readonly revision?: number;
+}
+
+interface MessageEntry extends EntryOrigin {
   readonly kind: MessageKind;
   readonly messageId?: string;
   readonly local?: true;
   readonly text: string;
   readonly attachments: readonly Attachment[];
+  readonly fileNames?: readonly string[];
 }
 
-interface ToolEntry {
+interface ToolEntry extends EntryOrigin {
   readonly kind: "tool";
   readonly tool: Readonly<ToolCall>;
 }
@@ -100,7 +108,7 @@ function attachmentSize(block: Attachment): number {
 
 function appendChunk(t: Transcript, kind: MessageKind, block: ContentBlock, messageId?: string): Transcript {
   const last = t.entries[t.entries.length - 1];
-  const merge = last?.kind === kind && !last.local && last.messageId === messageId;
+  const merge = last?.kind === kind && !last.local && !last.archived && last.messageId === messageId;
   const previous = merge ? last : undefined;
   const attachments = previous?.attachments ?? [];
   const text = previous?.text ?? "";
@@ -109,7 +117,7 @@ function appendChunk(t: Transcript, kind: MessageKind, block: ContentBlock, mess
     ? undefined
     : boundedBlock(block, { remaining });
   const entry: MessageEntry = {
-    kind, messageId,
+    kind, messageId, agent: previous?.agent, peerKey: previous?.peerKey, revision: previous?.revision,
     text: block.type === "text" ? truncateDisplayText(text + block.text, text.length + remaining) : text,
     attachments: bounded && bounded.type !== "text"
       ? [...attachments, bounded]
@@ -149,7 +157,7 @@ function boundedRaw(value: unknown): unknown {
 }
 
 function upsertTool(t: Transcript, update: ToolCallUpdate): Transcript {
-  const index = t.entries.findIndex((entry) => entry.kind === "tool" && entry.tool.toolCallId === update.toolCallId);
+  const index = t.entries.findIndex((entry) => entry.kind === "tool" && !entry.archived && entry.tool.toolCallId === update.toolCallId);
   const previous = t.entries[index];
   const tool: ToolCall = previous?.kind === "tool"
     ? { ...previous.tool }
@@ -161,7 +169,7 @@ function upsertTool(t: Transcript, update: ToolCallUpdate): Transcript {
   if (update.locations !== undefined) tool.locations = update.locations.slice(0, BLOCK_CAP);
   if ("rawInput" in update) tool.rawInput = boundedRaw(update.rawInput);
   if ("rawOutput" in update) tool.rawOutput = boundedRaw(update.rawOutput);
-  const entry: ToolEntry = { kind: "tool", tool };
+  const entry: ToolEntry = { kind: "tool", tool, agent: previous?.agent, peerKey: previous?.peerKey, revision: previous?.revision };
   return index < 0 ? append(t, entry) : { ...t, entries: t.entries.map((item, i) => i === index ? entry : item) };
 }
 
@@ -195,8 +203,8 @@ export function applyUpdate(t: Transcript, update: SessionUpdate): Transcript {
   }
 }
 
-export function appendUserPrompt(t: Transcript, text: string): Transcript {
-  return append(t, { kind: "user", local: true, text: truncateDisplayText(text, TRANSCRIPT_TEXT_CAP), attachments: [] });
+export function appendUserPrompt(t: Transcript, text: string, attachments: readonly Attachment[] = []): Transcript {
+  return append(t, { kind: "user", local: true, text: truncateDisplayText(text, TRANSCRIPT_TEXT_CAP), attachments: [...attachments] });
 }
 
 export function lastAgentReply(t: Transcript): string {

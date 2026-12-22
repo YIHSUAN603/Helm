@@ -306,6 +306,7 @@ async function sweepOrphans(): Promise<void> {
   const live = new Set<string>();
   const liveIds = new Set<string>();
   for (const session of useSessionStore.getState().sessions) {
+    if (session.kind === "acp") continue;
     liveIds.add(session.id);
     const name = scrollbackFileName(session.id);
     live.add(name);

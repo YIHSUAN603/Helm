@@ -1,13 +1,18 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { handleDismissKey } from "../../focus/focusUtils";
 import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
+import { AgentMark } from "../AgentMark/AgentMark";
 import "./SidebarMenu.css";
 
 interface SidebarMenuItem {
   id: string;
   label: string;
-  onSelect: () => void;
+  onSelect?: () => void;
+  children?: SidebarMenuItem[];
+  backLabel?: string;
   danger?: boolean;
+  mode?: string;
+  agentId?: string | null;
 }
 
 interface SidebarMenuProps {
@@ -35,16 +40,23 @@ export function SidebarMenu({
   const trigger = triggerRef ?? localTriggerRef;
   const menuRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const [sectionId, setSectionId] = useState<string>();
+  const section = items.find((item) => item.id === sectionId);
+  const shownItems = section?.children ?? items;
+  function close() {
+    setOpen(false);
+    setSectionId(undefined);
+  }
 
   useLayoutEffect(() => {
     if (open) menuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
-  }, [open]);
+  }, [open, sectionId]);
 
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !rootRef.current?.contains(event.target)) {
-        setOpen(false);
+        close();
       }
     };
     document.addEventListener("pointerdown", outside);
@@ -52,7 +64,7 @@ export function SidebarMenu({
   }, [open]);
 
   const dismiss = () => {
-    setOpen(false);
+    close();
     trigger.current?.focus();
   };
 
@@ -64,14 +76,14 @@ export function SidebarMenu({
         // Some WebViews omit relatedTarget on pointer blur. The pointerdown
         // handler still dismisses outside clicks in that case.
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
-          setOpen(false);
+          close();
         }
       }}
       onKeyDown={(event) => {
         if (!open || event.nativeEvent.isComposing || event.keyCode === 229 || hasNonShiftModifier(event)) return;
         if (handleDismissKey(event, dismiss)) return;
         if (event.key === "Tab") {
-          requestAnimationFrame(() => setOpen(false));
+          requestAnimationFrame(close);
           return;
         }
         if (handleListKey(event.key, menuRef.current, "[role=menuitem]")) {
@@ -91,7 +103,10 @@ export function SidebarMenu({
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => {
-          if (!disabled) setOpen(!open);
+          if (!disabled) {
+            if (open) close();
+            else setOpen(true);
+          }
         }}
         onKeyDown={(event) => {
           if (disabled || open || event.nativeEvent.isComposing || event.keyCode === 229 || hasNonShiftModifier(event)) return;
@@ -105,20 +120,33 @@ export function SidebarMenu({
         {triggerText}
       </button>
       {open && (
-        <div ref={menuRef} id={id} role="menu" className={`sidebar-menu-options ${menuClass}`} aria-label={label}>
-          {items.map(({ id, label, onSelect, danger }) => (
+        <div ref={menuRef} id={id} role="menu" className={`sidebar-menu-options ${menuClass}`} aria-label={section?.label ?? label}>
+          {section && <button role="menuitem" type="button" tabIndex={-1}
+            onClick={() => setSectionId(undefined)}>{section.backLabel ?? label}</button>}
+          {shownItems.map(({ id, label, onSelect, danger, agentId, mode, children }) => (
             <button
               key={id}
               type="button"
               role="menuitem"
+              aria-label={mode ? label : undefined}
               tabIndex={-1}
               data-danger={danger || undefined}
               onClick={() => {
-                dismiss();
-                onSelect();
+                if (children) {
+                  setSectionId(id);
+                } else {
+                  dismiss();
+                  onSelect?.();
+                }
               }}
             >
-              {label}
+              {mode ? <>
+                <span className="sidebar-launcher-label">
+                  {agentId !== undefined && <AgentMark agentId={agentId} />}
+                  <span>{mode === "ACP" ? label.replace(/ \(ACP\)$/, "") : label}</span>
+                </span>
+                <span className="sidebar-mode">{mode}</span>
+              </> : label}
             </button>
           ))}
         </div>

@@ -16,7 +16,6 @@ import { Toolbar } from "./components/Toolbar/Toolbar";
 import { ChangedFilesPanel } from "./components/ChangedFilesPanel/ChangedFilesPanel";
 import { WorkspaceChanges } from "./components/ChangedFilesPanel/WorkspaceChanges";
 import { NotificationCenter } from "./components/NotificationCenter/NotificationCenter";
-import { IntegrationHint } from "./components/IntegrationHint/IntegrationHint";
 import { PaneLabel } from "./components/PaneLabel/PaneLabel";
 import { SessionBrief } from "./components/SessionBrief/SessionBrief";
 import { SplitResizers } from "./components/SplitLayout/SplitResizers";
@@ -81,6 +80,8 @@ import { useUiStore } from "./store/ui";
 import { useFolderStatusStore } from "./store/folderStatus";
 import { matchBinding } from "./commands/keymap";
 import { isTextEntryElement } from "./commands/keyTarget";
+import { AcpView } from "./components/AcpView/AcpView";
+import { chooseAcpPermission } from "./acp/runtime";
 import { isPrefixKey, resolvePrefixInput } from "./commands/prefix";
 import { usePrefixStore } from "./store/prefix";
 import { WhichKey } from "./components/WhichKey/WhichKey";
@@ -680,7 +681,7 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
     >
       <PaneLabel session={s} />
       <SessionBrief session={s} />
-      <Terminal
+      {s.kind === "acp" ? <AcpView id={s.id} restored={s.restored === true} active={active} /> : <Terminal
         id={s.id}
         focused={active}
         visible={rect !== undefined}
@@ -722,7 +723,7 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
         }}
         onScan={(text, alternateBuffer) => handleScan(s.id, text, alternateBuffer)}
         onStream={(text) => handleStream(s.id, text)}
-      />
+      />}
     </div>
   );
 });
@@ -886,6 +887,10 @@ function App() {
         const { sessionId } = selection;
         const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
         if (!session || session.status === "exited") return;
+        if (session.kind === "acp") {
+          if (!chooseAcpPermission(selection)) openNotificationSession(sessionId);
+          return;
+        }
         const input = session.agentState === "waiting" ? consumePromptSelection(selection) : undefined;
         if (input === undefined) {
           openNotificationSession(sessionId);
@@ -1025,7 +1030,6 @@ function App() {
               )}
               <ApprovalPanel />
               <NotificationCenter />
-              <IntegrationHint />
             </div>
             <ChangedFilesPanel onOpenWorktree={openWorktreeSpace} />
           </div>

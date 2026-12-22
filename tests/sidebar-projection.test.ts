@@ -93,6 +93,14 @@ const restored = makeSession("restored", {
   agentId: "codex",
   agentLabel: "Codex",
 });
+const acp = { ...restored, kind: "acp" as const, acp: { command: "codex-acp", args: [] } };
+const ptyProjection = projectSidebarSessions([restored]);
+const acpProjection = projectSidebarSessions([acp]);
+check("restored ACP sessions retain their sidebar mark",
+  acpProjection !== ptyProjection && acpProjection[0].acpAgentId === "codex");
+check("a PTY session with the same profile has no ACP mark", !ptyProjection[0].acpAgentId);
+check("ACP command metadata alone does not change sidebar references",
+  projectSidebarSessions([{ ...acp, acp: { ...acp.acp, sessionId: "remote" } }]) === acpProjection);
 const sessions = [codex, a, claude, restored, secondCodex];
 const grouping = (input: Session[]) =>
   groupSidebarSessions(projectSidebarSessions(input)).map(({ id, label, sessions }) =>

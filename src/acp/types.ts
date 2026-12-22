@@ -105,6 +105,10 @@ export type PermissionOutcome = { outcome: "selected"; optionId: string } | { ou
 
 export type StopReason = "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled";
 
+export interface AgentAuthMethod extends NamedOption {
+  id: string;
+}
+
 export interface InitializeResult {
   protocolVersion: number;
   agentCapabilities: {
@@ -114,7 +118,7 @@ export interface InitializeResult {
     mcpCapabilities?: { http?: boolean; sse?: boolean };
   };
   agentInfo?: { name: string; version: string; title?: string };
-  authMethods: (NamedOption & { id: string })[];
+  authMethods: AgentAuthMethod[];
 }
 
 export interface NewSessionResult {

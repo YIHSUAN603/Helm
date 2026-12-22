@@ -28,14 +28,20 @@ import { nextSessionTitle, resolveRename, shouldAcceptAutoTitle } from "./sessio
 import { notify } from "../ipc/notify";
 import { getProfile } from "../agents/registry";
 import { t } from "../i18n";
+import { acpPermissionButtons, stopAcp } from "../acp/runtime";
+import { acpLauncherKey, EMPTY_CONVERSATION, type AcpConversation } from "../acp/conversation";
+import { createAcpLaunch } from "../acp/launch";
 import type { ChangedFile } from "../agents/extract";
-import type { AgentLauncher, AgentState, PromptKind } from "../agents/types";
+import type { AcpLaunchSpec, AgentLauncher, AgentState, PromptKind } from "../agents/types";
 import type { BriefTask, PlanUsage, TaskListUpdate } from "../agents/hookEvents";
 
 export type SessionStatus = "idle" | "busy" | "exited";
 
 export interface Session {
   id: string;
+  kind?: "pty" | "acp";
+  acp?: AcpLaunchSpec;
+  acpConversation?: AcpConversation;
   title: string;
   status: SessionStatus; // 活動燈（無 agent 時使用）
   createdAt: number;
@@ -166,6 +172,9 @@ interface SessionState {
     id: string,
     identity: { agentSessionId?: string; transcriptPath?: string },
   ) => void;
+  setAcpSessionId: (id: string, sessionId: string) => void;
+  setAcpConversation: (id: string, conversation: AcpConversation) => void;
+  setAcpLauncher: (id: string, launcher: AgentLauncher, launch: AcpLaunchSpec, conversation: AcpConversation, env?: Record<string, string>) => void;
   /** PTY 在 agent 工作中死掉 → interrupted 提醒（不是工作中則什麼都不做）。 */
   markInterrupted: (id: string) => void;
   /** 停滯偵測命中 → stalled 提醒（一次停滯只發一次）。 */
@@ -248,7 +257,9 @@ export function notifyPendingPrompt(sess: Session): void {
     if (!text) return;
     const ctx = desktopNotifyContext(current, kind, alertScope());
     if (!shouldDesktopNotify(id, kind, text, ctx, Date.now())) return;
-    const menu = promptButtons(id, getProfile(current.agentId));
+    const menu = current.kind === "acp"
+      ? acpPermissionButtons(id)
+      : promptButtons(id, getProfile(current.agentId));
     notify(
       id,
       t(`notify.${kind}`, { label: current.agentLabel ?? "Agent" }),
@@ -328,9 +339,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   createSession: (launcher, workspaceId, cwd, startup, options) => {
     const id = crypto.randomUUID();
     const profileId = launcher?.profileId ?? null;
+    const profile = getProfile(profileId);
+    const acp = launcher && createAcpLaunch(launcher, startup?.env);
     const { sessions, activeId, emptyWorkspaceId } = get();
     const session: Session = {
       id,
+      ...(acp && launcher && {
+        kind: "acp", acp,
+        acpConversation: { ...EMPTY_CONVERSATION, activeKey: acpLauncherKey(launcher) },
+      }),
       // 標題編號從既有清單推導（同 nextWorkspaceName）：module counter 撐不過
       // 重啟，還原 3 個 session 之後新建的又會叫 "Session 1"。
       title: launcher?.label ?? nextSessionTitle(sessions),
@@ -340,12 +357,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       cwd,
       env: startup?.env,
       agentId: profileId,
-      agentRunning: profileId !== null,
-      agentLabel: profileId ? getProfile(profileId).label : undefined,
+      agentRunning: acp !== undefined || profileId !== null,
+      agentLabel: acp && profile.id === "generic" ? launcher?.label : profileId ? profile.label : undefined,
       // Launcher 優先，recipe command 讓位：使用者從選單挑了具體 agent，那是比
       // workspace 預設更明確的意圖。recipe command 只在「純新建、未選 launcher」
       // 時生效。env 不受此影響，兩種情況都套用。
-      launchCommand: launcher?.command || startup?.command || undefined,
+      launchCommand: acp ? undefined : (launcher?.command || startup?.command || undefined),
     };
     initialSessionTracker.invalidateWorkspace(session.workspaceId);
     set((s) => ({
@@ -358,6 +375,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   closeSession: (id) => {
+    stopAcp(id);
     initialSessionTracker.remove(id);
     const { sessions, activeId } = get();
     // 分割群組：先記下 sibling（focus 移交對象），再收合 leaf。
@@ -478,7 +496,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   setAgentRunning: (id, running) => {
     const current = get().sessions.find((session) => session.id === id);
-    if (!current?.agentId || current.agentRunning === running) return;
+    if (!current || (!current.agentId && current.kind !== "acp") || current.agentRunning === running) return;
     set((state) => ({
       sessions: state.sessions.map((session) =>
         session.id === id ? { ...session, agentRunning: running } : session,
@@ -627,6 +645,41 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ? { ...x, agentSessionIds: ids ? [...ids] : undefined, transcriptPath }
           : x,
       ),
+    }));
+  },
+
+  setAcpConversation: (id, acpConversation) => {
+    set(({ sessions }) => ({
+      sessions: sessions.map((session) => session.id === id ? { ...session, acpConversation } : session),
+    }));
+  },
+
+  setAcpLauncher: (id, launcher, acp, acpConversation, env) => {
+    forgetAgentRuntime(id, get().clearApproval);
+    const profile = getProfile(launcher.profileId);
+    set(({ sessions }) => ({
+      sessions: sessions.map((session) => session.id === id ? {
+        ...session,
+        ...AGENT_USAGE_RESET,
+        acp,
+        acpConversation,
+        env,
+        agentId: launcher.profileId,
+        agentLabel: profile.id === "generic" ? launcher.label : profile.label,
+        agentState: undefined,
+        agentRunning: false,
+        status: "idle",
+      } : session),
+    }));
+  },
+
+  setAcpSessionId: (id, sessionId) => {
+    set((state) => ({
+      sessions: state.sessions.map((session) => {
+        if (session.id !== id || !session.acp) return session;
+        const ids = appendAgentSessionId(session.agentSessionIds, sessionId);
+        return { ...session, acp: { ...session.acp, sessionId }, agentSessionIds: ids ? [...ids] : undefined };
+      }),
     }));
   },
 

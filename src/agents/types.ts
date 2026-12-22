@@ -184,16 +184,30 @@ export interface AgentProfile {
 }
 
 /** 側欄「+」可啟動的項目：一般 shell 或某個 agent。 */
+export interface AcpInstallGuide {
+  command?: string;
+  docs?: string;
+}
+
 export interface AgentLauncher {
   label: string;
   /** 啟動後寫入 PTY 的指令；空字串代表純 shell。 */
   command: string;
+  acp?: { id?: string; command: string; args?: string[]; env?: Record<string, string>; install?: AcpInstallGuide };
   /** 對應的 profile id；純 shell 為 null。 */
   profileId: string | null;
+}
+
+export interface AcpLaunchSpec {
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  sessionId?: string;
 }
 
 /** 使用者 agents.json 的結構（皆選填，與內建合併）。 */
 export interface AgentConfig {
   profiles?: AgentProfile[];
   launchers?: AgentLauncher[];
+  acpWorkspaceMcp?: Record<string, unknown>;
 }

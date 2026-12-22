@@ -82,7 +82,7 @@ check("decodes content blocks and session metadata", () => {
 check("decodes permission options with exact IDs and sanitized labels", () => {
   const request = {
     sessionId: "session", toolCall: { toolCallId: "call" },
-    options: [{ optionId: "yes", name: "A\x9bllow", kind: "allow_once" }],
+    options: [{ optionId: "yes", name: "A\x9b31mllow", kind: "allow_once" }],
   };
   assert.deepEqual(decodePermissionRequest(request)?.options, [{ optionId: "yes", name: "Allow", kind: "allow_once" }]);
   assert.equal(decodePermissionRequest({ ...request, options: [...request.options, ...request.options] }), null);

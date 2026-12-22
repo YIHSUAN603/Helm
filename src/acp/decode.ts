@@ -1,5 +1,5 @@
 import type {
-  AvailableCommand, ConfigOption, ContentBlock, InitializeResult, NewSessionResult,
+  AgentAuthMethod, AvailableCommand, ConfigOption, ContentBlock, InitializeResult, NewSessionResult,
   PermissionRequest, PlanEntry, PromptResult, SessionModeState, SessionUpdate,
   ToolCallContent, ToolCallUpdate, UsageCost,
 } from "./types.ts";
@@ -24,6 +24,15 @@ const MAX_ITEMS = 1024;
 const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 const UNSAFE_KEY = /[\x00-\x1f\x7f-\x9f]/;
 const INVALID = new Error("Invalid ACP value");
+
+export function cleanAcpText(value: string): string {
+  return value
+    .replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)/g, "")
+    .replace(/(?:\x1b[P^_X]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c)/g, "")
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]/g, "")
+    .replace(CONTROLS, "")
+    .replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+}
 
 function read<T>(decode: Decoder<T>, value: unknown): T | null {
   try {
@@ -70,7 +79,7 @@ export function truncateDisplayText(value: string, max: number): string {
 
 function displayText(value: unknown, max: number): string {
   if (typeof value !== "string") throw INVALID;
-  return truncateDisplayText(value, max).replace(CONTROLS, "");
+  return truncateDisplayText(cleanAcpText(value), max);
 }
 
 function label(value: unknown): string {
@@ -312,6 +321,11 @@ function namedId(value: unknown) {
   return { id: id(item.id), ...named(item) };
 }
 
+function agentAuthMethod(value: unknown): AgentAuthMethod | null {
+  const item = record(value);
+  return item.type === undefined || item.type === "agent" ? namedId(item) : null;
+}
+
 function choice(value: unknown) {
   const item = record(value);
   return { value: controlFreeString(item.value, MAX_ID), ...named(item) };
@@ -437,7 +451,24 @@ export function decodeInitializeResult(value: unknown): InitializeResult | null 
         const info = record(value);
         return { name: label(info.name), version: label(info.version), title: optional(label, info.title) };
       }, item.agentInfo),
-      authMethods: item.authMethods == null ? [] : array(namedId, item.authMethods),
+      authMethods: item.authMethods == null ? [] : validItems(agentAuthMethod, item.authMethods),
+    };
+  }, value);
+}
+
+export function decodeAuthenticateResult(value: unknown): Record<string, never> | null {
+  return read((v) => {
+    record(v);
+    return {};
+  }, value);
+}
+
+export function decodeReconnectResult(value: unknown): Omit<NewSessionResult, "sessionId"> | null {
+  return read((v) => {
+    const item = record(v);
+    return {
+      modes: read(modes, item.modes) ?? undefined,
+      configOptions: read(configOptions, item.configOptions) ?? undefined,
     };
   }, value);
 }

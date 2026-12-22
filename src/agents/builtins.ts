@@ -120,9 +120,14 @@ export const BUILTIN_PROFILES: AgentProfile[] = [
       busy: "^[\\u2800-\\u28FF]",
       waiting: "^\\[ [!.] \\] Action Required(?:\\b|$)",
     },
-    // OSC 9 訊息（需使用者在 config.toml 的 [tui] 下設 notification_method =
-    // "osc9"、notification_condition = "always"）。前綴來自 Codex 0.178.0 的
-    // tui/src/chatwidget/notifications.rs；回合完成則通常是回覆預覽。
+    // OSC 7501 回報（0.179.0 於 ConPTY 實測）：不需任何設定、也不等探測回覆，
+    // 一啟動就送 state=idle:app=codex。blocked 帶 kind=permission 但不帶 msg，
+    // 提示文字由畫面掃描（或 PermissionRequest hook）補上。
+    programStatus: { app: "codex" },
+    // OSC 9 訊息（使用者自行在 config.toml 的 [tui] 下設 notification_method =
+    // "osc9"、notification_condition = "always" 才會送；Helm 不再要求這項設定，
+    // 只是收到時照樣採用，給沒有 OSC 7501 的舊版 Codex 用）。前綴來自 Codex
+    // 0.178.0 的 tui/src/chatwidget/notifications.rs；回合完成則通常是回覆預覽。
     notify: {
       waiting: "^Approval requested|^Codex wants to edit",
       plan: "^Plan mode prompt:",
@@ -190,4 +195,12 @@ export const BUILTIN_LAUNCHERS: AgentLauncher[] = [
   { label: "Shell", command: "", profileId: null },
   { label: "Claude Code", command: "claude", profileId: "claude-code" },
   { label: "Codex", command: "codex", profileId: "codex" },
+  { label: "Claude Code (ACP)", command: "", profileId: "claude-code", acp: { id: "claude-code", command: "claude-agent-acp", install: {
+    command: "npm install -g @agentclientprotocol/claude-agent-acp",
+    docs: "https://github.com/agentclientprotocol/claude-agent-acp#standalone-executables",
+  } } },
+  { label: "Codex (ACP)", command: "", profileId: "codex", acp: { id: "codex", command: "codex-acp", install: {
+    command: "npm install -g @agentclientprotocol/codex-acp",
+    docs: "https://github.com/agentclientprotocol/codex-acp#installation",
+  } } },
 ];

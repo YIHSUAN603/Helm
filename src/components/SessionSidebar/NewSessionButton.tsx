@@ -1,10 +1,26 @@
+import { useRef, useState } from "react";
+import { ACP_CUSTOM_SETUP } from "../../agents/acpCatalog";
+import { AcpRegistryDialog } from "../AcpRegistryDialog/AcpRegistryDialog";
 import { listLaunchers } from "../../agents/registry";
 import { newSession } from "../../commands/actions";
 import { useT } from "../../i18n";
+import { openExternalUrl } from "../../ipc/opener";
 import { SidebarMenu } from "./SidebarMenu";
 
 export function NewSessionButton({ workspaceId }: { workspaceId: string }) {
   const t = useT();
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const launcherTrigger = useRef<HTMLButtonElement>(null);
+  const launchers = listLaunchers();
+  const entry = (launcher: (typeof launchers)[number], index: number) => ({
+    id: `${launcher.label}-${index}`,
+    label: launcher.label,
+    mode: launcher.acp ? "ACP" : t("sidebar.terminalMode"),
+    agentId: launcher.profileId ?? (launcher.acp ? null : undefined),
+    onSelect: () => newSession(launcher, workspaceId),
+  });
+  const terminals = launchers.filter(({ acp }) => !acp).map(entry);
+  const agents = launchers.filter(({ acp }) => acp).map(entry);
   return (
     <div className="sidebar-new-session">
       <button type="button" className="sidebar-session-create" onClick={() => newSession(undefined, workspaceId)}>
@@ -13,14 +29,28 @@ export function NewSessionButton({ workspaceId }: { workspaceId: string }) {
       <SidebarMenu
         label={t("sidebar.chooseLauncher")}
         triggerText="▾"
+        triggerRef={launcherTrigger}
         triggerClass="sidebar-session-launchers"
         menuClass="sidebar-launcher-menu"
-        items={listLaunchers().map((launcher, index) => ({
-          id: `${launcher.label}-${index}`,
-          label: launcher.label,
-          onSelect: () => newSession(launcher, workspaceId),
-        }))}
+        items={[...terminals, {
+          id: "acp",
+          label: "ACP",
+          backLabel: t("acp.backToLaunchers"),
+          children: [...agents, {
+            id: "acp-registry",
+            label: t("acp.browseRegistry"),
+            onSelect: () => setCatalogOpen(true),
+          }, {
+            id: "acp-custom-setup",
+            label: t("acp.customSetup"),
+            onSelect: () => void openExternalUrl(ACP_CUSTOM_SETUP),
+          }],
+        }]}
       />
+      {catalogOpen && <AcpRegistryDialog workspaceId={workspaceId} onClose={(restoreFocus = true) => {
+        setCatalogOpen(false);
+        if (restoreFocus) requestAnimationFrame(() => launcherTrigger.current?.focus());
+      }} />}
     </div>
   );
 }

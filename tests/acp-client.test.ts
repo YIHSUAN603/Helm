@@ -247,3 +247,39 @@ check("answers malformed incoming request envelopes without consuming an outgoin
   assert.equal((await session).sessionId, "s");
   assert.equal(errors.length, 2);
 });
+
+check("ACP load and resume reuse saved IDs and workspace MCP transport settings", async () => {
+  const { client, sent, reply } = fake();
+  const mcpServers = [{ name: "shared", command: "/app/stdio-tools", env: [], args: [] }];
+  for (const method of ["session/load", "session/resume"] as const) {
+    const reconnecting = client.reconnectSession(method, "existing", "/repo", mcpServers);
+    assert.equal(sent.at(-1)?.method, method);
+    assert.deepEqual(sent.at(-1)?.params, { sessionId: "existing", cwd: "/repo", mcpServers });
+    reply({});
+    assert.equal((await reconnecting).sessionId, "existing");
+  }
+});
+
+check("exposes only protocol-driven authentication methods and authenticates an explicit selection", async () => {
+  const { client, sent, reply } = fake();
+  const initialize = client.initialize();
+  reply({
+    protocolVersion: 1,
+    authMethods: [
+      { id: "legacy", name: "Legacy sign-in" },
+      { id: "account", name: "Provider account", description: "Opens the browser", type: "agent" },
+      { id: "terminal", name: "Terminal", type: "terminal", args: ["--login"] },
+      { id: "future", name: "Future", type: "future" },
+    ],
+  });
+  assert.deepEqual((await initialize).authMethods, [
+    { id: "legacy", name: "Legacy sign-in", description: undefined },
+    { id: "account", name: "Provider account", description: "Opens the browser" },
+  ]);
+
+  const authenticating = client.authenticate("account");
+  assert.equal(sent[1].method, "authenticate");
+  assert.deepEqual(sent[1].params, { methodId: "account" });
+  reply({});
+  assert.deepEqual(await authenticating, {});
+});

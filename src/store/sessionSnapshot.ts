@@ -22,7 +22,9 @@ import {
   type SnapshotSession,
 } from "./sessionSnapshotSchema";
 import { readAppFile, writeAppFile, SNAPSHOT_FILE } from "../ipc/appStore";
-import { getProfile } from "../agents/registry";
+import { getProfile, listLaunchers } from "../agents/registry";
+import { EMPTY_CONVERSATION, matchesAcpLauncher } from "../acp/conversation";
+import { recoverAcpRecipeEnv } from "../acp/launch";
 import { resolveResumePlan } from "../agents/resume";
 import { markResumeAttempt } from "./resumeState";
 import { getVersion } from "@tauri-apps/api/app";
@@ -114,17 +116,25 @@ function autoResumeCommand(s: SnapshotSession): string | undefined {
 
 /** 快照裡的一筆 → 執行期 Session。差異就是那條分層原則的全部內容。 */
 function toSession(s: SnapshotSession): Session {
-  const launchCommand = autoResumeCommand(s);
+  const launchCommand = s.kind === "acp" ? undefined : autoResumeCommand(s);
+  const acp = s.acp;
+  const originalLauncher = acp && !s.acpConversation && !s.env
+    ? listLaunchers().find((launcher) => matchesAcpLauncher(launcher, undefined, acp, s.agentId))
+    : undefined;
+  const env = s.env ?? (acp && originalLauncher ? recoverAcpRecipeEnv(acp, originalLauncher) : undefined);
   return {
     id: s.id, // 絕不重新產生：它同時是 PTY key、HELM_SESSION_ID 與 hook 路由 key
     title: s.title,
-    status: s.status,
+    status: s.kind === "acp" ? "idle" : s.status,
+    kind: s.kind,
+    acp: acp && s.env ? { ...acp, env: { ...s.env, ...acp.env } } : acp,
+    acpConversation: s.acpConversation ?? (acp ? EMPTY_CONVERSATION : undefined),
     createdAt: s.createdAt,
     workspaceId: s.workspaceId,
     cwd: s.cwd,
     // env 直接寫回（不同於 launchCommand）：環境變數是被動的，重建 PTY 時本來
     // 就該和原本一樣，寫回去不會自己執行任何東西。
-    env: s.env,
+    env,
     titleLocked: s.titleLocked,
     agentId: s.agentId,
     agentLabel: s.agentLabel,

@@ -47,6 +47,41 @@ function sess(id: string, over: Partial<ProjectableSession> = {}): ProjectableSe
   };
 }
 
+const savedAcp = sess("acp", {
+  kind: "acp",
+  acp: { command: "adapter", args: ["--acp"], env: { MODE: "test" }, sessionId: "upstream" },
+});
+const savedPty = sess("pty");
+const mixed = projectSnapshot({ sessions: [savedAcp, savedPty], trees: {}, activeId: "acp", savedAt: 1 });
+const normalizedMixed = normalizeSnapshot(JSON.parse(JSON.stringify(mixed)));
+check("ACP launch spec and session ID round-trip", deep(normalizedMixed?.sessions[0]?.acp, savedAcp.acp));
+const savedSharedAcp = sess("shared", {
+  ...savedAcp,
+  id: "shared",
+  env: { INHERITED: "recipe", MODE: "recipe" },
+  acp: { ...savedAcp.acp!, env: { INHERITED: "recipe", MODE: "agent" } },
+  acpConversation: {
+    activeKey: "b", revision: 1,
+    history: [{ revision: 1, kind: "agent", text: "Prior reply", agent: "Agent A", peerKey: "a" }],
+    peers: [{ key: "a", sessionId: "session-a", seenRevision: 1 }],
+  },
+});
+const sharedSnapshot = projectSnapshot({ sessions: [savedSharedAcp], trees: {}, activeId: "shared", savedAt: 1 });
+const normalizedShared = normalizeSnapshot(JSON.parse(JSON.stringify(sharedSnapshot)))?.sessions[0];
+check("ACP conversation history and peer session IDs round-trip", deep(normalizedShared?.acpConversation, savedSharedAcp.acpConversation));
+check("shared ACP writes each recipe env value once and preserves agent overrides", deep(normalizedShared?.acp?.env, { MODE: "agent" }));
+check("new ACP conversation state is persisted independently of other session fields", !snapshotFieldsEqual(savedSharedAcp, {
+  ...savedSharedAcp, acpConversation: undefined,
+}));
+
+check("ACP kind round-trips and old panes omit kind", normalizedMixed?.sessions[0]?.kind === "acp" && normalizedMixed.sessions[1]?.kind === undefined);
+check("invalid ACP spec never restores as a shell", normalizeSnapshot({
+  ...mixed, sessions: [{ ...mixed.sessions[0], acp: { command: "adapter", args: [1] } }],
+})?.sessions.length === 0);
+check("changing the ACP session ID schedules persistence", !snapshotFieldsEqual(savedAcp, {
+  ...savedAcp, acp: { ...savedAcp.acp!, sessionId: "new-upstream" },
+}));
+
 /** 由 leaf session id 依序組出一棵 row split 樹（左結合）。 */
 function treeOf(ids: string[]): LayoutNode {
   let root: LayoutNode = leaf(ids[0]);

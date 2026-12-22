@@ -10,7 +10,7 @@ import { resolvePrefix, resolveTarget } from "./resolveTarget.ts";
 import { nameTakenFailure, validateName } from "./names.ts";
 
 export interface PreflightWorld {
-  sessions: readonly { id: string; agentId: string | null; agentState?: string }[];
+  sessions: readonly { id: string; agentId: string | null; agentState?: string; kind?: "pty" | "acp" }[];
   activeId: string | null;
   callerId: string;
   permissions: CtlPermissions;
@@ -77,7 +77,8 @@ export function preflight(cmd: unknown, args: unknown, world: PreflightWorld): P
       : {
           id: targetId,
           agentId: found?.agentId ?? null,
-          waiting: found?.agentState === "waiting",
+          // Sending a prompt to an ACP agent cannot answer a permission request.
+          waiting: found?.kind !== "acp" && found?.agentState === "waiting",
         };
   const denied = authorize(req.cmd, world.callerId, target, world.permissions, world.influence);
   if (denied) return { ok: false, failure: denied };

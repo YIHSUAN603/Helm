@@ -43,4 +43,6 @@ check(
   false,
 );
 
+check("ACP input allows the Ctrl+A prefix", isTextEntry({ tagName: "TEXTAREA", inAgentInput: true }), false);
+
 console.log(`key-target: ${passed} checks passed`);

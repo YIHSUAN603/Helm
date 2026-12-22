@@ -14,6 +14,7 @@ import type { FirstMessageState } from "./firstMessage";
 
 export interface PublicSession {
   id: string;
+  kind: "pty" | "acp";
   /** helm-ctl 建立時給的穩定名稱（§12.3 ①）；沒有時為 null。 */
   name: string | null;
   /** 用 new／split 建立它的 session id（§12.3 ③）；不是腳本開的為 null。 */
@@ -42,6 +43,7 @@ export interface PublicSession {
 /** toPublicSession 讀得到的欄位（結構型別：store 的 Session 可直接傳進來）。 */
 export interface ViewableSession {
   id: string;
+  kind?: PublicSession["kind"];
   title: string;
   workspaceId: string;
   cwd?: string;
@@ -92,6 +94,7 @@ export function toPublicSession(s: ViewableSession, ctx: ViewContext): PublicSes
   const prompt = currentPrompt(s);
   return {
     id: s.id,
+    kind: s.kind ?? "pty",
     name: ctx.name,
     spawnedBy: ctx.spawnedBy,
     firstMessage: ctx.firstMessage,
