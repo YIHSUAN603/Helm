@@ -57,6 +57,8 @@ export async function acpWrite(id, line) {
       currentValue: process.effort ?? "high",
       options: process.model === "fast" ? [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }]
         : [{ value: "high", name: "High" }] },
+    { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default",
+      options: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan" }] },
   ];
   if (request.method === "authenticate" && request.params.methodId === "provider") {
     process.authenticated = true;
@@ -67,7 +69,8 @@ export async function acpWrite(id, line) {
       deliver({ id: request.id, error: { code: -32000, message: "Error" } });
     } else {
       update({ sessionUpdate: "available_commands_update", availableCommands: [
-        { name: "review", description: "Review a file", input: { hint: "path" } },
+        { name: "review", description: "Review a file and summarize relevant findings, proposed changes, and related test coverage for the selected path.", input: { hint: "path" } },
+        ...Array.from({ length: 10 }, (_, index) => ({ name: "tool-" + index, description: "Sample tool" })),
       ] });
       reply({ sessionId, configOptions: process.command === "shared-acp" ? [] : configOptions() });
     }
@@ -231,8 +234,10 @@ def main():
         claude_launcher.click()
         prompt = page.locator('.pane[data-active="true"] [data-agent-input]')
         expect(prompt).to_be_enabled()
-        header = page.locator('.pane[data-active="true"] .acp-header')
-        transcript = page.locator('.pane[data-active="true"] .acp-transcript')
+        expect(prompt).to_be_focused()
+        pane = page.locator('.pane[data-active="true"]')
+        header = pane.locator(".acp-header")
+        transcript = pane.locator(".acp-transcript")
         connection = header.locator(".acp-connection > summary")
         expect(header.get_by_text("Claude Code", exact=True)).to_be_visible()
         expect(header.get_by_text("claude-agent-acp", exact=True)).to_be_hidden()
@@ -243,7 +248,8 @@ def main():
         expect(page.locator('.pane[data-active="true"] .acp-compose-mark')).to_have_text("›")
         expect(page.locator('.pane[data-active="true"] .acp-context')).to_have_count(0)
         expect(page.locator('.pane[data-active="true"] .acp-model')).to_have_text("Sample model High")
-        expect(page.locator('.pane[data-active="true"] .acp-cwd')).to_have_text("/repo")
+        expect(header.locator(".acp-cwd")).to_have_text("/repo")
+        expect(header.locator(".acp-cwd")).to_have_attribute("title", "/repo")
         r.eq("an empty transcript is skipped when tabbing", transcript.evaluate("element => element.tabIndex"), -1)
         expect(header.locator(".acp-status")).to_have_attribute("data-state", "ready")
         target = page.evaluate("window.__acpSpawns[0].id")
@@ -254,32 +260,81 @@ def main():
         r.eq("ACP uses its own pane", page.locator('.pane[data-active="true"] .xterm').count(), 0)
         r.eq("ctl get identifies ACP", ctl("get", {"target": target})["result"]["session"]["kind"], "acp")
 
+        commands = pane.get_by_role("listbox", name="代理程式指令")
+        command_button = pane.get_by_role("button", name="代理程式指令", exact=True)
+        command_button.click()
+        expect(commands).to_be_visible()
+        expect(prompt).to_have_value("/")
+        expect(prompt).to_be_focused()
+        prompt.fill("/tool-")
+        expect(commands.get_by_role("option", name="/tool-9")).to_be_visible()
+        prompt.press("ArrowUp")
+        selected_command = commands.get_by_role("option", selected=True)
+        expect(selected_command).to_contain_text("/tool-9")
+        expect(selected_command).to_be_in_viewport()
+        expect(prompt).to_have_attribute("aria-activedescendant", selected_command.get_attribute("id"))
+        prompt.press("ArrowDown")
+        expect(selected_command).to_contain_text("/tool-0")
+        prompt.press("Escape")
+        expect(commands).to_be_hidden()
+        expect(prompt).to_have_value("/tool-")
+        expect(prompt).to_be_focused()
+        prompt.fill('"spec #1.txt"')
+        command_button.click()
+        commands.get_by_role("option", name="/review path").click()
+        expect(prompt).to_have_value('/review "spec #1.txt"')
+        expect(prompt).to_be_focused()
         prompt.fill("/rev")
-        expect(page.locator(".acp-command-list")).to_contain_text("/review path")
+        expect(commands).to_contain_text("/review path")
+        review = commands.get_by_role("option", name="/review path", exact=False)
+        description = review.locator(".acp-command-description")
+        expect(description).to_have_css("white-space", "nowrap")
+        expect(description).to_have_css("text-overflow", "ellipsis")
+        expect(review).to_have_attribute("title", description.inner_text())
+        r.check("long slash command descriptions are truncated", description.evaluate(
+            "element => element.scrollWidth > element.clientWidth",
+        ))
         prompt.press("Enter")
         expect(prompt).to_have_value("/review ")
+        prompt.press_sequentially('"spec #1.txt"')
+        expect(prompt).to_have_value('/review "spec #1.txt"')
+        expect(commands).to_be_hidden()
         prompt.fill("/model")
         prompt.press("Enter")
         picker = page.get_by_role("group", name="代理程式設定")
-        model = picker.get_by_role("combobox", name="模型", exact=True)
-        effort = picker.get_by_role("combobox", name="推理強度")
-        expect(model).to_be_focused()
+        models = picker.get_by_role("list", name="模型", exact=True)
+        efforts = picker.get_by_role("list", name="推理強度")
+        current_model = models.get_by_role("button", name="Sample model")
+        fast_model = models.get_by_role("button", name="Fast model")
+        unavailable_model = models.get_by_role("button", name="Unavailable model")
+        expect(current_model).to_be_focused()
+        expect(current_model).to_have_attribute("aria-current", "true")
         expect(prompt).to_have_value("")
-        expect(model).to_have_value("sample")
-        expect(effort).to_have_value("high")
-        model.select_option("unavailable")
+        expect(efforts).to_have_count(0)
+        expect(picker.get_by_role("combobox")).to_have_count(0)
+        expect(pane.get_by_role("combobox", name="權限模式")).to_have_value("default")
+        page.keyboard.press("ArrowUp")
+        expect(unavailable_model).to_be_focused()
+        page.keyboard.press("Enter")
         expect(picker.get_by_role("alert")).to_contain_text("Model unavailable")
-        expect(model).to_have_value("sample")
-        model.select_option("fast")
-        expect(model).to_be_disabled()
-        expect(effort).to_be_disabled()
+        expect(current_model).to_have_attribute("aria-current", "true")
+        page.keyboard.press("ArrowUp")
+        expect(fast_model).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(fast_model).to_be_disabled()
+        expect(efforts).to_have_count(0)
         r.eq("ctl waits for ACP config before sending", ctl("send", {
             "target": target, "text": "extra",
         })["error"]["code"], "invalid_state")
         page.evaluate("window.__finishModelUpdate()")
-        expect(effort).to_have_value("low")
-        expect(effort.locator('option[value="high"]')).to_have_count(0)
-        effort.select_option("medium")
+        expect(models).to_have_count(0)
+        expect(efforts.get_by_role("button", name="Low")).to_be_focused()
+        expect(efforts.get_by_role("button", name="High")).to_have_count(0)
+        page.keyboard.press("ArrowDown")
+        expect(efforts.get_by_role("button", name="Medium")).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(picker).to_have_count(0)
+        expect(prompt).to_be_focused()
         expect(page.locator('.pane[data-active="true"] .acp-model')).to_have_text("Fast model Medium")
         r.eq("ACP sets model and effort through configuration RPCs", page.evaluate("""() =>
           window.__acpWrites.filter(x => x.method === 'session/set_config_option').map(x => x.params)
@@ -288,24 +343,59 @@ def main():
             {"sessionId": "session-" + target, "configId": "model", "value": "fast"},
             {"sessionId": "session-" + target, "configId": "effort", "value": "medium"},
         ])
+        prompt.fill("/model")
+        prompt.press("Enter")
+        expect(fast_model).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(efforts.get_by_role("button", name="Medium")).to_be_focused()
         page.keyboard.press("Escape")
-        expect(picker).to_have_count(0)
         expect(prompt).to_be_focused()
+        prompt.fill("unsent draft")
+        pane.get_by_role("button", name="代理程式設定", exact=True).click()
+        expect(fast_model).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(prompt).to_be_focused()
+        expect(prompt).to_have_value("unsent draft")
         r.eq("/model opens locally without sending any prompt", page.evaluate(
             "window.__acpWrites.filter(x => x.method === 'session/prompt').length"
         ), 0)
 
-        prompt.fill("Please edit the sample")
+        prompt.fill("請修改範例")
+        prompt.dispatch_event("keydown", {"key": "Enter", "isComposing": True})
+        prompt.evaluate("""element => {
+          const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
+          Object.defineProperty(event, 'keyCode', { value: 229 });
+          element.dispatchEvent(event);
+        }""")
+        expect(prompt).to_have_value("請修改範例")
+        r.eq("IME confirmation sends no prompt", page.evaluate(
+            "window.__acpWrites.filter(x => x.method === 'session/prompt').length"
+        ), 0)
+        prompt.press("Shift+Enter")
+        page.keyboard.insert_text("Please edit the sample")
+        expect(prompt).to_have_value("請修改範例\nPlease edit the sample")
         prompt.press("Enter")
+        r.eq("Enter submits the committed multiline prompt once", page.evaluate("""() =>
+          window.__acpWrites.filter(x => x.method === 'session/prompt').map(x => x.params.prompt)
+        """), [[{"type": "text", "text": "請修改範例\nPlease edit the sample"}]])
         approval = page.locator(".approval-panel")
         expect(approval.locator(".approval-preview")).to_contain_text("Edit sample.txt")
         expect(page.get_by_text("Preparing the edit.", exact=True)).to_be_visible()
         expect(header.get_by_text("Claude Code", exact=True)).to_be_visible()
         expect(header.locator(".acp-status")).to_have_attribute("data-state", "approval")
         expect(page.locator(f'.session-item[data-session-id="{target}"] .sidebar-mode')).to_have_text("等待核准")
-        pane = page.locator('.pane[data-active="true"]')
-        cancel = pane.locator(".acp-composer").get_by_role("button")
+        cancel = pane.locator(".acp-cancel")
         expect(cancel).to_be_focused()
+        page.evaluate("""async () => {
+          const { focusActiveTerminal } = await import('/src/focus/focusUtils.ts');
+          focusActiveTerminal();
+        }""")
+        permission = pane.locator(".acp-permission")
+        expect(permission.locator(".acp-permission-prompt")).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(permission).to_be_visible()
+        page.keyboard.press("Tab")
+        expect(permission.get_by_role("button", name="Allow this edit")).to_be_focused()
         pane_style = pane.get_attribute("style")
         pane.evaluate("""element => {
           element.style.width = "264px";
@@ -368,14 +458,15 @@ def main():
         expect(transcript_diff).to_be_focused()
         replies = pane.locator(".acp-agent")
         expect(pane.locator(".acp-user .acp-message-mark")).to_have_text("›")
-        r.check("the user prompt fills the transcript width", pane.locator(".acp-user").evaluate("""element => {
-          const bounds = element.getBoundingClientRect();
-          const viewport = element.closest('.acp-transcript').getBoundingClientRect();
-          return bounds.left - viewport.left < 8 && bounds.width > viewport.width * .95;
+        r.check("history prompts align with the composer", pane.locator(".acp-user").evaluate("""element => {
+          const pane = element.closest('.acp-pane');
+          const historyMark = element.querySelector('.acp-message-mark').getBoundingClientRect();
+          const composerMark = pane.querySelector('.acp-compose-mark').getBoundingClientRect();
+          return Math.abs(historyMark.left - composerMark.left) < 1;
         }"""))
         expect(replies.first.locator(".acp-message-mark")).to_have_text("•")
         expect(replies.last.locator(".acp-message-mark")).to_be_empty()
-        expect(pane.locator(".acp-context")).to_contain_text("75%")
+        expect(header.locator(".acp-context")).to_contain_text("75%")
         outcomes = "() => window.__acpWrites.filter(x => x.result?.outcome).map(x => x.result.outcome)"
         r.eq("ApprovalPanel chooses allow_once", page.evaluate(outcomes), [{"outcome": "selected", "optionId": "permit"}])
         state = ctl("get", {"target": target})["result"]["session"]["state"]
@@ -457,30 +548,36 @@ def main():
         expect(header.locator(codex_mark)).to_be_visible()
         expect(page.locator(f'.session-item[data-session-id="{new_target}"]').locator(codex_mark)).to_be_visible()
 
-        page.evaluate("""async () => {
-          const { newSession } = await import('/src/commands/actions.ts');
-          newSession({
+        review_id = page.evaluate("""async (id) => {
+          const { splitPane } = await import('/src/commands/actions.ts');
+          return splitPane(id, "row", {
             label: "Local Review Agent",
             command: "",
             profileId: "generic",
             acp: { command: "shared-acp", args: ["review"] },
-          }, undefined, { title: "Quarterly review" });
-        }""")
+          });
+        }""", new_target)
+        assert review_id is not None
         page.wait_for_function("typeof window.__finishAcpHandshake === 'function'")
         expect(header.get_by_text("Local Review Agent", exact=True)).to_be_visible()
-        connection.click()
-        expect(header.get_by_text("shared-acp", exact=True)).to_be_visible()
-        connection.click()
         status = header.locator(".acp-status")
         expect(status).to_have_attribute("data-state", "starting")
-        page.evaluate("""async () => {
-          const { focusActiveTerminal } = await import('/src/focus/focusUtils.ts');
-          focusActiveTerminal();
-        }""")
         expect(status).to_be_focused()
         page.evaluate("window.__finishAcpHandshake()")
         expect(prompt).to_be_focused()
-        expect(header.get_by_text("Local Review Agent", exact=True)).to_be_visible()
+
+        review_header = page.locator('.pane[data-in-layout="true"] .acp-header').filter(has_text="Local Review Agent")
+        review_connection = review_header.locator(".acp-connection > summary")
+        other_row = page.locator(f'.session-item[data-session-id="{new_target}"]')
+        other_row.click()
+        review_connection.click()
+        expect(review_connection).to_be_focused()
+        expect(review_header.get_by_text("shared-acp", exact=True)).to_be_visible()
+        other_row.click()
+        review_header.locator(".acp-cwd").click()
+        expect(prompt).to_be_focused()
+        page.keyboard.insert_text("Ready to type")
+        expect(prompt).to_have_value("Ready to type")
         prompt.fill("/model")
         prompt.press("Enter")
         expect(picker.get_by_role("status")).to_have_text("這個代理程式未提供模型或推理強度設定。")
@@ -546,14 +643,18 @@ def main():
         expect(active_pane.get_by_role("alert")).to_have_count(0)
         expect(prompt).to_be_enabled()
         expect(transcript.get_by_text("Completed an initial pass.", exact=True)).to_have_count(1)
-        prompt.fill("/review spec.txt")
+        prompt.fill("/rev")
+        prompt.press("Tab")
+        expect(prompt).to_be_focused()
+        expect(prompt).to_have_value("/review ")
+        page.keyboard.insert_text('"spec #1.txt"')
         expect(active_pane.get_by_text("執行斜線指令時，交接內容會保留到下一則訊息。")).to_be_visible()
         prompt.press("Enter")
         expect(transcript.get_by_text("Review command executed.", exact=True)).to_be_visible()
         command_prompt = page.evaluate("""id => window.__acpWrites.filter(x => x.processId === id &&
           x.method === 'session/prompt').at(-1).params.prompt""", switching)
         r.eq("an advertised slash command precedes and defers the handoff", command_prompt,
-             [{"type": "text", "text": "/review spec.txt"}])
+             [{"type": "text", "text": '/review "spec #1.txt"'}])
         active_pane.locator(".acp-handoff summary").click()
         expect(active_pane.locator(".acp-handoff pre")).to_contain_text("Original project task")
         prompt.fill("Continue the project task")

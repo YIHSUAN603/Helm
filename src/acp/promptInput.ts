@@ -23,13 +23,34 @@ export function acpFileLink(path: string): AcpFileLink | undefined {
   }
 }
 
-export function matchAcpCommands(draft: string, commands: readonly AvailableCommand[]): AvailableCommand[] {
-  if (!/^\/[^\s/]*$/.test(draft)) return [];
+export function isAcpCommandPrefix(draft: string): boolean {
+  return /^\/[^\s/]*$/.test(draft);
+}
+
+export function matchAcpCommands(
+  draft: string,
+  commands: readonly AvailableCommand[],
+  modelShortcut?: string,
+): AvailableCommand[] {
+  if (!isAcpCommandPrefix(draft)) return [];
   const prefix = draft.slice(1).toLowerCase();
-  const matches = commands.filter(({ name }) => name !== "model" && /^[^\s/]+$/.test(name) &&
-    name.toLowerCase().startsWith(prefix));
-  const exact = matches.find(({ name }) => name === prefix);
-  return (exact ? [exact, ...matches.filter((command) => command !== exact)] : matches).slice(0, 8);
+  const matches = new Map<string, AvailableCommand>();
+  for (const command of commands) {
+    const { name } = command;
+    if (/^[^\s/]+$/.test(name) && name.toLowerCase().startsWith(prefix)) matches.set(name, command);
+  }
+  if (modelShortcut && "model".startsWith(prefix)) {
+    // Keep the adapter's argument hint when bare /model opens Helm settings.
+    matches.set("model", { ...matches.get("model"), name: "model", description: modelShortcut });
+  }
+  const exact = matches.get(draft.slice(1));
+  if (!exact) return [...matches.values()];
+  matches.delete(exact.name);
+  return [exact, ...matches.values()];
+}
+
+export function opensAcpModelPicker(draft: string, hasConfig: boolean, commands: readonly AvailableCommand[]): boolean {
+  return draft.trim() === "/model" && (hasConfig || !isAcpSlashCommand("/model", commands));
 }
 
 export function isAcpSlashCommand(text: string, commands: readonly AvailableCommand[]): boolean {
