@@ -92,3 +92,10 @@
   right: 6px;
   z-index: 40;
 }
+
+/* 自動核准開啟中：比一般警示更醒目，不能被忽略。 */
+.pane-badge-auto {
+  background: color-mix(in srgb, var(--c-yellow) 24%, transparent);
+  color: var(--c-yellow);
+  font-weight: 700;
+}

@@ -18,7 +18,8 @@ import { cycleFocusRegion, focusActiveTerminal, focusRegion } from "../focus/foc
 import { dispatchGitPanelCommand, type GitPanelCommand } from "../components/ChangedFilesPanel/gitPanelBus";
 import { useLanguageStore } from "../store/language";
 import { t } from "../i18n";
-import { LAZYGIT_COMMAND_ID, REVIEW_COMMAND_ID } from "./prefix";
+import { ACP_TIMELINE_COMMAND_ID, LAZYGIT_COMMAND_ID, REVIEW_COMMAND_ID } from "./prefix";
+import { useAcpAutoApprove } from "../store/acpAutoApprove";
 import { toggleWorktreeLazyGit } from "./workspaceFolder";
 import { toggleReview } from "./review";
 import {
@@ -43,6 +44,12 @@ import type { Command } from "./types";
 
 function hasActive(): boolean {
   return useSessionStore.getState().activeId !== null;
+}
+
+/** active session 是 ACP 窗格時回傳它的 id，否則 null。 */
+function activeAcpId(): string | null {
+  const { sessions, activeId } = useSessionStore.getState();
+  return sessions.find((s) => s.id === activeId)?.kind === "acp" ? activeId : null;
 }
 
 function activeHasApproval(): boolean {
@@ -250,6 +257,29 @@ function staticCommands(): Command[] {
       keywords: "previous session",
       enabled: () => useSessionStore.getState().sessions.length >= 2,
       run: () => cycleSession(-1),
+    },
+    {
+      id: ACP_TIMELINE_COMMAND_ID,
+      title: t("command.acpTimeline"),
+      category: t("category.session"),
+      keywords: "acp timeline jump message history prompt 時間軸 跳轉 訊息",
+      enabled: () => activeAcpId() !== null,
+      run: () => {
+        const id = activeAcpId();
+        if (id) useUiStore.getState().setTimelineSessionId(id);
+      },
+    },
+    {
+      // 只有命令面板入口，沒有快捷鍵，也不開放給 helm-ctl：agent 不能透過 Helm 讓自己免審批。
+      id: "acp:toggle-auto-approve",
+      title: t("command.toggleAcpAutoApprove"),
+      category: t("category.approval"),
+      keywords: "acp auto approve allow once yolo 自動核准 免審批",
+      enabled: () => activeAcpId() !== null,
+      run: () => {
+        const id = activeAcpId();
+        if (id) useAcpAutoApprove.getState().toggle(id);
+      },
     },
     {
       id: "session:rename-active",

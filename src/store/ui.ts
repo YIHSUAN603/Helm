@@ -71,6 +71,10 @@ interface UiState {
   /** Session whose pane is showing the find bar; null when no pane is searching.
    *  Per-pane rather than global: the bar searches only its own terminal. */
   searchSessionId: string | null;
+  /** 時間軸（跳到送過的訊息）要列出的 ACP session；null = 關閉。 */
+  timelineSessionId: string | null;
+  /** 時間軸選中的訊息：AcpView 看到新的 seq 就捲過去並短暫高亮。 */
+  acpJump: { sessionId: string; index: number; seq: number } | null;
   toggleFiles: () => void;
   setFilesOpen: (v: boolean) => void;
   toggleSidebar: () => void;
@@ -87,6 +91,8 @@ interface UiState {
   setSidebarPendingAction: (action: SidebarPendingAction | null) => void;
   setRecipeWorkspaceId: (id: string | null) => void;
   setSearchSessionId: (id: string | null) => void;
+  setTimelineSessionId: (id: string | null) => void;
+  requestAcpJump: (sessionId: string, index: number) => void;
   openDiff: (target: DiffTarget) => void;
   closeDiff: () => void;
   setLazyGitTarget: (target: LazyGitTarget | null) => void;
@@ -110,6 +116,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   sidebarPendingAction: null,
   recipeWorkspaceId: null,
   searchSessionId: null,
+  timelineSessionId: null,
+  acpJump: null,
   toggleFiles: () => set({ filesOpen: !get().filesOpen }),
   setFilesOpen: (v) => set({ filesOpen: v }),
   toggleSidebar: () => set({ sidebarHidden: !get().sidebarHidden }),
@@ -127,6 +135,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   setSidebarPendingAction: (action) => set({ sidebarPendingAction: action }),
   setRecipeWorkspaceId: (id) => set({ recipeWorkspaceId: id }),
   setSearchSessionId: (id) => set({ searchSessionId: id }),
+  setTimelineSessionId: (id) => set({ timelineSessionId: id }),
+  requestAcpJump: (sessionId, index) => set({ acpJump: { sessionId, index, seq: (get().acpJump?.seq ?? 0) + 1 } }),
   openDiff: (target) => set({ diffTarget: target }),
   closeDiff: () => set({ diffTarget: null }),
   setLazyGitTarget: (target) => set({ lazyGitTarget: target }),

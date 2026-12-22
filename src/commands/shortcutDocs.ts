@@ -11,7 +11,7 @@ import { SIDEBAR_TABLE } from "../components/SessionSidebar/sidebarKeymap.ts";
 import { GIT_DIFF_TABLE, GIT_PANEL_TABLE } from "../components/ChangedFilesPanel/gitPanelKeymap.ts";
 import { REVIEW_TABLE } from "../components/ReviewViewer/reviewKeymap.ts";
 import { KEYMAP, shortcutLabel } from "./keymap.ts";
-import { DIGITS_LABEL, LAZYGIT_COMMAND_ID, REVIEW_COMMAND_ID, whichKeyHints } from "./prefix.ts";
+import { ACP_TIMELINE_COMMAND_ID, DIGITS_LABEL, LAZYGIT_COMMAND_ID, REVIEW_COMMAND_ID, whichKeyHints } from "./prefix.ts";
 
 export interface ShortcutRow {
   /** Already platform-formatted, e.g. "Ctrl+A %" or "j · k · ↑ · ↓". */
@@ -54,6 +54,7 @@ const COMMAND_TITLE_KEYS: Record<string, string> = {
   "session:prev": "command.prevSession",
   "session:rename-active": "command.renameSession",
   "agent:resume": "command.resumeAgent",
+  [ACP_TIMELINE_COMMAND_ID]: "command.acpTimeline",
   // switch-1..9 collapse into a single "1…9" row (as in the which-key overlay).
   ...Object.fromEntries(
     Array.from({ length: 9 }, (_, i) => [`session:switch-${i + 1}`, "whichKey.switchDigits"]),

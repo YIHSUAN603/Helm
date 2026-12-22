@@ -129,4 +129,6 @@ export interface NewSessionResult {
 
 export interface PromptResult {
   stopReason: StopReason | "unknown";
+  /** 轉接器回報的本輪輸出 token 數（ACP PromptResponse.usage.outputTokens，沒回報就沒有）。 */
+  outputTokens?: number;
 }

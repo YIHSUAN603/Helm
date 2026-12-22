@@ -845,3 +845,76 @@
     min-width: 8rem;
   }
 }
+
+/* 工具分組：連續工具呼叫收成一列，展開後是原本的工具卡片。 */
+.acp-tool-group { --acp-tool-color: var(--c-idle); color: var(--acp-dim); font-size: .92em; }
+.acp-tool-group[data-status="in_progress"] { --acp-tool-color: var(--c-blue); }
+.acp-tool-group[data-status="completed"] { --acp-tool-color: var(--c-green); }
+.acp-tool-group[data-status="failed"] { --acp-tool-color: var(--c-red); }
+.acp-tool-group + .acp-entry:not(.acp-user) { margin-top: 3px; }
+.acp-tool-group-heading {
+  display: flex;
+  align-items: baseline;
+  gap: .55em;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.5;
+  text-align: start;
+}
+.acp-tool-group-title { flex: none; color: var(--fg); font-weight: 600; }
+.acp-tool-group-stats { flex: none; }
+.acp-tool-group-body {
+  margin-top: 3px;
+  margin-inline-start: var(--acp-marker-width);
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--border);
+}
+.acp-tool-group-body > .acp-tool + .acp-tool { margin-top: 3px; }
+
+/* 隱藏思考內容時留下的提示。 */
+.acp-thought-hidden {
+  margin-inline-start: var(--acp-marker-width);
+  color: var(--acp-dim);
+  font-size: .88em;
+  font-style: italic;
+}
+
+/* 標題列的快速切換（思考、自動核准）與輸出速度。 */
+.acp-header-toggle {
+  flex: none;
+  padding: 1px 6px;
+  color: var(--acp-dim);
+  font-size: .8em;
+  white-space: nowrap;
+}
+.acp-header-toggle[aria-pressed="true"] { color: var(--fg); border-color: var(--acp-agent-color); }
+.acp-auto-toggle[data-on] {
+  color: var(--c-yellow);
+  border-color: var(--c-yellow);
+  background: color-mix(in srgb, var(--c-yellow) 16%, var(--acp-surface));
+  font-weight: 700;
+}
+.acp-tps { flex: none; color: var(--acp-dim); font-size: .85em; white-space: nowrap; }
+.acp-header > .acp-tps { flex: none; }
+
+/* 審批內容在原地展開，不另開全螢幕。 */
+.acp-permission-expand { align-self: flex-start; margin-top: 4px; font-size: .88em; }
+.acp-permission[data-expanded] { max-height: 72%; }
+
+/* 時間軸跳轉後短暫高亮。 */
+.acp-jump-flash { animation: acp-jump-flash 1.8s ease-out; }
+@keyframes acp-jump-flash {
+  0%, 40% { background: color-mix(in srgb, var(--acp-agent-color) 30%, transparent); }
+  100% { background: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .acp-jump-flash { animation: none; background: color-mix(in srgb, var(--acp-agent-color) 22%, transparent); }
+}
+
+@container (max-width: 300px) {
+  .acp-header .acp-tps { display: none; }
+}

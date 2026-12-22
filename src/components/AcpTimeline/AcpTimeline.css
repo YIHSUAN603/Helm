@@ -1,0 +1,50 @@
+.acp-timeline-overlay { position: fixed; inset: 0; z-index: 100; }
+.acp-timeline-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.25); }
+.acp-timeline-card {
+  position: absolute;
+  top: max(16px, 10%);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, 92vw);
+  max-height: min(70vh, 520px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+  outline: none;
+}
+.acp-timeline-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--fg);
+}
+.acp-timeline-hint { font-size: 11px; color: var(--muted); }
+.acp-timeline-empty { margin: 0; padding: 16px 12px; color: var(--muted); font-size: 13px; }
+.acp-timeline-list { margin: 0; padding: 4px; overflow-y: auto; list-style: none; }
+.acp-timeline-list button {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+}
+.acp-timeline-list button[data-selected] { background: color-mix(in srgb, var(--fg) 12%, transparent); }
+.acp-timeline-time { flex: none; min-width: 5.5em; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.acp-timeline-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

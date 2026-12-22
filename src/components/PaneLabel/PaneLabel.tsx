@@ -7,6 +7,7 @@ import { statusDotClass } from "../../store/fleet";
 import type { SplitDir } from "../../store/layoutTree";
 import { splitPane, toggleZoomPane } from "../../commands/actions";
 import { useLayoutStore } from "../../store/layout";
+import { useAcpAutoApprove } from "../../store/acpAutoApprove";
 import { findTreeBySession } from "../../store/layoutTree";
 import { listLaunchers } from "../../agents/registry";
 import { ResumeButton } from "./ResumeButton";
@@ -29,6 +30,8 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
   // zoom 只對分割群組成員有意義（未分組的 pane 本來就全幅）。
   const grouped = useLayoutStore((s) => findTreeBySession(s.trees, session.id) !== null);
   const zoomed = useLayoutStore((s) => s.zoomedId === session.id);
+  // 自動核准開著時標題列要一直看得到警示（只讀記憶體旗標，不影響其他 pane）。
+  const autoApprove = useAcpAutoApprove((s) => !!s.ids[session.id]);
   // 記住要用哪個方向開 launcher 選單；null = 選單關閉。
   const [menuDir, setMenuDir] = useState<SplitDir | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -102,6 +105,11 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
         >
           {t("pane.zoomed")}
         </button>
+      )}
+      {autoApprove && (
+        <span className="pane-badge pane-badge-warn pane-badge-auto" title={t("pane.autoApproveHint")} role="status">
+          {"⚠ " + t("pane.autoApprove")}
+        </span>
       )}
       {session.stalled && (
         <span className="pane-badge pane-badge-warn" title={t("pane.stalled")}>
