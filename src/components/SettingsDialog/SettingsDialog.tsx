@@ -264,6 +264,7 @@ function SettingsDialogInner() {
   const scrollback = useSettingsStore((s) => s.scrollback);
   const defaultShell = useSettingsStore((s) => s.defaultShell);
   const defaultCwd = useSettingsStore((s) => s.defaultCwd);
+  const acpEditor = useSettingsStore((s) => s.acpEditor);
   const notificationsEnabled = useSettingsStore((s) => s.notificationsEnabled);
   const notifyWaiting = useSettingsStore((s) => s.notifyWaiting);
   const notifyDone = useSettingsStore((s) => s.notifyDone);
@@ -284,6 +285,7 @@ function SettingsDialogInner() {
   const setScrollback = useSettingsStore((s) => s.setScrollback);
   const setDefaultShell = useSettingsStore((s) => s.setDefaultShell);
   const setDefaultCwd = useSettingsStore((s) => s.setDefaultCwd);
+  const setAcpEditor = useSettingsStore((s) => s.setAcpEditor);
   const setNotificationsEnabled = useSettingsStore((s) => s.setNotificationsEnabled);
   const setNotifyWaiting = useSettingsStore((s) => s.setNotifyWaiting);
   const setNotifyDone = useSettingsStore((s) => s.setNotifyDone);
@@ -496,6 +498,18 @@ function SettingsDialogInner() {
                     onChange={(e) => setDefaultCwd(e.target.value)}
                   />
                 </label>
+                <label className="settings-row">
+                  <span>{t("settings.acpEditor")}</span>
+                  <input
+                    type="text"
+                    value={acpEditor}
+                    placeholder={t("settings.acpEditorPlaceholder")}
+                    aria-describedby="settings-acp-editor-hint"
+                    spellCheck={false}
+                    onChange={(e) => setAcpEditor(e.target.value)}
+                  />
+                </label>
+                <p className="settings-hint" id="settings-acp-editor-hint">{t("settings.acpEditorHint")}</p>
                 <label className="settings-row">
                   <span>{t("settings.scrollback")}</span>
                   <input

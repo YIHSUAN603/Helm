@@ -13,15 +13,18 @@ import {
 } from "./conversation";
 import { createAcpLaunch } from "./launch";
 import { selectWorkspaceMcp, type AcpMcpServer } from "./mcp";
-import { isAcpSlashCommand, type AcpFileLink } from "./promptInput";
+import { nextRecentModel, parseRecentModels, pushRecent } from "./composer";
+import { isAcpClearCommand, isAcpSlashCommand, type AcpFileLink } from "./promptInput";
 import { AcpStartupTimeout, classifyAcpStartupFailure, isAcpSessionMissing, type AcpStartupFailure } from "./startup";
 import { cleanAcpText, truncateDisplayText } from "./decode";
 import { deriveAcpAgentState, initialTurnState, reduceTurn, shouldMarkInterrupted, type TurnEvent } from "./stateMap";
 import {
-  appendUserPrompt, applyUpdate, changedFilesFromTool, contextLeftPercent, createTranscript,
-  lastAgentReply, planToTasks, TRANSCRIPT_ENTRY_CAP, usdCost, type Transcript,
+  appendShellEntry, appendUserPrompt, applyUpdate, changedFilesFromTool, contextLeftPercent, createTranscript,
+  finishShellEntry, lastAgentReply, planToTasks, TRANSCRIPT_ENTRY_CAP, usdCost, type ShellEntry, type Transcript,
 } from "./transcript";
-import type { AgentAuthMethod, ContentBlock, PermissionOption, PermissionOutcome, PermissionRequest, SessionUpdate } from "./types";
+import type {
+  AgentAuthMethod, ConfigOption, ContentBlock, PermissionOption, PermissionOutcome, PermissionRequest, SessionUpdate,
+} from "./types";
 
 interface AcpNotice {
   key: string;
@@ -37,9 +40,30 @@ interface PermissionView {
   options: readonly PermissionOption[];
 }
 
+/** 一則要送給 agent 的訊息（輸入框整理好的內容）。 */
+export interface AcpPromptPayload {
+  text: string;
+  files: readonly AcpFileLink[];
+  /** 送在文字之後、檔案之前的額外內容：`@path#行範圍` 的內容與 `!` shell 結果。 */
+  context: readonly ContentBlock[];
+  /** 對話紀錄裡代表 context 的標籤（例如 `src/a.ts#20-45`、`$ npm test`）。 */
+  labels: readonly string[];
+}
+
+/**
+ * 執行中按 Enter 排隊的訊息（只有一格，再排一次會取代）。`interject` 是 Ctrl+Enter
+ * 插話：已要求取消本輪，取消完成後立刻送出。只存在記憶體，不持久化。
+ */
+export interface QueuedPrompt extends AcpPromptPayload {
+  interject: boolean;
+}
+
 interface AcpViewState {
   phase: "idle" | "starting" | "ready" | "exited";
   busy: boolean;
+  queued?: QueuedPrompt;
+  /** 轉接器的 promptCapabilities.embeddedContext：可以直接送 embedded resource。 */
+  embeddedContext?: boolean;
   canRetry?: boolean;
   canSwitchBack?: boolean;
   connection?: "new" | "reconnected" | "replaced";
@@ -90,6 +114,7 @@ interface Controller {
   mcpServers?: readonly AcpMcpServer[];
   /** Set while /clear waits for session/new, so the new session's early updates are buffered. */
   clearing?: boolean;
+  embeddedContext?: boolean;
 }
 
 const blank: AcpViewState = { phase: "idle", busy: false, transcript: createTranscript(), notices: [] };
@@ -131,6 +156,8 @@ function syncTurn(controller: Controller, event: TurnEvent): void {
     const turnStartedAt = busy ? controller.view.turnStartedAt ?? Date.now() : undefined;
     publish(controller, { busy, permission, turnStartedAt });
   }
+  // 本輪結束（含取消）就送出排隊的訊息。
+  if (!busy) scheduleQueueFlush(controller);
   const store = useSessionStore.getState();
   const state = deriveAcpAgentState(controller.turn);
   if (state === "waiting" && permission) {
@@ -235,8 +262,9 @@ async function endProcess(controller: Controller, error: unknown): Promise<void>
   const store = useSessionStore.getState();
   if (shouldMarkInterrupted(controller.turn)) store.markInterrupted(id);
   controller.turn = reduceTurn(controller.turn, { type: "process-exited" });
+  // 轉接器已結束：排隊的訊息沒有地方送，直接丟棄。
   publish(controller, {
-    phase: "exited", busy: false, configPending: false, permission: undefined, turnStartedAt: undefined,
+    phase: "exited", busy: false, configPending: false, permission: undefined, turnStartedAt: undefined, queued: undefined,
   });
   controller.client.dispose(message);
   store.clearApproval(id);
@@ -337,8 +365,10 @@ async function launch(controller: Controller): Promise<void> {
     }
     controller.setupUpdates = [];
     const connection = reconnected ? "reconnected" : session.acp.sessionId ? "replaced" : "new";
-    publish(controller, { phase: "ready", transcript, connection });
+    publish(controller, { phase: "ready", transcript, connection, embeddedContext: controller.embeddedContext });
     persistConversation(controller);
+    const model = modelOption(transcript.configOptions);
+    if (model) recordRecentModel(controller.key, model.currentValue);
   } catch (error) {
     await endProcess(controller, error);
   } finally {
@@ -349,6 +379,7 @@ async function launch(controller: Controller): Promise<void> {
 async function setupSession(controller: Controller, session: Session, cwd: string) {
   const { agentCapabilities, authMethods } = await controller.client.initialize();
   controller.authMethods = authMethods;
+  controller.embeddedContext = agentCapabilities.promptCapabilities?.embeddedContext === true;
   if (controller.loginMethodId) {
     controller.loginInProgress = true;
     if (authMethods.some(({ id }) => id === controller.loginMethodId)) {
@@ -513,7 +544,12 @@ export async function switchAcpAgent(id: string, launcher?: AgentLauncher): Prom
 
 export type AcpSendResult = { ok: true } | { ok: false; reason: "not_ready" | "busy" | "exited" | "handoff_changed" };
 
-export async function setAcpSessionConfig(id: string, configId: string, value: string): Promise<boolean> {
+export async function setAcpSessionConfig(
+  id: string,
+  configId: string,
+  value: string,
+  options?: { recordRecent?: boolean },
+): Promise<boolean> {
   const controller = controllers.get(id);
   if (controller?.view.phase !== "ready" || !controller.sessionId) return false;
   if (controller.view.busy || controller.view.permission || controller.view.configPending) return false;
@@ -525,10 +561,13 @@ export async function setAcpSessionConfig(id: string, configId: string, value: s
     : item.value === value)) return false;
 
   const sessionId = controller.sessionId;
-  return applyConfigChange(controller, async () => {
+  const changed = await applyConfigChange(controller, async () => {
     const result = await controller.client.setConfigOption(sessionId, configId, value);
     return { sessionUpdate: "config_option_update", configOptions: result.configOptions };
   });
+  // F2 循環時不改最近清單的順序（見 nextRecentModel）；明確選擇才算「最近使用」。
+  if (changed && option.category === "model" && options?.recordRecent !== false) recordRecentModel(controller.key, value);
+  return changed;
 }
 
 export async function setAcpSessionMode(id: string, modeId: string): Promise<void> {
@@ -556,7 +595,10 @@ async function applyConfigChange(controller: Controller, change: () => Promise<S
     if (isCurrent()) publish(controller, { configError: truncateDisplayText(cleanAcpText(String(error)), 1_000) });
     return false;
   } finally {
-    if (isCurrent()) publish(controller, { configPending: false });
+    if (isCurrent()) {
+      publish(controller, { configPending: false });
+      scheduleQueueFlush(controller);
+    }
   }
 }
 
@@ -575,8 +617,11 @@ export function getAcpHandoff(id: string): string | undefined {
 }
 
 export function sendAcpPrompt(id: string, text: string, options?: {
-  handoff: string | null;
+  /** null：不附交接內容；字串：使用者確認過的交接內容；省略：附上目前待交接的內容。 */
+  handoff?: string | null;
   files?: readonly AcpFileLink[];
+  context?: readonly ContentBlock[];
+  labels?: readonly string[];
 }): AcpSendResult {
   const controller = controllers.get(id);
   if (controller?.view.phase === "exited") return { ok: false, reason: "exited" };
@@ -590,17 +635,20 @@ export function sendAcpPrompt(id: string, text: string, options?: {
     return { ok: false, reason: "handoff_changed" };
   }
   const files = options?.files ?? [];
+  const context = options?.context ?? [];
+  const labels = options?.labels ?? [];
   const blocks: ContentBlock[] = [];
   if (handoff) blocks.push({ type: "text", text: handoff });
-  if (text.trim() || files.length === 0) blocks.push({ type: "text", text });
-  blocks.push(...files);
+  if (text.trim() || (files.length === 0 && context.length === 0)) blocks.push({ type: "text", text });
+  blocks.push(...context, ...files);
   controller.revision += 1;
   const transcript = attributeAcpEntries(
-    appendUserPrompt(controller.view.transcript, cleanAcpText(text), files), controller.agent, controller.key, controller.revision,
+    appendUserPrompt(controller.view.transcript, cleanAcpText(text), files, labels), controller.agent, controller.key, controller.revision,
   );
   publish(controller, { transcript });
   persistConversation(controller);
-  store.setGoal(id, cleanAcpText(text.trim() ? text : files.map((file) => file.name).join(", ")), Date.now());
+  const summary = text.trim() ? text : [...labels, ...files.map((file) => file.name)].join(", ");
+  store.setGoal(id, cleanAcpText(summary), Date.now());
   syncTurn(controller, { type: "prompt-sent" });
   void controller.client.prompt(controller.sessionId, blocks).then((result) => {
     if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
@@ -680,8 +728,165 @@ export async function clearAcpConversation(id: string): Promise<boolean> {
   } finally {
     controller.clearing = false;
     controller.setupUpdates = [];
-    if (isCurrent()) publish(controller, { configPending: false });
+    if (isCurrent()) {
+      publish(controller, { configPending: false });
+      scheduleQueueFlush(controller);
+    }
   }
+}
+
+// ───────────────────────── 輸入框：排隊、插話、shell、快速切換 ─────────────────────────
+
+/** 目前能不能立刻送出（不能時 Enter 改為排隊）。 */
+function canSendNow(controller: Controller): boolean {
+  const { phase, busy, permission, configPending } = controller.view;
+  return phase === "ready" && !busy && !permission && !configPending && !controller.clearing && !controller.closing;
+}
+
+function scheduleQueueFlush(controller: Controller): void {
+  if (!controller.view.queued) return;
+  queueMicrotask(() => flushQueue(controller));
+}
+
+function flushQueue(controller: Controller): void {
+  const queued = controller.view.queued;
+  if (!queued || controllers.get(controller.id) !== controller || !canSendNow(controller)) return;
+  publish(controller, { queued: undefined });
+  if (isAcpClearCommand(queued.text) && !queued.files.length && !queued.context.length) {
+    void clearAcpConversation(controller.id);
+    return;
+  }
+  const result = sendAcpPrompt(controller.id, queued.text, {
+    files: queued.files, context: queued.context, labels: queued.labels,
+  });
+  if (!result.ok) notice(controller, { key: "acp.queueFailed" });
+}
+
+/**
+ * 執行中送出：放進唯一的排隊格（取代原本那則），本輪結束後自動送出。
+ * `interject`（Ctrl+Enter）另外要求取消本輪，取消完成後立刻送出。
+ */
+export function queueAcpPrompt(id: string, prompt: AcpPromptPayload, interject = false): boolean {
+  const controller = controllers.get(id);
+  if (controller?.view.phase !== "ready" || controller.closing) return false;
+  publish(controller, { queued: { ...prompt, interject } });
+  if (interject) cancelAcpTurn(id);
+  scheduleQueueFlush(controller);
+  return true;
+}
+
+/** 取消排隊的訊息，回傳被取消的內容（讓輸入框可以放回草稿）。 */
+export function clearAcpQueue(id: string): QueuedPrompt | undefined {
+  const controller = controllers.get(id);
+  const queued = controller?.view.queued;
+  if (controller && queued) publish(controller, { queued: undefined });
+  return queued;
+}
+
+/** 在對話紀錄加入一筆執行中的本機 shell 項目，回傳它的 id。 */
+export function addAcpShellEntry(id: string, command: string, cwd: string): string | undefined {
+  const controller = controllers.get(id);
+  if (controller?.view.phase !== "ready") return;
+  const shellId = crypto.randomUUID();
+  const transcript = appendShellEntry(controller.view.transcript, {
+    shellId, command, cwd, agent: undefined, peerKey: controller.key, revision: controller.revision,
+  });
+  publish(controller, { transcript });
+  return shellId;
+}
+
+export function finishAcpShellEntry(
+  id: string,
+  shellId: string,
+  result: Pick<ShellEntry, "exitCode" | "output" | "truncated" | "timedOut"> & { failed?: boolean },
+): void {
+  const controller = controllers.get(id);
+  if (!controller) return;
+  const transcript = finishShellEntry(controller.view.transcript, shellId, result);
+  if (transcript !== controller.view.transcript) publish(controller, { transcript });
+}
+
+type SelectOption = Extract<ConfigOption, { type: "select" }>;
+
+function selectChoices(option: SelectOption) {
+  return option.options.flatMap((item) => "options" in item ? item.options : [item]);
+}
+
+function modelOption(options: readonly ConfigOption[] | undefined): SelectOption | undefined {
+  return options?.find((item): item is SelectOption =>
+    item.type === "select" && item.category === "model" && selectChoices(item).length > 0);
+}
+
+const RECENT_MODELS_KEY = "helm.acpRecentModels";
+const RECENT_MODEL_KEYS = 64;
+
+function readRecentModels(): Record<string, string[]> {
+  try {
+    return parseRecentModels(localStorage.getItem(RECENT_MODELS_KEY));
+  } catch {
+    return {};
+  }
+}
+
+/** 每個 agent／launcher（controller.key）各存一份最近使用的模型，最多 5 個。 */
+function recordRecentModel(key: string, value: string): void {
+  const all = readRecentModels();
+  const list = pushRecent(all[key] ?? [], value);
+  delete all[key];
+  all[key] = list;
+  try {
+    localStorage.setItem(RECENT_MODELS_KEY, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-RECENT_MODEL_KEYS))));
+  } catch {
+    // localStorage 寫不進去（配額、隱私模式）時只是少了最近清單。
+  }
+}
+
+export type AcpCycleResult = { ok: true; name: string } | { ok: false; reason: "unavailable" | "busy" | "failed" };
+
+/** F2：切到「最近用過的模型」的下一個；不足 2 個時循環全部模型。 */
+export async function cycleAcpModel(id: string): Promise<AcpCycleResult> {
+  const controller = controllers.get(id);
+  const option = modelOption(controller?.view.transcript.configOptions);
+  if (!controller || !option) return { ok: false, reason: "unavailable" };
+  const choices = selectChoices(option);
+  const next = nextRecentModel(readRecentModels()[controller.key] ?? [], choices.map(({ value }) => value), option.currentValue);
+  if (next === undefined) return { ok: false, reason: "unavailable" };
+  if (!canSendNow(controller)) return { ok: false, reason: "busy" };
+  const changed = await setAcpSessionConfig(id, option.id, next, { recordRecent: false });
+  const name = choices.find(({ value }) => value === next)?.name ?? next;
+  return changed ? { ok: true, name: cleanAcpText(name) } : { ok: false, reason: "failed" };
+}
+
+/** 可循環的 agent 模式（config option 的 mode 類別優先，其次是 session modes）。 */
+export function acpModeChoices(id: string): { values: string[]; names: string[]; current?: string } {
+  const transcript = controllers.get(id)?.view.transcript;
+  const config = transcript?.configOptions?.find((item): item is SelectOption => item.type === "select" && item.category === "mode");
+  if (config) {
+    const choices = selectChoices(config);
+    return { values: choices.map(({ value }) => value), names: choices.map(({ name }) => name), current: config.currentValue };
+  }
+  const modes = transcript?.modes?.availableModes ?? [];
+  return { values: modes.map(({ id }) => id), names: modes.map(({ name }) => name), current: transcript?.currentModeId ?? transcript?.modes?.currentModeId };
+}
+
+/** Shift+Tab：循環切換 agent 模式。 */
+export async function cycleAcpMode(id: string, step = 1): Promise<AcpCycleResult> {
+  const controller = controllers.get(id);
+  const { values, names, current } = acpModeChoices(id);
+  if (!controller || values.length < 2) return { ok: false, reason: "unavailable" };
+  if (!canSendNow(controller)) return { ok: false, reason: "busy" };
+  const index = values.indexOf(current ?? "");
+  const nextIndex = index < 0 ? 0 : (index + step + values.length) % values.length;
+  const next = values[nextIndex];
+  const config = controller.view.transcript.configOptions?.find((item) => item.type === "select" && item.category === "mode");
+  let changed: boolean;
+  if (config) {
+    changed = await setAcpSessionConfig(id, config.id, next);
+  } else {
+    await setAcpSessionMode(id, next);
+    changed = controllers.get(id)?.view.transcript.currentModeId === next;
+  }
+  return changed ? { ok: true, name: cleanAcpText(names[nextIndex] ?? next) } : { ok: false, reason: "failed" };
 }
 
 export function selectAcpPermission(id: string, permission: PermissionView, optionId: string): boolean {

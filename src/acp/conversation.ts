@@ -110,8 +110,11 @@ export function normalizeAcpConversation(value: unknown): AcpConversation | unde
 export function saveAcpHistory(entries: readonly TranscriptEntry[]): AcpHistoryEntry[] {
   return boundHistory(entries.flatMap((entry) => {
     if (entry.kind !== "user" && entry.kind !== "agent") return [];
-    const fileNames = entry.kind === "user" && boundedFileNames(entry.fileNames ??
-      entry.attachments.flatMap((block) => block.type === "resource_link" ? [block.name] : []));
+    // 封存項目只剩 fileNames；目前的項目另有 resource_link 附件，兩者合併（fileNames 是行範圍與 shell 結果的標籤）。
+    const fileNames = entry.kind === "user" && boundedFileNames([
+      ...entry.fileNames ?? [],
+      ...entry.attachments.flatMap((block) => block.type === "resource_link" ? [block.name] : []),
+    ]);
     if (!entry.text && !fileNames) return [];
     return [{
       kind: entry.kind, text: entry.text, agent: entry.agent, peerKey: entry.peerKey, revision: entry.revision ?? 0,
