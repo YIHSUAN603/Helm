@@ -22,7 +22,7 @@ import {
 } from "../../ipc/pty";
 import { openExternalUrl } from "../../ipc/opener";
 import { resolveXtermTheme, useThemeStore } from "../../store/theme";
-import { decodeOsc52 } from "./osc52";
+import { decodeOsc52, shouldAcceptOsc52Write } from "./osc52";
 import { decodeOsc9 } from "./osc9";
 import { decodeOsc7501, OSC7501_PROBE_REPLY, type ProgramStatus } from "./osc7501";
 import { attachRenderer, repaintAfterFontChange } from "./renderer";
@@ -336,8 +336,15 @@ function TerminalImpl({
 
     // OSC 52（剪貼簿）：nvim/tmux 等 TUI 以 `\x1b]52;c;<base64>\x07` 要求
     // 終端機把 yank 內容寫進系統剪貼簿。只支援寫入，查詢（`?`）刻意不回應。
+    // 寫入要通過設定開關、pane 焦點與大小上限（shouldAcceptOsc52Write）；被拒絕
+    // 時同樣回 true，不落入 unhandled 路徑。
     const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
-      const text = decodeOsc52(data);
+      const accepted = shouldAcceptOsc52Write(data, {
+        enabled: useSettingsStore.getState().allowOsc52Write,
+        paneFocused: term.textarea !== undefined && document.activeElement === term.textarea,
+        windowFocused: document.hasFocus(),
+      });
+      const text = accepted ? decodeOsc52(data) : null;
       if (text !== null) void navigator.clipboard.writeText(text);
       return true;
     });

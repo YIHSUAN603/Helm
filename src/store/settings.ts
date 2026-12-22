@@ -95,6 +95,7 @@ const KEYS = {
   notifyInterrupted: "helm.notifyInterrupted",
   notifyStalled: "helm.notifyStalled",
   notifyHiddenPanes: "helm.notifyHiddenPanes",
+  allowOsc52Write: "helm.allowOsc52Write",
   statusSymbols: "helm.statusSymbols",
   sessionBrief: "helm.sessionBrief",
   restoreSessions: "helm.restoreSessions",
@@ -129,6 +130,9 @@ interface SettingsState {
   notifyStalled: boolean; // agent 停在忙碌但長時間無輸出
   // 視窗聚焦時，畫面外 pane（不在目前分割群組）的 waiting / error 仍發桌面通知。
   notifyHiddenPanes: boolean;
+  // 允許終端機裡的程式以 OSC 52 寫入系統剪貼簿（nvim／tmux 的 yank 靠它）。預設開；
+  // 即使開著也只在該 pane 有焦點、視窗在前景時才接受（見 osc52.ts）。
+  allowOsc52Write: boolean;
   // 狀態燈除了顏色也用形狀區分（三角＝等待、叉＝錯誤、菱形＝完成…），給色弱
   // 使用者。預設關閉：圓點在一般情況下最安靜。
   statusSymbols: boolean;
@@ -167,6 +171,7 @@ interface SettingsState {
   setNotifyInterrupted: (v: boolean) => void;
   setNotifyStalled: (v: boolean) => void;
   setNotifyHiddenPanes: (v: boolean) => void;
+  setAllowOsc52Write: (v: boolean) => void;
   setStatusSymbols: (v: boolean) => void;
   setSessionBrief: (v: boolean) => void;
   setRestoreSessions: (v: boolean) => void;
@@ -242,6 +247,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   notifyInterrupted: initialBool(KEYS.notifyInterrupted),
   notifyStalled: initialBool(KEYS.notifyStalled),
   notifyHiddenPanes: initialBool(KEYS.notifyHiddenPanes),
+  allowOsc52Write: initialBool(KEYS.allowOsc52Write),
   statusSymbols: initialBoolOff(KEYS.statusSymbols),
   sessionBrief: initialBool(KEYS.sessionBrief),
   restoreSessions: initialBool(KEYS.restoreSessions),
@@ -319,6 +325,10 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setNotifyHiddenPanes: (v) => {
     localStorage.setItem(KEYS.notifyHiddenPanes, String(v));
     set({ notifyHiddenPanes: v });
+  },
+  setAllowOsc52Write: (v) => {
+    localStorage.setItem(KEYS.allowOsc52Write, String(v));
+    set({ allowOsc52Write: v });
   },
   setStatusSymbols: (v) => {
     localStorage.setItem(KEYS.statusSymbols, String(v));

@@ -192,6 +192,9 @@ export const en: Record<string, string> = {
   "settings.statusSymbols": "Distinguish states by shape",
   "settings.statusSymbolsHint": "Shapes in addition to colors: triangle = waiting, cross = error, diamond = done and unseen, hollow circle = idle.",
   "settings.sessionBrief": "Show a brief card when returning to a session",
+  "settings.allowOsc52Write": "Let terminal programs write to the clipboard",
+  "settings.allowOsc52WriteHint":
+    "Lets vim, tmux and similar tools copy over OSC 52. Only accepted while that pane has focus, up to 100 KB.",
   "settings.restoreSection": "Restore on launch",
   "settings.restoreSessions": "Restore sessions and split layout",
   "settings.restoreScrollback": "Restore each pane's screen contents",
