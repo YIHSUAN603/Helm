@@ -272,6 +272,7 @@ function SettingsDialogInner() {
   const notifyStalled = useSettingsStore((s) => s.notifyStalled);
   const notifyHiddenPanes = useSettingsStore((s) => s.notifyHiddenPanes);
   const sessionBrief = useSettingsStore((s) => s.sessionBrief);
+  const allowOsc52Write = useSettingsStore((s) => s.allowOsc52Write);
   const restoreSessions = useSettingsStore((s) => s.restoreSessions);
   const restoreScrollback = useSettingsStore((s) => s.restoreScrollback);
   const backgroundImage = useSettingsStore((s) => s.backgroundImage);
@@ -293,6 +294,7 @@ function SettingsDialogInner() {
   const statusSymbols = useSettingsStore((s) => s.statusSymbols);
   const setStatusSymbols = useSettingsStore((s) => s.setStatusSymbols);
   const setSessionBrief = useSettingsStore((s) => s.setSessionBrief);
+  const setAllowOsc52Write = useSettingsStore((s) => s.setAllowOsc52Write);
   const setRestoreSessions = useSettingsStore((s) => s.setRestoreSessions);
   const setRestoreScrollback = useSettingsStore((s) => s.setRestoreScrollback);
   const setBackgroundImage = useSettingsStore((s) => s.setBackgroundImage);
@@ -518,6 +520,16 @@ function SettingsDialogInner() {
                     onChange={(e) => setSessionBrief(e.target.checked)}
                   />
                 </label>
+                <label className="settings-row">
+                  <span>{t("settings.allowOsc52Write")}</span>
+                  <input
+                    type="checkbox"
+                    checked={allowOsc52Write}
+                    aria-describedby="settings-osc52-hint"
+                    onChange={(e) => setAllowOsc52Write(e.target.checked)}
+                  />
+                </label>
+                <p className="settings-hint" id="settings-osc52-hint">{t("settings.allowOsc52WriteHint")}</p>
               </section>
               <section className="settings-group" aria-labelledby="settings-notifications-title">
                 <h2 className="settings-group-title" id="settings-notifications-title">

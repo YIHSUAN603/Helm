@@ -24,7 +24,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::State;
 
-use crate::hookserver::{generate_token, may_block_on_drop, token_matches, DrainPool};
+use crate::hookserver::{may_block_on_drop, DrainPool};
+use crate::session_tokens::SessionTokens;
 
 /// helm-ctl 帶回 token 用的 header。用 header 而非 query 的理由同 hookserver.rs：
 /// 網頁要帶自訂 header 必須先過 CORS 預檢，而 listener 只收 POST，預檢必然失敗。
@@ -79,7 +80,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Inner {
     /// session id → 目前有效的 token。一個 session 只會有一組：同一個 id 重新
     /// spawn 時新 token 取代舊的，舊 PTY 的 token 隨之失效。
-    tokens: Mutex<HashMap<String, String>>,
+    tokens: SessionTokens,
     /// reqId → 等待前端回覆的 channel。表的大小就是同時處理中的請求數。
     pending: Mutex<HashMap<String, Sender<Value>>>,
     /// 回覆期限的基本寬限；正式版固定 REPLY_GRACE，測試縮短以免每個逾時案例都等 5 秒。
@@ -103,7 +104,7 @@ impl CtlState {
     fn with_grace(grace: Duration) -> Self {
         Self {
             inner: Arc::new(Inner {
-                tokens: Mutex::new(HashMap::new()),
+                tokens: SessionTokens::default(),
                 pending: Mutex::new(HashMap::new()),
                 grace,
             }),
@@ -112,33 +113,25 @@ impl CtlState {
 
     /// 為 session 產生並登記一組新 token（取代該 id 原有的那組）。
     pub fn register(&self, session_id: &str) -> Result<String, String> {
-        let token = generate_token()?;
-        lock(&self.inner.tokens).insert(session_id.to_string(), token.clone());
-        Ok(token)
+        self.inner.tokens.register(session_id)
     }
 
     /// 登記一組事先產生好的 token（取代該 id 原有的那組）。給「子行程成功啟動後
     /// 才登記」的呼叫端用：spawn 失敗時舊行程的 token 仍然有效（見 acp.rs）。
     pub(crate) fn register_token(&self, session_id: &str, token: &str) {
-        lock(&self.inner.tokens).insert(session_id.to_string(), token.to_string());
+        self.inner.tokens.register_token(session_id, token);
     }
 
     /// 只有目前登記的 token 和傳入的相同時才移除。同一個 session id 重新 spawn
     /// 之後，舊 PTY 的讀取執行緒才結束；若無條件移除，就會把新 PTY 的 token 刪掉，
     /// 新終端機裡的 helm-ctl 從此全部回 unauthorized。
     pub fn unregister_if(&self, session_id: &str, token: &str) {
-        let mut tokens = lock(&self.inner.tokens);
-        if tokens.get(session_id).map(String::as_str) == Some(token) {
-            tokens.remove(session_id);
-        }
+        self.inner.tokens.unregister_if(session_id, token);
     }
 
     /// 由 token 反查呼叫者 session id。session 數量很少，逐一做固定時間比較即可。
     fn caller_for(&self, token: &str) -> Option<String> {
-        lock(&self.inner.tokens)
-            .iter()
-            .find(|(_, expected)| token_matches(token, expected))
-            .map(|(session_id, _)| session_id.clone())
+        self.inner.tokens.session_for(token)
     }
 
     /// 佔用一個等待名額並產生 reqId。名額在 listener 執行緒上先佔好再開執行緒，

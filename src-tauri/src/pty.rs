@@ -23,6 +23,8 @@ struct PtySession {
     // 這條 PTY 的 HELM_CTL_TOKEN（沒有啟用 helm-ctl 時為 None）；pty_kill 時用來
     // 註銷，見 CtlState::unregister_if。
     ctl_token: Option<String>,
+    // 這條 PTY 的 HELM_EVENT_TOKEN（hook server 沒起來時為 None）；註銷時機同上。
+    hook_token: Option<String>,
 }
 
 /// session id → PTY 的登記表，另外替每次 spawn 編一個 generation（全域遞增、
@@ -257,15 +259,23 @@ pub fn pty_spawn(
         }
     }
     cmd.env("TERM", "xterm-256color");
-    // Agent hook 整合：CLI spawn 的 hook 程序繼承這兩個變數，把事件精準對回
-    // 本 session（見 hookserver.rs）。port = 0 代表 hook server 沒起來，不注入。
-    // token 與 port 成對注入：沒有 token 的轉發會被 server 丟棄。
+    // Agent hook 整合：CLI spawn 的 hook 程序繼承這些變數，把事件對回本 session
+    // （見 hookserver.rs）。port = 0 代表 hook server 沒起來，不注入。
+    // HELM_EVENT_TOKEN 每條 PTY 一組，server 由它反查 session——不是 HELM_SESSION_ID，
+    // 那只是給轉發腳本帶在 query 的舊欄位。拿不到亂數時不注入 token（這條 PTY 的
+    // hook 轉發會被丟棄），PTY 照常開啟。token 在子行程成功啟動後才登記。
     cmd.env("HELM_SESSION_ID", &options.id);
     let hook_server = app.state::<crate::hookserver::HookServer>();
     let hook_port = hook_server.port();
+    let hook_tokens = hook_server.tokens().clone();
+    let hook_token = if hook_port > 0 {
+        crate::hookserver::generate_token().ok()
+    } else {
+        None
+    };
     if hook_port > 0 {
         cmd.env("HELM_EVENT_PORT", hook_port.to_string());
-        if let Some(token) = hook_server.token() {
+        if let Some(token) = &hook_token {
             cmd.env("HELM_EVENT_TOKEN", token);
         }
     }
@@ -286,9 +296,13 @@ pub fn pty_spawn(
         }
     }
     // 之後任何一步失敗都要註銷剛登記的 token，免得 map 裡留下沒有 PTY 的 token。
+    // hook token 在 spawn 之前還沒登記，unregister_if 對它是 no-op。
     let unregister_on_err = |e: String| {
         if let Some(token) = &ctl_token {
             ctl.unregister_if(&options.id, token);
+        }
+        if let Some(token) = &hook_token {
+            hook_tokens.unregister_if(&options.id, token);
         }
         e
     };
@@ -303,6 +317,9 @@ pub fn pty_spawn(
         .spawn_command(cmd)
         .map_err(|e| format!("spawn failed: {e}"))
         .map_err(unregister_on_err)?;
+    if let Some(token) = &hook_token {
+        hook_tokens.register_token(&options.id, token);
+    }
 
     // 先取得讀取端 clone，再把 master 收進 session。
     let mut reader = pair
@@ -324,6 +341,7 @@ pub fn pty_spawn(
         writer: Arc::new(Mutex::new(writer)),
         child,
         ctl_token: ctl_token.clone(),
+        hook_token: hook_token.clone(),
     };
 
     let (generation, replaced) = lock_sessions(&state.sessions).insert(&options.id, session);
@@ -332,6 +350,9 @@ pub fn pty_spawn(
     if let Some(old) = replaced {
         if let Some(token) = &old.ctl_token {
             ctl.unregister_if(&options.id, token);
+        }
+        if let Some(token) = &old.hook_token {
+            hook_tokens.unregister_if(&options.id, token);
         }
         reap(old);
     }
@@ -371,6 +392,9 @@ pub fn pty_spawn(
         // map 裡是新 token，這裡不能把它刪掉。
         if let Some(token) = &ctl_token {
             app.state::<CtlState>().unregister_if(&id, token);
+        }
+        if let Some(token) = &hook_token {
+            hook_tokens.unregister_if(&id, token);
         }
         // 已被同一個 id 的新 PTY 取代時不 emit：前端聽的是新 PTY 的 exit。
         if exit.emit_exit {
@@ -434,6 +458,7 @@ pub fn pty_resize(
 pub fn pty_kill(
     state: State<'_, PtyManager>,
     ctl: State<'_, CtlState>,
+    hook: State<'_, crate::hookserver::HookServer>,
     id: String,
 ) -> Result<(), String> {
     // 鎖外 kill + wait：回收不得阻塞其他 PTY 指令。
@@ -442,6 +467,9 @@ pub fn pty_kill(
         // 先註銷 token 再回收：被 kill 的 session 不該在結束前的空檔還能呼叫 helm-ctl。
         if let Some(token) = &session.ctl_token {
             ctl.unregister_if(&id, token);
+        }
+        if let Some(token) = &session.hook_token {
+            hook.tokens().unregister_if(&id, token);
         }
         reap(session);
     }

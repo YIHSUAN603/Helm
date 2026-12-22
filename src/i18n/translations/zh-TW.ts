@@ -191,6 +191,8 @@ export const zhTW: Record<string, string> = {
   "settings.statusSymbols": "狀態燈用形狀區分",
   "settings.statusSymbolsHint": "除了顏色，也用形狀區分狀態：三角形＝等待、叉＝錯誤、菱形＝完成未看、空心圓＝閒置。",
   "settings.sessionBrief": "離開一陣子後回到 session 時顯示提醒卡",
+  "settings.allowOsc52Write": "允許終端機程式寫入剪貼簿",
+  "settings.allowOsc52WriteHint": "讓 vim、tmux 等工具以 OSC 52 複製文字。只在該 pane 有焦點時接受，上限 100 KB。",
   "settings.restoreSection": "重啟還原",
   "settings.restoreSessions": "還原 session 與分割佈局",
   "settings.restoreScrollback": "還原每個 pane 的畫面內容",

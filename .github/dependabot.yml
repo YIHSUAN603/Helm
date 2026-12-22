@@ -1,0 +1,12 @@
+# Workflow actions are pinned to commit SHAs (supply-chain hardening: release.yml
+# hands the updater signing key to tauri-action). Dependabot keeps those pins
+# current, bumping the SHA and the trailing `# vX.Y.Z` comment together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

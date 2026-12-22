@@ -14,6 +14,7 @@ mod notify;
 mod paths;
 mod pets;
 mod pty;
+mod session_tokens;
 
 use acp::AcpManager;
 use ctl::CtlState;
