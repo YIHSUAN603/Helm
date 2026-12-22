@@ -2,6 +2,8 @@
 // 那個檔案）。
 import type { ITerminalOptions, ITheme } from "@xterm/xterm";
 import { withSymbolsFallback } from "../../store/fontFamily";
+import { openExternalUrl } from "../../ipc/opener";
+import { createLinkHandler } from "./linkHandler";
 import type { CursorStyle } from "../../store/settings";
 
 /**
@@ -39,6 +41,9 @@ export function buildTermOptions(input: TermOptionsInput, theme: ITheme, isWindo
     ...(isWindows ? { windowsPty: { backend: "conpty" as const } } : {}),
     allowProposedApi: true,
     allowTransparency: true,
+    // OSC 8 超連結：不設的話 xterm 會用 confirm() + window.open() 在 webview 內
+    // 開啟任意 scheme（見 linkHandler.ts）。
+    linkHandler: createLinkHandler((uri) => void openExternalUrl(uri)),
     theme,
   };
 }
