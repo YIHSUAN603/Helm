@@ -8,6 +8,7 @@ import { useUiStore } from "../../store/ui";
 import { useCompanionStore } from "../../store/companion";
 import { isUnlocked } from "../../companion/progress";
 import { CompanionSection } from "./CompanionSection";
+import { SoundSection } from "./SoundSection";
 import { ScriptControlSection } from "./ScriptControlSection";
 import {
   useThemeStore,
@@ -615,6 +616,7 @@ function SettingsDialogInner() {
                   />
                 </label>
               </section>
+              <SoundSection />
               <section className="settings-group" aria-labelledby="settings-restore-title">
                 <h2 className="settings-group-title" id="settings-restore-title">
                   {t("settings.restoreSection")}

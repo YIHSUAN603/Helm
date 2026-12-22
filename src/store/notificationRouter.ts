@@ -65,6 +65,21 @@ export interface DesktopNotifyContext {
 }
 
 /**
+ * 視窗聚焦時，這類事件是否因「使用者已經看得到」而不打擾。桌面通知與音效共用
+ * 這一份規則（只讀 ctx 的焦點／歸屬欄位，不看 enabled）：
+ * - 視窗沒聚焦 → 不抑制。
+ * - done：聚焦即抑制。
+ * - waiting 類：notifyHiddenPanes 開 → pane 在畫面上才抑制；關 → 聚焦 workspace 即抑制。
+ * - error / interrupted / stalled：notifyHiddenPanes 開且 pane 不在畫面上 → 不抑制；否則抑制。
+ */
+export function isFocusSuppressed(kind: NotifyKind, ctx: DesktopNotifyContext): boolean {
+  if (!ctx.windowFocused) return false;
+  if (kind === "done") return true;
+  if (!isWaitingKind(kind)) return !ctx.notifyHiddenPanes || ctx.paneVisible;
+  return ctx.notifyHiddenPanes ? ctx.paneVisible : ctx.inFocusedWorkspace;
+}
+
+/**
  * 這筆事件該不該發桌面通知。抑制檢查在去重記錄之前：被抑制的通知不留
  * 紀錄，之後失焦（App.tsx 的 blur 補發）仍可送出。規則：
  * - 開關關閉 → 不發。
@@ -88,18 +103,37 @@ export function shouldDesktopNotify(
   // 組錯了 ctx.enabled，這一道也擋得住。
   if (NOTIFY_TOGGLE_KEYS[kind] === null) return false;
   if (!ctx.enabled) return false;
-  if (ctx.windowFocused) {
-    if (kind === "done") return false;
-    if (!isWaitingKind(kind)) {
-      if (!ctx.notifyHiddenPanes || ctx.paneVisible) return false;
-    } else if (ctx.notifyHiddenPanes ? ctx.paneVisible : ctx.inFocusedWorkspace) {
-      return false;
-    }
-  }
+  if (isFocusSuppressed(kind, ctx)) return false;
   const key = dedupeKey(sessionId, kind);
   const last = lastNotified.get(key);
   if (last && last.text === text && now - last.at < NOTIFY_COOLDOWN_MS) return false;
   lastNotified.set(key, { text, at: now });
+  return true;
+}
+
+/** 每個 session+kind 最近一次已播放的音效（與桌面通知各記各的，互不消耗冷卻）。 */
+const lastSounded = new Map<string, { text: string; at: number }>();
+
+/**
+ * 這筆事件該不該播音效。聚焦抑制規則與桌面通知共用 isFocusSuppressed，
+ * 去重也是同樣的 120 秒，但開關與去重紀錄完全獨立：ctx.enabled 在這裡代表
+ * 「音效總開關開著且該類型選了音色」，與桌面通知的開關無關。
+ * script 類永遠不播。
+ */
+export function shouldPlayAlertSound(
+  sessionId: string,
+  kind: NotifyKind,
+  text: string,
+  ctx: DesktopNotifyContext,
+  now: number,
+): boolean {
+  if (NOTIFY_TOGGLE_KEYS[kind] === null) return false;
+  if (!ctx.enabled) return false;
+  if (isFocusSuppressed(kind, ctx)) return false;
+  const key = dedupeKey(sessionId, kind);
+  const last = lastSounded.get(key);
+  if (last && last.text === text && now - last.at < NOTIFY_COOLDOWN_MS) return false;
+  lastSounded.set(key, { text, at: now });
   return true;
 }
 
@@ -111,5 +145,8 @@ export function shouldDesktopNotify(
 export function clearNotifyDedupe(sessionId: string): void {
   for (const key of lastNotified.keys()) {
     if (key.startsWith(`${sessionId}:`)) lastNotified.delete(key);
+  }
+  for (const key of lastSounded.keys()) {
+    if (key.startsWith(`${sessionId}:`)) lastSounded.delete(key);
   }
 }

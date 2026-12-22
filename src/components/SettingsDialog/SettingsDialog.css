@@ -468,3 +468,29 @@
     padding-inline: 8px;
   }
 }
+
+/* 通知音效：每種事件一列（標籤、音色下拉、試聽）。 */
+.settings-sound-row select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 220px;
+}
+
+.settings-sound-volume input[type="range"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-sound-percent {
+  min-width: 4ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-sound-row > span {
+  flex: 1 1 0;
+}
+
+.settings-sound-row select {
+  flex: 0 0 160px;
+}

@@ -15,6 +15,7 @@ mod paths;
 mod pets;
 mod pty;
 mod session_tokens;
+mod sound;
 
 use acp::AcpManager;
 use ctl::CtlState;
@@ -327,6 +328,7 @@ pub fn run() {
             appstore::delete_app_file,
             appstore::list_app_files,
             background::read_image_data_url,
+            sound::read_sound_file,
             pets::list_pets,
             pets::read_pet_sprite,
             pets::import_pet,

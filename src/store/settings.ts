@@ -1,5 +1,14 @@
 // 終端機外觀與預設啟動參數，記在 localStorage（每個欄位各自一個 key）。
 import { create } from "zustand";
+import {
+  SOUND_VOLUME_DEFAULT,
+  clampVolume,
+  parseSoundChoices,
+  serializeSoundChoices,
+  type SoundChoice,
+  type SoundChoices,
+  type SoundKind,
+} from "../sound/soundChoice";
 
 export type CursorStyle = "block" | "bar" | "underline";
 
@@ -95,6 +104,9 @@ const KEYS = {
   notifyInterrupted: "helm.notifyInterrupted",
   notifyStalled: "helm.notifyStalled",
   notifyHiddenPanes: "helm.notifyHiddenPanes",
+  soundEnabled: "helm.soundEnabled",
+  soundVolume: "helm.soundVolume",
+  soundChoices: "helm.soundChoices",
   allowOsc52Write: "helm.allowOsc52Write",
   statusSymbols: "helm.statusSymbols",
   sessionBrief: "helm.sessionBrief",
@@ -130,6 +142,10 @@ interface SettingsState {
   notifyStalled: boolean; // agent 停在忙碌但長時間無輸出
   // 視窗聚焦時，畫面外 pane（不在目前分割群組）的 waiting / error 仍發桌面通知。
   notifyHiddenPanes: boolean;
+  // 通知音效：總開關預設關閉（升級後不能突然有聲音），與桌面通知的開關互相獨立。
+  soundEnabled: boolean;
+  soundVolume: number; // 0-100
+  soundChoices: SoundChoices; // 每種事件各自的音色（關閉／內建／自選檔）
   // 允許終端機裡的程式以 OSC 52 寫入系統剪貼簿（nvim／tmux 的 yank 靠它）。預設開；
   // 即使開著也只在該 pane 有焦點、視窗在前景時才接受（見 osc52.ts）。
   allowOsc52Write: boolean;
@@ -171,6 +187,9 @@ interface SettingsState {
   setNotifyInterrupted: (v: boolean) => void;
   setNotifyStalled: (v: boolean) => void;
   setNotifyHiddenPanes: (v: boolean) => void;
+  setSoundEnabled: (v: boolean) => void;
+  setSoundVolume: (v: number) => void;
+  setSoundChoice: (kind: SoundKind, choice: SoundChoice) => void;
   setAllowOsc52Write: (v: boolean) => void;
   setStatusSymbols: (v: boolean) => void;
   setSessionBrief: (v: boolean) => void;
@@ -226,6 +245,12 @@ function initialBoolOff(key: string): boolean {
   return localStorage.getItem(key) === "true";
 }
 
+function initialSoundVolume(): number {
+  const raw = localStorage.getItem(KEYS.soundVolume);
+  if (raw === null) return SOUND_VOLUME_DEFAULT;
+  return clampVolume(Number(raw));
+}
+
 function initialBackgroundDim(): number {
   const v = Number(localStorage.getItem(KEYS.backgroundDim));
   return Number.isFinite(v) && v >= 0 && v <= 100 ? v : DEFAULT_BACKGROUND_DIM;
@@ -247,6 +272,9 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   notifyInterrupted: initialBool(KEYS.notifyInterrupted),
   notifyStalled: initialBool(KEYS.notifyStalled),
   notifyHiddenPanes: initialBool(KEYS.notifyHiddenPanes),
+  soundEnabled: initialBoolOff(KEYS.soundEnabled),
+  soundVolume: initialSoundVolume(),
+  soundChoices: parseSoundChoices(localStorage.getItem(KEYS.soundChoices)),
   allowOsc52Write: initialBool(KEYS.allowOsc52Write),
   statusSymbols: initialBoolOff(KEYS.statusSymbols),
   sessionBrief: initialBool(KEYS.sessionBrief),
@@ -326,6 +354,22 @@ export const useSettingsStore = create<SettingsState>((set) => ({
     localStorage.setItem(KEYS.notifyHiddenPanes, String(v));
     set({ notifyHiddenPanes: v });
   },
+  setSoundEnabled: (v) => {
+    localStorage.setItem(KEYS.soundEnabled, String(v));
+    set({ soundEnabled: v });
+  },
+  setSoundVolume: (v) => {
+    if (!Number.isFinite(v)) return;
+    const volume = clampVolume(v);
+    localStorage.setItem(KEYS.soundVolume, String(volume));
+    set({ soundVolume: volume });
+  },
+  setSoundChoice: (kind, choice) =>
+    set((st) => {
+      const soundChoices = { ...st.soundChoices, [kind]: choice };
+      localStorage.setItem(KEYS.soundChoices, serializeSoundChoices(soundChoices));
+      return { soundChoices };
+    }),
   setAllowOsc52Write: (v) => {
     localStorage.setItem(KEYS.allowOsc52Write, String(v));
     set({ allowOsc52Write: v });
