@@ -67,3 +67,15 @@ check("last prompt disappearing into collapsed idle leaves an operable toggle",
   resolveSpaceFocus(collapsed.rows, previous(1))?.key, "idle");
 check("default focus enters first action", resolveSpaceFocus(rows, null)?.key, "space:api");
 check("no rows tolerate missing focus", resolveSpaceFocus([], previous(0)), undefined);
+
+// 篩選「只看需要處理的」：只留 waiting／error／未讀 done 的 Space。
+{
+  const attention = spaceNavigationLayout(groups, false, true);
+  check("attention-only keeps waiting Spaces first, then error / unseen-done Spaces",
+    attention.orderedIds, ["api", "web", "build", "review"]);
+  check("attention-only drops the idle toggle and labels the alerts block",
+    attention.rows.map((row) => row.kind === "space" ? `${row.key}:${row.heading ?? ""}` : row.key),
+    ["space:api:waiting", "session:permission", "session:question", "space:web:",
+      "session:input", "space:build:alerts", "space:review:"]);
+  check("attention-only has no idle bucket", attention.idle, []);
+}

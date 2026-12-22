@@ -12,14 +12,20 @@ interface SpaceActivity {
 }
 
 export type SpaceRow =
-  | { kind: "space"; key: string; space: SpaceActivity; heading?: "waiting" | "busy" }
+  | { kind: "space"; key: string; space: SpaceActivity; heading?: "waiting" | "busy" | "alerts" }
   | { kind: "session"; key: string; space: SpaceActivity; session: SidebarSession }
   | { kind: "idle"; key: "idle" };
 
-/** Bucket once, in workspace order. Error and unseen completions are independent of placement. */
+/**
+ * Bucket once, in workspace order. Error and unseen completions are independent of placement.
+ * `attentionOnly`（側欄篩選「只看需要處理的」）：只留有 waiting／error／未讀 done 的
+ * Space —— waiting 照常在最上面，其餘有錯誤或完成的 Space 接在「alerts」標題下；
+ * 忙碌中與閒置的 Space 都不顯示，閒置群組的開關也不出現。
+ */
 export function spaceNavigationLayout(
   groups: readonly WorkspaceGroup<SidebarSession>[],
   idleOpen: boolean,
+  attentionOnly = false,
 ) {
   const waiting: SpaceActivity[] = [];
   const busy: SpaceActivity[] = [];
@@ -52,13 +58,18 @@ export function spaceNavigationLayout(
   }
 
   const rows: SpaceRow[] = [];
-  function append(space: SpaceActivity, heading?: "waiting" | "busy") {
+  function append(space: SpaceActivity, heading?: "waiting" | "busy" | "alerts") {
     rows.push({ kind: "space", key: `space:${space.id}`, space, heading });
     for (const session of space.waiting) {
       rows.push({ kind: "session", key: `session:${session.id}`, space, session });
     }
   }
   waiting.forEach((space, i) => append(space, i === 0 ? "waiting" : undefined));
+  if (attentionOnly) {
+    const alerts = [...busy, ...idle].filter((space) => space.error || space.done);
+    alerts.forEach((space, i) => append(space, i === 0 ? "alerts" : undefined));
+    return { rows, idle: [], waitingCount, orderedIds: [...waiting, ...alerts].map((s) => s.id) };
+  }
   busy.forEach((space, i) => append(space, i === 0 ? "busy" : undefined));
   if (idle.length) {
     rows.push({ kind: "idle", key: "idle" });

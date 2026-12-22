@@ -130,4 +130,11 @@ check("confirmed agent and PTY exits move terminals to shells with resume identi
     ["codex", "Codex", ["codex-2"]],
   ]) === undefined);
 
+// 釘選是側欄顯示欄位：切換釘選必須換掉參照，否則釘選區不會重繪。
+{
+  const before = projectSidebarSessions([makeSession("pin-a")]);
+  const after = projectSidebarSessions([makeSession("pin-a", { pinned: true })]);
+  check("pinned 變更換陣列參照並帶出 pinned", after !== before && after[0].pinned === true);
+}
+
 console.log(`sidebar-projection: ${passed} checks passed`);
