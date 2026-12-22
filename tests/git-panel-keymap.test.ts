@@ -50,6 +50,8 @@ test("Diff 鍵表", () => {
   assert.strictEqual(resolveGitDiffKey({ key: " " }), "page-down");
   assert.strictEqual(resolveGitDiffKey({ key: "G" }), "bottom");
   assert.strictEqual(resolveGitDiffKey({ key: "]" }), "next-file");
+  assert.strictEqual(resolveGitDiffKey({ key: "v" }), "toggle-layout");
+  assert.strictEqual(resolveGitDiffKey({ key: "v", ctrlKey: true }), null);
 });
 
 test("同一張表內沒有重複的按鍵", () => {

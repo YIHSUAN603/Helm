@@ -18,8 +18,9 @@ import { cycleFocusRegion, focusActiveTerminal, focusRegion } from "../focus/foc
 import { dispatchGitPanelCommand, type GitPanelCommand } from "../components/ChangedFilesPanel/gitPanelBus";
 import { useLanguageStore } from "../store/language";
 import { t } from "../i18n";
-import { LAZYGIT_COMMAND_ID } from "./prefix";
+import { LAZYGIT_COMMAND_ID, REVIEW_COMMAND_ID } from "./prefix";
 import { toggleWorktreeLazyGit } from "./workspaceFolder";
+import { toggleReview } from "./review";
 import {
   activateSession,
   canResumeActiveAgent,
@@ -282,6 +283,13 @@ function staticCommands(): Command[] {
       category: t("category.view"),
       keywords: "changed files panel git",
       run: toggleFilesPanel,
+    },
+    {
+      id: REVIEW_COMMAND_ID,
+      title: t("command.reviewChanges"),
+      category: t("category.view"),
+      keywords: "review diff changes files tree commit main 審閱 變更 差異",
+      run: toggleReview,
     },
     ...gitCommands(),
     {

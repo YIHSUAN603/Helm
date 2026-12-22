@@ -23,6 +23,16 @@ export type SidebarPendingAction =
   | { kind: "close-session"; id: string }
   | { kind: "delete-workspace"; id: string };
 
+/** 多檔審閱檢視的對象；開啟當下快照，之後不跟著 active session 變動。 */
+export interface ReviewTarget {
+  id: string;
+  /** 開啟時的 active session（ACP session 才有「上一輪」範圍）。 */
+  sessionId?: string;
+  /** 用來找 repo 的目錄（session cwd 或 Git 面板選取的 worktree）。 */
+  baseDir?: string;
+  focusOrigin?: HTMLElement;
+}
+
 export interface LazyGitTarget {
   id: string;
   workspaceId: string;
@@ -36,6 +46,7 @@ interface UiState {
    *  filesOpen — closing the list must not throw away the diff. */
   diffTarget: DiffTarget | null;
   lazyGitTarget: LazyGitTarget | null;
+  reviewTarget: ReviewTarget | null;
   notificationsOpen: boolean;
   paletteOpen: boolean;
   settingsOpen: boolean;
@@ -79,12 +90,14 @@ interface UiState {
   openDiff: (target: DiffTarget) => void;
   closeDiff: () => void;
   setLazyGitTarget: (target: LazyGitTarget | null) => void;
+  setReviewTarget: (target: ReviewTarget | null) => void;
 }
 
 export const useUiStore = create<UiState>((set, get) => ({
   filesOpen: false,
   diffTarget: null,
   lazyGitTarget: null,
+  reviewTarget: null,
   notificationsOpen: false,
   paletteOpen: false,
   settingsOpen: false,
@@ -117,4 +130,5 @@ export const useUiStore = create<UiState>((set, get) => ({
   openDiff: (target) => set({ diffTarget: target }),
   closeDiff: () => set({ diffTarget: null }),
   setLazyGitTarget: (target) => set({ lazyGitTarget: target }),
+  setReviewTarget: (target) => set({ reviewTarget: target }),
 }));

@@ -11,6 +11,7 @@ import type { KeyEventLike } from "./types";
 /** Armed mode auto-expires after this long (which-key overlay lifetime). */
 export const PREFIX_TIMEOUT_MS = 3000;
 export const LAZYGIT_COMMAND_ID = "git:open-lazygit";
+export const REVIEW_COMMAND_ID = "view:review-changes";
 
 export interface PrefixBinding {
   /** Exact, case-sensitive e.key match ('"', '%', 'N', 'Tab', 'ArrowLeft'…). */
@@ -52,6 +53,7 @@ export const PREFIX_TABLE: PrefixBinding[] = [
   { key: "w", commandId: "workspace:new" },
   { key: "f", commandId: "view:toggle-files" },
   { key: "l", commandId: LAZYGIT_COMMAND_ID },
+  { key: "v", commandId: REVIEW_COMMAND_ID },
   { key: "e", commandId: "view:toggle-sidebar" },
   { key: "b", commandId: "view:toggle-notifications" },
   { key: "m", commandId: "view:toggle-brief" },

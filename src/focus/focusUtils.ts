@@ -11,6 +11,7 @@ const REGION_ORDER = [
   "approvals",
   "files",
   "diff",
+  "review",
 ] as const;
 
 export type FocusRegion = (typeof REGION_ORDER)[number];

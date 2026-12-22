@@ -1,0 +1,121 @@
+/* 審閱檢視沿用 DiffViewer.css 的 overlay／card／diff 列樣式，這裡只補版面。 */
+.review-card {
+  height: calc(100vh - max(16px, 6%) - 16px);
+}
+
+.review-title {
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+
+.review-progress {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.review-card .icon-btn[aria-pressed="false"] {
+  opacity: 0.6;
+}
+
+.review-card .diff-choices button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.review-card .diff-choices button:disabled:hover {
+  background: transparent;
+  color: var(--muted);
+}
+
+/* 樹與 diff 各自捲動，標頭固定。 */
+.review-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.review-tree {
+  flex: 0 0 clamp(200px, 24%, 340px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-right: 1px solid var(--border);
+  padding: 4px 0;
+  font-size: 12px;
+}
+
+.review-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  box-sizing: border-box;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.review-tree-row:hover {
+  background: var(--hover);
+}
+
+.review-tree-row[aria-current="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.review-dir {
+  color: var(--muted);
+}
+
+.review-caret,
+.review-check {
+  flex: 0 0 1.2em;
+  text-align: center;
+}
+
+.review-check {
+  color: var(--c-green);
+}
+
+.review-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 已審閱的檔案淡化。 */
+.review-file[data-reviewed] .review-name,
+.review-file[data-reviewed] .review-counts {
+  opacity: 0.45;
+}
+
+.review-counts {
+  font-size: 10px;
+}
+
+.review-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.review-file-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.review-file-header .diff-show-all[aria-pressed="true"] {
+  color: var(--c-green);
+  border-color: var(--c-green);
+}

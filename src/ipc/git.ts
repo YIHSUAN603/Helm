@@ -152,3 +152,47 @@ export async function gitDiffFile(args: {
     return { status: "error", path: args.path, patch: "", truncated: false };
   }
 }
+
+/** 審閱檢視中由 git 計算的比較範圍（「上一輪」只在前端由 ACP 對話紀錄組出）。 */
+export type GitReviewRange = "uncommitted" | "lastCommit" | "base";
+
+export interface GitReviewFileStat {
+  path: string;
+  /** 二進位檔沒有行數。 */
+  added?: number;
+  removed?: number;
+}
+
+export interface GitReviewUntracked {
+  path: string;
+  /** 總額度用完時沒有內容。 */
+  patch?: string;
+  truncated: boolean;
+}
+
+export type GitReviewResult =
+  | {
+      status: "ok";
+      repoRoot: string;
+      hasHead: boolean;
+      /** 「和 main 比較」使用的 base 名稱；沒有時該範圍不可用。 */
+      baseRef?: string;
+      /** 這個範圍無法計算的原因。 */
+      unavailable?: "noHead" | "noBase";
+      files: GitReviewFileStat[];
+      untracked: GitReviewUntracked[];
+      filesTruncated: boolean;
+      /** 已追蹤檔的合併 patch（不偵測改名）。 */
+      patch: string;
+      truncated: boolean;
+    }
+  | GitReadFailure;
+
+/** 唯讀：一次取回某比較範圍的所有變更檔與合併 patch。 */
+export async function gitReviewDiff(baseDir: string, range: GitReviewRange): Promise<GitReviewResult> {
+  try {
+    return await invoke<GitReviewResult>("git_review_diff", { baseDir, range });
+  } catch (error) {
+    return { status: "error", message: String(error) };
+  }
+}

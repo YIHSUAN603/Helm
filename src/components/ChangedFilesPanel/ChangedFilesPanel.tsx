@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { activateSession } from "../../commands/actions";
+import { openReview } from "../../commands/review";
 import { focusedWorkspaceId, useSessionStore, type Session } from "../../store/sessions";
 import { useUiStore, type DiffTarget } from "../../store/ui";
 import { sessionsInWorkspace } from "../../store/workspaceGroups";
@@ -613,6 +614,14 @@ function ChangedFilesPanelContent({
                   onClick={() => onOpenLazyGit(selected.path)}
                 >
                   {t("files.openLazyGit")}
+                </button>
+                <button
+                  type="button"
+                  className="files-button"
+                  title={`${t("files.reviewAll")} (Ctrl+A v)`}
+                  onClick={() => openReview(selected.path)}
+                >
+                  {t("files.reviewAll")}
                 </button>
               </div>
             </>

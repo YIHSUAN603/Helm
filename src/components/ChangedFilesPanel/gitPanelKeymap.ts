@@ -32,7 +32,8 @@ export type GitDiffShortcut =
   | "stage"
   | "unstage"
   | "reload"
-  | "show-all";
+  | "show-all"
+  | "toggle-layout";
 
 export interface KeyBinding<Action extends string> {
   /** e.key values that trigger the action; keys[0] is the canonical label. */
@@ -81,6 +82,7 @@ export const GIT_DIFF_TABLE: KeyBinding<GitDiffShortcut>[] = [
   { keys: ["u"], action: "unstage", titleKey: "shortcut.diff.unstage" },
   { keys: ["R"], action: "reload", titleKey: "shortcut.diff.reload" },
   { keys: ["a"], action: "show-all", titleKey: "shortcut.diff.showAll" },
+  { keys: ["v"], action: "toggle-layout", titleKey: "shortcut.diff.toggleLayout" },
 ];
 
 /** Subset of KeyboardEvent the resolvers need (keeps them DOM-free). */
