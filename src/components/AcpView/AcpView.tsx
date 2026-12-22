@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
 import {
-  authenticateAcp, cancelAcpTurn, getAcpHandoff, getAcpView, selectAcpPermission, sendAcpPrompt,
+  authenticateAcp, cancelAcpTurn, clearAcpConversation, getAcpHandoff, getAcpView, selectAcpPermission, sendAcpPrompt,
   setAcpSessionConfig, setAcpSessionMode, startAcp, subscribeAcp, switchAcpAgent,
 } from "../../acp/runtime";
 import { acpLauncherKey, matchesAcpLauncher, restoreAcpHistory } from "../../acp/conversation";
 import { cleanAcpText } from "../../acp/decode";
 import {
-  acpFileLink, isAcpCommandPrefix, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES,
+  acpFileLink, isAcpClearCommand, isAcpCommandPrefix, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES,
   opensAcpModelPicker, type AcpFileLink,
 } from "../../acp/promptInput";
 import { contextLeftPercent } from "../../acp/transcript";
@@ -260,10 +260,12 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     : undefined;
   const authFailure = view.startupFailure?.kind === "authRequired" ? view.startupFailure : undefined;
   const { availableCommands } = view.transcript;
-  const slashCommand = isAcpSlashCommand(draft, availableCommands);
+  const clearCommand = isAcpClearCommand(draft);
+  const slashCommand = !clearCommand && isAcpSlashCommand(draft, availableCommands);
   const showCommands = canSend && commandsOpen && !showModelPicker;
   const commands = showCommands
-    ? matchAcpCommands(isAcpCommandPrefix(draft) ? draft : "/", availableCommands, hasModelConfig ? t("acp.modelShortcut") : undefined)
+    ? matchAcpCommands(isAcpCommandPrefix(draft) ? draft : "/", availableCommands,
+      hasModelConfig ? t("acp.modelShortcut") : undefined, t("acp.clearShortcut"))
     : [];
   const selectedIndex = commandIndex < commands.length ? commandIndex : 0;
   const selected = commands[selectedIndex];
@@ -383,6 +385,16 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     }
     if (canSend && opensAcpModelPicker(draft, hasModelConfig, availableCommands)) {
       openModelPicker();
+      return;
+    }
+    if (canSend && clearCommand) {
+      setDraft("");
+      setCommandsOpen(false);
+      setSkipHandoff(undefined);
+      setHandoffChanged(false);
+      void clearAcpConversation(id).then((cleared) => {
+        if (cleared) jumpToLatest();
+      });
       return;
     }
     const result = sendAcpPrompt(id, draft, {
@@ -567,7 +579,8 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   <summary>{t("acp.handoffPreview", { agent: agentName })}</summary>
                   <pre>{handoff}</pre>
                 </details>
-                {slashCommand ? <div>{t("acp.handoffDeferredForCommand")}</div> : <label>
+                {clearCommand ? <div>{t("acp.handoffDiscardedByClear")}</div> :
+                  slashCommand ? <div>{t("acp.handoffDeferredForCommand")}</div> : <label>
                   <input type="checkbox" checked={skipHandoff === handoffKey}
                     onChange={(event) => setSkipHandoff(event.target.checked ? handoffKey : undefined)} />
                   {t("acp.skipHandoff")}

@@ -174,6 +174,8 @@ interface SessionState {
   ) => void;
   setAcpSessionId: (id: string, sessionId: string) => void;
   setAcpConversation: (id: string, conversation: AcpConversation) => void;
+  /** ACP /clear：換上新的對話，並清掉屬於舊對話的目標、任務、最後回覆與用量。changedFiles 屬於 pane，保留。 */
+  resetAcpConversation: (id: string, conversation: AcpConversation) => void;
   setAcpLauncher: (id: string, launcher: AgentLauncher, launch: AcpLaunchSpec, conversation: AcpConversation, env?: Record<string, string>) => void;
   /** PTY 在 agent 工作中死掉 → interrupted 提醒（不是工作中則什麼都不做）。 */
   markInterrupted: (id: string) => void;
@@ -651,6 +653,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setAcpConversation: (id, acpConversation) => {
     set(({ sessions }) => ({
       sessions: sessions.map((session) => session.id === id ? { ...session, acpConversation } : session),
+    }));
+  },
+
+  resetAcpConversation: (id, acpConversation) => {
+    set(({ sessions }) => ({
+      sessions: sessions.map((session) => session.id === id ? {
+        ...session,
+        ...AGENT_USAGE_RESET,
+        acpConversation,
+        goal: undefined,
+        tasks: undefined,
+        lastReply: undefined,
+      } : session),
     }));
   },
 
