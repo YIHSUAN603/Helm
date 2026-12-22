@@ -508,18 +508,19 @@ export async function switchAcpAgent(id: string, launcher?: AgentLauncher): Prom
 
 export type AcpSendResult = { ok: true } | { ok: false; reason: "not_ready" | "busy" | "exited" | "handoff_changed" };
 
-export async function setAcpSessionConfig(id: string, configId: string, value: string): Promise<void> {
+export async function setAcpSessionConfig(id: string, configId: string, value: string): Promise<boolean> {
   const controller = controllers.get(id);
-  if (controller?.view.phase !== "ready" || !controller.sessionId) return;
-  if (controller.view.busy || controller.view.permission || controller.view.configPending) return;
+  if (controller?.view.phase !== "ready" || !controller.sessionId) return false;
+  if (controller.view.busy || controller.view.permission || controller.view.configPending) return false;
   const option = controller.view.transcript.configOptions?.find((item) => item.id === configId);
-  if (option?.type !== "select" || option.currentValue === value) return;
+  if (option?.type !== "select") return false;
+  if (option.currentValue === value) return true;
   if (!option.options.some((item) => "options" in item
     ? item.options.some((choice) => choice.value === value)
-    : item.value === value)) return;
+    : item.value === value)) return false;
 
   const sessionId = controller.sessionId;
-  await applyConfigChange(controller, async () => {
+  return applyConfigChange(controller, async () => {
     const result = await controller.client.setConfigOption(sessionId, configId, value);
     return { sessionUpdate: "config_option_update", configOptions: result.configOptions };
   });
@@ -538,14 +539,17 @@ export async function setAcpSessionMode(id: string, modeId: string): Promise<voi
   });
 }
 
-async function applyConfigChange(controller: Controller, change: () => Promise<SessionUpdate>): Promise<void> {
+async function applyConfigChange(controller: Controller, change: () => Promise<SessionUpdate>): Promise<boolean> {
   publish(controller, { configPending: true, configError: undefined });
   const isCurrent = () => controllers.get(controller.id) === controller && controller.view.phase === "ready";
   try {
     const update = await change();
-    if (isCurrent()) updateSession(controller, update);
+    if (!isCurrent()) return false;
+    updateSession(controller, update);
+    return true;
   } catch (error) {
     if (isCurrent()) publish(controller, { configError: truncateDisplayText(cleanAcpText(String(error)), 1_000) });
+    return false;
   } finally {
     if (isCurrent()) publish(controller, { configPending: false });
   }

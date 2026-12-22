@@ -6,11 +6,14 @@ import {
 } from "../../acp/runtime";
 import { acpLauncherKey, matchesAcpLauncher, restoreAcpHistory } from "../../acp/conversation";
 import { cleanAcpText } from "../../acp/decode";
-import { acpFileLink, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES, type AcpFileLink } from "../../acp/promptInput";
+import {
+  acpFileLink, isAcpCommandPrefix, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES,
+  opensAcpModelPicker, type AcpFileLink,
+} from "../../acp/promptInput";
 import { contextLeftPercent } from "../../acp/transcript";
-import type { AvailableCommand, ConfigOption, SessionModeState } from "../../acp/types";
+import type { AvailableCommand, ConfigOption } from "../../acp/types";
 import { getProfile, listLaunchers } from "../../agents/registry";
-import { handleDismissKey } from "../../focus/focusUtils";
+import { focusActiveTerminal, handleDismissKey } from "../../focus/focusUtils";
 import { useT } from "../../i18n";
 import { pickFiles } from "../../ipc/dialog";
 import { openExternalUrl } from "../../ipc/opener";
@@ -85,57 +88,89 @@ function subscribeOnFrame(id: string, cb: () => void) {
 
 type SelectConfig = Extract<ConfigOption, { type: "select" }>;
 
+function configChoices(option: SelectConfig) {
+  return option.options.flatMap((item) => "options" in item ? item.options : [item]);
+}
+
 function selectedConfigLabel(option: SelectConfig | undefined) {
   if (!option) return "";
-  const choices = option.options.flatMap((item) => "options" in item ? item.options : [item]);
-  const label = choices.find((choice) => choice.value === option.currentValue)?.name;
+  const label = configChoices(option).find((choice) => choice.value === option.currentValue)?.name;
   return cleanAcpText(label ?? option.currentValue).trim();
 }
 
-function ModelPicker({ id, options, modes, disabled, pending, error, onClose }: {
+function ModelPicker({ id, model, effort, active, disabled, pending, error, onClose }: {
   id: string;
-  options: SelectConfig[];
-  modes?: SessionModeState;
+  model?: SelectConfig;
+  effort?: SelectConfig;
+  active: boolean;
   disabled: boolean;
   pending?: boolean;
   error?: string;
-  onClose: () => void;
+  onClose: (restoreFocus: boolean) => void;
 }) {
   const t = useT();
+  const [choosingEffort, setChoosingEffort] = useState(false);
+  const isModelStep = !choosingEffort && !!model;
+  const option = isModelStep ? model : effort;
+  const choices = option ? configChoices(option) : [];
   const panel = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    (panel.current?.querySelector<HTMLSelectElement>("select:enabled") ?? close.current)?.focus();
-  }, []);
+    if (!active || pending || list.current?.contains(document.activeElement)) return;
+    const current = list.current?.querySelector<HTMLButtonElement>('[aria-current="true"]');
+    (current ?? list.current?.querySelector("button") ?? close.current)?.focus();
+  }, [active, option?.id, option?.currentValue, pending]);
 
-  return <div className="acp-model-picker" ref={panel} role="group" aria-label={t("acp.modelPicker")}
-    onKeyDown={(event) => handleDismissKey(event, onClose)}>
-    {options.map((option) => <label key={option.id}>
-      <span>{t(option.category === "model" ? "acp.model" : option.category === "mode" ? "acp.mode" : "acp.reasoningEffort")}</span>
-      <select value={option.currentValue} disabled={disabled} onChange={(event) => {
-        close.current?.focus();
-        void setAcpSessionConfig(id, option.id, event.target.value);
-      }}>
-        {option.options.map((item) => "options" in item
-          ? <optgroup key={item.group} label={item.name}>
-            {item.options.map((choice) => <option key={choice.value} value={choice.value}>{choice.name}</option>)}
-          </optgroup>
-          : <option key={item.value} value={item.value}>{item.name}</option>)}
-      </select>
-    </label>)}
-    {modes && <label>
-      <span>{t("acp.mode")}</span>
-      <select value={modes.currentModeId} disabled={disabled} onChange={(event) => {
-        close.current?.focus();
-        void setAcpSessionMode(id, event.target.value);
-      }}>
-        {modes.availableModes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
-      </select>
-    </label>}
-    {options.length === 0 && !modes && <div role="status">{t("acp.modelUnavailable")}</div>}
+  async function confirm(value: string) {
+    if (!option || disabled || !await setAcpSessionConfig(id, option.id, value) || !panel.current) return;
+    if (isModelStep) {
+      // The adapter can change the supported effort levels after a model switch.
+      const options = getAcpView(id).transcript.configOptions;
+      if (options?.some((item) => item.category === "thought_level" && item.type === "select" && configChoices(item).length)) {
+        setChoosingEffort(true);
+        return;
+      }
+    }
+    onClose(panel.current.contains(document.activeElement));
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (handleDismissKey(event, () => onClose(true))) return;
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (!list.current?.contains(document.activeElement)) return;
+    const buttons = Array.from(list.current.querySelectorAll("button"));
+    const index = buttons.findIndex((button) => button === document.activeElement);
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    event.preventDefault();
+    buttons[(index + step + buttons.length) % buttons.length]?.focus();
+  }
+
+  const stepLabel = t(isModelStep ? "acp.model" : "acp.reasoningEffort");
+  return <div className="acp-model-picker" ref={panel} role="group" aria-label={t("acp.modelPicker")} onKeyDown={onKeyDown}>
+    {choices.length ? <>
+      <strong>{stepLabel}</strong>
+      <ul className="acp-command-list acp-model-options" ref={list} aria-label={stepLabel}>
+        {choices.map(({ value, name, description }) => <li key={value}>
+          <button type="button" aria-current={value === option?.currentValue ? "true" : undefined} aria-disabled={disabled}
+            title={description} onClick={() => void confirm(value)}>
+            <code><span aria-hidden="true">{value === option?.currentValue ? "✓" : " "}</span> {name}</code>
+            {description && <span className="acp-command-description">{description}</span>}
+          </button>
+        </li>)}
+      </ul>
+      <div className="acp-command-keys">{t("acp.modelKeys")}</div>
+    </> : <>
+      <div role="status">{t("acp.modelUnavailable")}</div>
+      <button type="button" ref={close} onClick={() => onClose(true)}>{t("acp.modelDone")}</button>
+    </>}
+    {!pending && error && <div role="alert">{t("acp.modelError")} <span>{error}</span></div>}
     {pending && <div role="status">{t("acp.modelUpdating")}</div>}
-    {error && <div role="alert">{t("acp.modelError")} <span>{error}</span></div>}
-    <button type="button" ref={close} onClick={onClose}>{t("acp.modelDone")}</button>
   </div>;
 }
 
@@ -172,8 +207,10 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const [files, setFiles] = useState<AcpFileLink[]>([]);
   const [fileError, setFileError] = useState(false);
   const [commandIndex, setCommandIndex] = useState(0);
-  const [dismissedCommands, setDismissedCommands] = useState<string>();
+  const [commandsOpen, setCommandsOpen] = useState(false);
+  const selectedOption = useRef<HTMLButtonElement>(null);
   const picking = useRef(false);
+  const pane = useRef<HTMLElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const statusControl = useRef<HTMLDivElement>(null);
@@ -206,8 +243,8 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const usage = view.transcript.usage;
   const contextRemaining = usage && contextLeftPercent(usage.used, usage.size);
   const config = view.transcript.configOptions?.filter((item): item is SelectConfig => item.type === "select");
-  const modelConfig = config?.find((item) => item.category === "model");
-  const effortConfig = config?.find((item) => item.category === "thought_level");
+  const modelConfig = config?.find((item) => item.category === "model" && configChoices(item).length);
+  const effortConfig = config?.find((item) => item.category === "thought_level" && configChoices(item).length);
   const modeConfig = config?.find((item) => item.category === "mode");
   const modes = !modeConfig && view.transcript.modes
     ? { ...view.transcript.modes, currentModeId: view.transcript.currentModeId ?? view.transcript.modes.currentModeId }
@@ -215,15 +252,26 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const mode = selectedConfigLabel(modeConfig) || modes?.availableModes.find(({ id }) => id === modes.currentModeId)?.name;
   const model = selectedConfigLabel(modelConfig);
   const effort = selectedConfigLabel(effortConfig);
+  const hasModelConfig = !!(modelConfig || effortConfig);
+  const settingsLabel = [model, effort].filter(Boolean).join(" ");
   const handoff = canSend ? getAcpHandoff(id) : undefined;
   const handoffKey = handoff && session?.acp?.sessionId
     ? JSON.stringify([session.acp.sessionId, session.acpConversation?.activeKey, handoff])
     : undefined;
   const authFailure = view.startupFailure?.kind === "authRequired" ? view.startupFailure : undefined;
-  const slashCommand = isAcpSlashCommand(draft, view.transcript.availableCommands);
-  const commands = canSend && draft !== dismissedCommands && draft !== "/model"
-    ? matchAcpCommands(draft, view.transcript.availableCommands)
+  const { availableCommands } = view.transcript;
+  const slashCommand = isAcpSlashCommand(draft, availableCommands);
+  const showCommands = canSend && commandsOpen && !showModelPicker;
+  const commands = showCommands
+    ? matchAcpCommands(isAcpCommandPrefix(draft) ? draft : "/", availableCommands, hasModelConfig ? t("acp.modelShortcut") : undefined)
     : [];
+  const selectedIndex = commandIndex < commands.length ? commandIndex : 0;
+  const selected = commands[selectedIndex];
+  const commandListId = id + "-acp-commands";
+
+  useLayoutEffect(() => {
+    if (active) selectedOption.current?.scrollIntoView({ block: "nearest" });
+  }, [active, selectedIndex, selected?.name, draft]);
 
   useEffect(() => {
     if (!restored) startAcp(id);
@@ -260,6 +308,25 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
 
   useLayoutEffect(() => {
     if (!active) return;
+    const container = pane.current?.closest(".pane");
+    const origin = document.activeElement;
+    const keepsFocus = ".space-navigation, [aria-modal='true'], dialog[open]";
+    if (origin?.closest(keepsFocus)) return;
+
+    // Let the click or keyboard action finish before claiming pane focus.
+    const frame = requestAnimationFrame(() => {
+      const focused = document.activeElement;
+      if (container?.contains(focused) || focused?.closest(keepsFocus)) return;
+      if (focused === origin || focused === document.body) focusActiveTerminal();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active]);
+
+  useLayoutEffect(() => {
+    if (!active) {
+      controlsOwnFocus.current = false;
+      return;
+    }
     const focused = document.activeElement;
     const ownsFocus = focused === statusControl.current || (controlsOwnFocus.current &&
       (focused === document.body || composer.current?.contains(focused)));
@@ -268,10 +335,25 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     else if (view.busy) cancel.current?.focus();
   }, [active, canSend, view.busy]);
 
-  function completeCommand(command: AvailableCommand) {
-    setDraft("/" + command.name + " ");
+  function toggleCommands() {
+    if (!draft.trim()) setDraft("/");
     setCommandIndex(0);
+    setShowModelPicker(false);
+    setCommandsOpen(!showCommands);
     input.current?.focus();
+  }
+
+  function completeCommand(command: AvailableCommand) {
+    const args = isAcpCommandPrefix(draft) ? "" : draft;
+    setDraft("/" + command.name + " " + args);
+    setCommandsOpen(false);
+    input.current?.focus();
+  }
+
+  function openModelPicker() {
+    if (isAcpCommandPrefix(draft) || draft.trim() === "/model") setDraft("");
+    setCommandsOpen(false);
+    setShowModelPicker(true);
   }
 
   async function addFiles() {
@@ -299,9 +381,8 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
       void addFiles();
       return;
     }
-    if (canSend && draft.trim() === "/model") {
-      setDraft("");
-      setShowModelPicker(true);
+    if (canSend && opensAcpModelPicker(draft, hasModelConfig, availableCommands)) {
+      openModelPicker();
       return;
     }
     const result = sendAcpPrompt(id, draft, {
@@ -310,6 +391,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     });
     if (result.ok) {
       setDraft("");
+      setCommandsOpen(false);
       setFiles([]);
       setFileError(false);
       setSkipHandoff(undefined);
@@ -321,21 +403,21 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.nativeEvent.isComposing || event.defaultPrevented) return;
-    if (event.target === input.current && commands.length) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return;
+    if (showCommands && handleDismissKey(event, () => setCommandsOpen(false))) return;
+    if (event.target === input.current && selected && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         const step = event.key === "ArrowDown" ? 1 : -1;
-        setCommandIndex((index) => (index + step + commands.length) % commands.length);
+        setCommandIndex((selectedIndex + step + commands.length) % commands.length);
         return;
       }
-      if (event.key === "Escape") {
+      if (event.key === "Enter" && selected.name === "model" && hasModelConfig) {
         event.preventDefault();
-        setDismissedCommands(draft);
+        openModelPicker();
         return;
       }
-      const selected = commands[commandIndex] ?? commands[0];
-      if (event.key === "Enter" && !event.shiftKey && ("/" + selected.name !== draft || selected.input)) {
+      if (event.key === "Tab" || (event.key === "Enter" && "/" + selected.name !== draft)) {
         event.preventDefault();
         completeCommand(selected);
         return;
@@ -354,7 +436,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   }
 
   return (
-    <section className="acp-pane" data-agent={session?.agentId ?? undefined} style={{ fontSize }}
+    <section ref={pane} className="acp-pane" data-agent={session?.agentId ?? undefined} style={{ fontSize }}
       aria-label={t("acp.conversation", { agent: agentName })} onKeyDown={onKeyDown}>
       <header className="acp-header">
         <AgentMark agentId={session?.agentId} />
@@ -372,6 +454,16 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             }))}
           />}
         </div>
+        <code className="acp-cwd" title={cwd}><bdi>{cwd}</bdi></code>
+        <div role="status" className="acp-status" data-state={status} ref={statusControl} title={statusLabel}
+          tabIndex={-1} data-acp-focus={!canSend && !view.busy && !showLaunch && !view.permission ? "" : undefined}>
+          <span className="acp-status-dot" aria-hidden="true" />
+          <span className="acp-status-symbol" data-symbol={statusSymbols[status]} aria-hidden="true" />
+          <span className="acp-status-label">{statusLabel}</span>
+        </div>
+        {contextRemaining !== undefined && <span className="acp-context">
+          {t("toolbar.contextLeftValue", { percent: Math.floor(contextRemaining) })}
+        </span>}
         <details className="acp-connection" onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
         }} onKeyDown={(event) => {
@@ -388,12 +480,6 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             <code>{cwd}</code>
           </div>
         </details>
-        <div role="status" className="acp-status" data-state={status} ref={statusControl} title={statusLabel}
-          tabIndex={-1} data-acp-focus={!canSend && !view.busy && !showLaunch && !view.permission ? "" : undefined}>
-          <span className="acp-status-dot" aria-hidden="true" />
-          <span className="acp-status-symbol" data-symbol={statusSymbols[status]} aria-hidden="true" />
-          <span className="acp-status-label">{statusLabel}</span>
-        </div>
       </header>
       <div className="acp-body">
         <div className="acp-history">
@@ -490,25 +576,17 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
               </div>}
               {showModelPicker && view.phase === "ready" && <ModelPicker
                 id={id}
-                options={[modelConfig, effortConfig, modeConfig].filter((option) => option !== undefined)}
-                modes={modes}
+                model={modelConfig}
+                effort={effortConfig}
+                active={active}
                 disabled={!canSend || view.configPending === true}
                 pending={view.configPending}
                 error={view.configError}
-                onClose={() => {
+                onClose={(restoreFocus) => {
                   setShowModelPicker(false);
-                  input.current?.focus();
+                  if (restoreFocus) input.current?.focus();
                 }}
               />}
-              {commands.length > 0 && <ul className="acp-command-list" id={id + "-acp-commands"} aria-label={t("acp.commands")}>
-                {commands.map((command, index) => <li key={command.name}>
-                  <button type="button" data-current={index === commandIndex ? "" : undefined}
-                    onClick={() => completeCommand(command)}>
-                    <code>/{command.name}{command.input?.hint && " " + command.input.hint}</code>
-                    {command.description && <span>{command.description}</span>}
-                  </button>
-                </li>)}
-              </ul>}
               {files.length > 0 && <ul className="acp-attachments" aria-label={t("acp.attachments")}>
                 {files.map((file) => <li key={file.uri}>
                   <span title={file.uri}>{file.name}</span>
@@ -517,13 +595,32 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                 </li>)}
               </ul>}
               {fileError && <div role="alert" className="acp-compose-error">{t("acp.fileError", { limit: MAX_ACP_FILES })}</div>}
+              {showCommands && (selected ? <>
+                <ul className="acp-command-list" role="listbox" id={commandListId} aria-label={t("acp.commands")}>
+                  {commands.map((command, index) => <li key={command.name} role="presentation">
+                    <button type="button" role="option" id={commandListId + "-" + index} tabIndex={-1}
+                      ref={index === selectedIndex ? selectedOption : undefined}
+                      aria-selected={index === selectedIndex} data-current={index === selectedIndex ? "" : undefined}
+                      title={command.description || undefined}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => command.name === "model" && hasModelConfig ? openModelPicker() : completeCommand(command)}>
+                      <code>/{command.name}{command.input?.hint && <em> {command.input.hint}</em>}</code>
+                      {command.description && <span className="acp-command-description">{command.description}</span>}
+                    </button>
+                  </li>)}
+                </ul>
+                <div className="acp-command-keys" id={commandListId + "-keys"}>{t("acp.commandHelp")}</div>
+              </> : <div className="acp-command-empty" role="status">{t("acp.commandEmpty")}</div>)}
               <div className="acp-compose-field">
                 <span className="acp-compose-mark" aria-hidden="true">›</span>
                 <textarea
                   data-agent-input
                   ref={input}
                   aria-label={t("acp.prompt", { agent: agentName })}
-                  aria-controls={commands.length ? id + "-acp-commands" : undefined}
+                  aria-autocomplete="list"
+                  aria-controls={selected ? commandListId : undefined}
+                  aria-activedescendant={selected ? commandListId + "-" + selectedIndex : undefined}
+                  aria-describedby={selected ? commandListId + "-keys" : undefined}
                   placeholder={t("acp.prompt", { agent: agentName })}
                   disabled={!canSend}
                   value={draft}
@@ -531,37 +628,52 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   onChange={(event) => {
                     setDraft(event.target.value);
                     setCommandIndex(0);
-                    setDismissedCommands(undefined);
+                    setCommandsOpen(isAcpCommandPrefix(event.target.value));
+                    setShowModelPicker(false);
                   }}
                 />
-                {view.busy ? <button
-                  ref={cancel}
-                  className="acp-cancel"
-                  data-acp-focus={view.permission ? undefined : ""}
-                  type="button"
-                  onClick={() => cancelAcpTurn(id)}
-                ><span aria-hidden="true">■</span> {t("acp.cancel")}</button> :
-                  <button className="acp-primary acp-send" type="submit" disabled={!canSend || view.configPending || (!draft.trim() && !files.length)}
-                    aria-label={t("acp.send")} title={t("acp.send")}>
-                    <span aria-hidden="true">↵</span>
-                  </button>}
               </div>
-              {canSend && <div className="acp-input-actions">
-                <button type="button" onClick={() => void addFiles()} title={t("acp.attachFile")} aria-label={t("acp.attachFile")}>@</button>
-                {(model || effort || mode) && <button className="acp-model" type="button" onClick={() => setShowModelPicker((shown) => !shown)}
-                  disabled={view.configPending} aria-expanded={showModelPicker} aria-label={t("acp.modelPicker")}>
-                  {[[model, effort].filter(Boolean).join(" "), mode].filter(Boolean).join(" · ")}
-                </button>}
-              </div>}
               <div className="acp-compose-footer">
-                {model && !canSend && <span className="acp-model" title={model}>{model}{effort && ` ${effort}`}</span>}
-                <code className="acp-cwd" title={cwd}><bdi>{cwd}</bdi></code>
-                {contextRemaining !== undefined && <span className="acp-context">
-                  {t("toolbar.contextLeftValue", { percent: Math.floor(contextRemaining) })}
-                </span>}
+                <div className="acp-input-actions">
+                  {canSend && <>
+                    <button type="button" onClick={toggleCommands} title={t("acp.commands")} aria-label={t("acp.commands")}
+                      aria-expanded={showCommands} aria-controls={selected ? commandListId : undefined} aria-haspopup="listbox">/</button>
+                    <button type="button" onClick={() => void addFiles()} title={t("acp.attachFile")} aria-label={t("acp.attachFile")}>@</button>
+                  </>}
+                  {view.busy ? <button
+                    ref={cancel}
+                    className="acp-cancel"
+                    data-acp-focus={view.permission ? undefined : ""}
+                    type="button"
+                    onClick={() => cancelAcpTurn(id)}
+                  ><span aria-hidden="true">■</span> {t("acp.cancel")}</button> :
+                    <button className="acp-primary acp-send" type="submit" disabled={!canSend || view.configPending || (!draft.trim() && !files.length)}
+                      aria-label={t("acp.send")} title={t("acp.send")}>
+                      <span aria-hidden="true">↵</span>
+                    </button>}
+                </div>
+                {settingsLabel && (canSend
+                  ? <button className="acp-model" type="button" title={settingsLabel}
+                    onClick={() => { setCommandsOpen(false); setShowModelPicker(!showModelPicker); }}
+                    disabled={view.configPending} aria-expanded={showModelPicker} aria-label={t("acp.modelPicker")}>
+                    {settingsLabel}
+                  </button>
+                  : <span className="acp-model" title={settingsLabel}>{settingsLabel}</span>)}
+                {(modeConfig || modes) && <select className="acp-mode" aria-label={t("acp.mode")} title={mode}
+                  value={modeConfig?.currentValue ?? modes?.currentModeId} disabled={!canSend || view.configPending}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    if (modeConfig) void setAcpSessionConfig(id, modeConfig.id, value);
+                    else void setAcpSessionMode(id, value);
+                  }}>
+                  {modeConfig
+                    ? configChoices(modeConfig).map(({ value, name }) => <option key={value} value={value}>{name}</option>)
+                    : modes?.availableModes.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                </select>}
+                {canSend && !showCommands && <span className="acp-hint">{t("acp.promptHelp")}</span>}
               </div>
-              {canSend && <div className="acp-hint">
-                {t("acp.newline")}{(modelConfig || effortConfig || modeConfig || modes) && <> · {t("acp.modelHint")}</>}
+              {!showModelPicker && view.configError && <div className="acp-compose-error" role="alert">
+                {t("acp.modelError")} {view.configError}
               </div>}
             </div>
           )}

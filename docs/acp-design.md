@@ -219,9 +219,11 @@ acp?: {
 `Pane` 依 `session.kind` 渲染 `Terminal` 或 `AcpView`；版面樹只算幾何，不受影響，ACP pane 可以和 PTY pane 放在同一個分割群組。
 
 - 對話紀錄包含使用者訊息、支援 Markdown 的 agent 回覆、可收合的思考內容，以及可展開檢視輸出或 diff 的工具卡片。
-- 輸入框以 Enter 送出、Shift+Enter 換行。一輪進行中時停用輸入框。`/` 補全只列出 agent 宣告的指令。`@` 開啟原生檔案選擇器，所選檔案以 `resource_link` 送出。
+- 輸入框以 Enter 送出、Shift+Enter 換行；IME 組字中（`isComposing` 或 keyCode 229）的 Enter 不送出。一輪進行中時停用輸入框。窗格切成 active 時，若焦點沒有停在窗格內的控制項、側欄或對話框，就聚焦輸入框（連線中先聚焦狀態提示，就緒後再移到輸入框）。
+- 輸入 `/` 或按輸入框下方的 `/` 按鈕會開啟指令清單，列出 agent 宣告的全部指令（不再限制數量，完全相符的排第一）。↑↓ 選擇、Tab 或 Enter 補全、Esc 關閉；從按鈕開啟時，原本的輸入會保留成指令參數。比對規則是純函式 `matchAcpCommands`／`isAcpCommandPrefix`（`src/acp/promptInput.ts`）。`@` 開啟原生檔案選擇器，所選檔案以 `resource_link` 送出。
 - 處理中的一輪可用 `Esc`（輸入框為空時）或 `Ctrl+C`（沒有選取文字時）送出 `session/cancel`。
-- 點選輸入框旁的設定或輸入 `/model`，可變更 adapter 提供的模型、推理強度和權限模式。只支援舊版 `modes` 的 adapter 使用 `session/set_mode`。
+- 點選輸入框下方的模型按鈕或輸入 `/model`，依序選擇模型與推理強度（清單以 ↑↓ 選擇、Enter 確認、Esc 關閉）。選定模型後重新讀取 adapter 回報的推理強度選項，有選項才進入第二步。adapter 沒有提供模型設定、但宣告了自己的 `/model` 指令時，`/model` 照常送給 adapter（`opensAcpModelPicker`）。
+- 權限模式是輸入框下方獨立的下拉選單；只支援舊版 `modes` 的 adapter 使用 `session/set_mode`。工作目錄與剩餘 context 顯示在標頭。
 - **鍵盤分層**：`isTextEntry` 將帶有 `data-agent-input` 的 ACP 輸入框視為終端輸入區，保留 `Ctrl+A` 前綴。一般文字欄位維持原生編輯快捷鍵。
 
 ## 6. 對話切換、持久化與重啟

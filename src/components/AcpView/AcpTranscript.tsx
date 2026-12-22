@@ -31,17 +31,19 @@ function blockText(block: ContentBlock): string | undefined {
   if (block.type === "resource" && "text" in block.resource) return block.resource.text;
 }
 
-function ToolEntry({ tool, sessionId }: { tool: Readonly<ToolCall>; sessionId: string }) {
+function ToolEntry({ tool, sessionId, author }: { tool: Readonly<ToolCall>; sessionId: string; author: string }) {
   const t = useT();
   const status = tool.status ?? "pending";
+  const kind = t("acp.toolKind." + (tool.kind ?? "other"));
   const title = cleanAcpText(tool.title);
+  const statusLabel = t("acp.toolStatus." + status);
   const heading = <>
     <span className="acp-tool-mark" aria-hidden="true">
       {status === "completed" ? "✓" : status === "failed" ? "×" : "›"}
     </span>
-    <span className="acp-tool-kind">{t("acp.toolKind." + (tool.kind ?? "other"))}</span>
+    <span className="acp-tool-kind">{kind}</span>
     <span className="acp-tool-title" title={title}>{title}</span>
-    <span className="acp-tool-status">{t("acp.toolStatus." + status)}</span>
+    <span className="acp-tool-status">{statusLabel}</span>
   </>;
   const files = new Map(changedFilesFromTool(tool).map((file) => [file.path, file]));
   const output = tool.content?.map((item, index) => {
@@ -65,16 +67,20 @@ function ToolEntry({ tool, sessionId }: { tool: Readonly<ToolCall>; sessionId: s
     return text && <pre key={index}>{cleanAcpText(text)}</pre>;
   });
   const raw = tool.rawOutput ?? tool.rawInput;
-  const fallback = !output?.some(Boolean) && raw != null
+  const hasOutput = output?.some(Boolean);
+  const fallback = !hasOutput && raw != null
     ? cleanAcpText(typeof raw === "string" ? raw : JSON.stringify(raw))
     : "";
-  if (!output?.some(Boolean) && !fallback) {
-    return <div className="acp-entry acp-tool" data-status={status}>
+  if (!hasOutput && !fallback) {
+    return <div className="acp-entry acp-tool" data-status={status} role="group" aria-label={author}>
       <div className="acp-tool-heading">{heading}</div>
     </div>;
   }
   return <details className="acp-entry acp-tool" data-status={status}>
-    <summary className="acp-tool-heading">{heading}</summary>
+    <summary className="acp-tool-heading" aria-label={`${author} · ${kind} ${title} · ${statusLabel}`}>
+      {heading}
+      <span className="acp-tool-disclosure" aria-hidden="true">▸</span>
+    </summary>
     <div className="acp-tool-output">{fallback ? <pre>{fallback}</pre> : output}</div>
   </details>;
 }
@@ -88,18 +94,20 @@ const Entry = memo(function Entry({ entry, agentName, startsReply, sessionId }: 
   sessionId: string;
 }) {
   const t = useT();
-  if (entry.kind === "tool") return <ToolEntry tool={entry.tool} sessionId={sessionId} />;
+  const author = cleanAcpText(entry.agent ?? agentName);
+  if (entry.kind === "tool") return <ToolEntry tool={entry.tool} sessionId={sessionId} author={author} />;
   if (entry.kind === "thought") {
     return <details className="acp-entry acp-thought">
-      <summary>{t("acp.thought")}</summary>
-      <MessageText text={entry.text} />
+      <summary aria-label={`${author} · ${t("acp.thought")}`}>{t("acp.thought")}</summary>
+      <div className="acp-thought-output"><MessageText text={entry.text} /></div>
     </details>;
   }
   const isUser = entry.kind === "user";
-  return <article className={"acp-entry acp-" + entry.kind} aria-label={isUser ? t("acp.role.user") : entry.agent ?? agentName}>
+  return <article className={"acp-entry acp-" + entry.kind} data-reply-start={startsReply || undefined}
+    aria-label={isUser ? t("acp.role.user") : author}>
     <span className="acp-message-mark" aria-hidden="true">{isUser ? "›" : startsReply ? "•" : ""}</span>
     <div className="acp-message-body">
-      {startsReply && entry.agent && <div className="acp-message-agent">{cleanAcpText(entry.agent)}</div>}
+      {startsReply && entry.agent && <div className="acp-message-agent">{author}</div>}
       {isUser ? <div className="acp-plain">{cleanAcpText(entry.text)}</div> : <MessageText text={entry.text} />}
       {entry.fileNames?.map((name, index) => <pre key={"archived-file-" + index}>{name}</pre>)}
       {entry.attachments.map((block, index) => {
@@ -115,15 +123,12 @@ export const TranscriptEntries = memo(function TranscriptEntries({ entries, agen
   agentName: string;
   sessionId: string;
 }) {
-  let replied = false;
-  let agent: string | undefined;
+  let previousReply: TranscriptEntry | undefined;
   return entries.map((entry, index) => {
-    if (entry.kind === "user") replied = false;
-    const startsReply = entry.kind === "agent" && (!replied || agent !== entry.agent);
-    if (startsReply) {
-      replied = true;
-      agent = entry.agent;
-    }
+    if (entry.kind === "user") previousReply = undefined;
+    const startsReply = entry.kind === "agent" && (!previousReply ||
+      previousReply.agent !== entry.agent || previousReply.peerKey !== entry.peerKey);
+    if (entry.kind === "agent") previousReply = entry;
     return <Entry key={entry.kind === "tool" && !entry.archived ? "tool:" + entry.tool.toolCallId : index}
       entry={entry} agentName={agentName} startsReply={startsReply} sessionId={sessionId} />;
   });

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { acpFileLink, isAcpSlashCommand, matchAcpCommands } from "../src/acp/promptInput.ts";
+import {
+  acpFileLink, isAcpCommandPrefix, isAcpSlashCommand, matchAcpCommands, opensAcpModelPicker,
+} from "../src/acp/promptInput.ts";
 
 test("ACP file links escape reserved characters and preserve native paths", () => {
   assert.deepEqual(acpFileLink("/repo/a #?\\b.txt"), {
@@ -11,14 +13,41 @@ test("ACP file links escape reserved characters and preserve native paths", () =
   assert.equal(acpFileLink("repo/relative.txt"), undefined);
 });
 
-test("ACP slash completion uses agent prefixes and preserves the local model shortcut", () => {
+test("ACP slash completion lists every agent command once and prioritizes an exact name", () => {
+  const commands = Array.from({ length: 20 }, (_, index) => ({ name: "task" + index, description: "" }));
+  const reversed = commands.slice().reverse();
+  assert.deepEqual(matchAcpCommands("/", [...reversed, reversed[0]]), reversed);
+  assert.equal(matchAcpCommands("/task1", reversed)[0].name, "task1");
+  assert.deepEqual(matchAcpCommands("/missing", commands), []);
+  assert.deepEqual(matchAcpCommands("/", []), []);
+});
+
+test("ACP slash completion uses agent prefixes and stops at arguments or paths", () => {
   const review = { name: "review", description: "Review", input: { hint: "path" } };
-  const commands = [review, { name: "model", description: "Agent model" }, { name: "new task", description: "" }];
+  const commands = [review, { name: "new task", description: "" }, { name: "a/b", description: "" }];
   assert.deepEqual(matchAcpCommands("/", commands), [review]);
   assert.deepEqual(matchAcpCommands("/RE", commands), [review]);
   assert.deepEqual(matchAcpCommands("/review file", commands), []);
+  assert.equal(isAcpCommandPrefix("/review "), false);
+  assert.equal(isAcpCommandPrefix("/review/spec.txt"), false);
+  assert.equal(isAcpCommandPrefix(""), false);
+  assert.equal(isAcpCommandPrefix("Use /review"), false);
   assert.equal(isAcpSlashCommand("/review file", commands), true);
   assert.equal(isAcpSlashCommand("Use /review", commands), false);
   assert.equal(isAcpSlashCommand("/review/spec.txt", commands), false);
   assert.equal(isAcpSlashCommand("/review-other", commands), false);
+});
+
+test("ACP shows the local model shortcut only with settings and keeps advertised arguments", () => {
+  const model = { name: "model", description: "Agent model", input: { hint: "name" } };
+  assert.deepEqual(matchAcpCommands("/mo", [], "Settings"), [{ name: "model", description: "Settings" }]);
+  assert.deepEqual(matchAcpCommands("/x", [], "Settings"), []);
+  assert.deepEqual(matchAcpCommands("/", [model], "Settings"), [{ ...model, description: "Settings" }]);
+  assert.deepEqual(matchAcpCommands("/", [model]), [model]);
+  assert.equal(opensAcpModelPicker("/model ", true, [model]), true);
+  assert.equal(opensAcpModelPicker("/model", false, [model]), false);
+  assert.equal(opensAcpModelPicker("/model", false, []), true);
+  assert.equal(opensAcpModelPicker("/model fast", true, [model]), false);
+  assert.equal(isAcpSlashCommand("/model fast", [model]), true);
+  assert.equal(isAcpSlashCommand("/model fast", []), false);
 });
