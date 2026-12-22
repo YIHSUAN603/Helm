@@ -8,8 +8,12 @@ import {
   reconcileSnapshot,
   sessionsPersistEqual,
   snapshotFieldsEqual,
+  toArchivedSession,
+  addArchived,
+  ARCHIVE_CAP,
   type ProjectableSession,
   type SessionSnapshot,
+  type SnapshotArchivedSession,
 } from "../src/store/sessionSnapshotSchema.ts";
 import {
   collectSessionIds,
@@ -845,6 +849,136 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
   );
   check("note 改變 → 不等", !snapshotFieldsEqual(sess("s1", { note: "a" }), sess("s1", { note: "b" })));
   check("釘選改變 → 不等", !snapshotFieldsEqual(sess("s1"), sess("s1", { briefPinned: true })));
+}
+
+// ---- 釘選與封存：向後相容（不 bump version）----
+{
+  // 舊版（加入釘選／封存之前）寫出的快照：沒有 pinned、沒有 archived。
+  const legacy = {
+    version: 1,
+    savedAt: 5,
+    activeId: "old-1",
+    sessions: [
+      {
+        id: "old-1",
+        title: "Claude",
+        status: "busy",
+        createdAt: 10,
+        workspaceId: "default",
+        cwd: "C:/repo",
+        agentId: "claude-code",
+        agentLabel: "Claude Code",
+        lastLaunchCommand: "claude",
+        agentRunning: true,
+        agentSessionIds: ["sid-1"],
+      },
+      { id: "old-2", title: "Shell", status: "idle", createdAt: 11, workspaceId: "default", agentId: null },
+    ],
+    groups: [],
+    emptyWorkspaceId: null,
+    sidebarHidden: false,
+    zoomedId: null,
+  };
+  check("新程式仍是 version 1", SNAPSHOT_VERSION === 1);
+  const read = normalizeSnapshot(JSON.parse(JSON.stringify(legacy)));
+  check("舊格式快照照常讀進來", read !== null && read.sessions.length === 2);
+  check("舊格式沒有 archived 欄位 → 沒有封存", read?.archived === undefined);
+  check("舊格式的 session 沒有釘選", read?.sessions.every((x) => x.pinned === undefined) === true);
+  check(
+    "舊格式的 agent 身分完整保留",
+    read?.sessions[0].agentRunning === true && deep(read?.sessions[0].agentSessionIds, ["sid-1"]),
+  );
+  const reconciledLegacy = read && reconcileSnapshot(read, ["default"]);
+  check("reconcile 舊格式 → archived 為空陣列", deep(reconciledLegacy?.archived, []));
+
+  // 新格式 round-trip：釘選 + 封存（含 ACP）。
+  const archivedPty = toArchivedSession(
+    sess("gone-pty", {
+      title: "Old agent",
+      cwd: "C:/proj",
+      agentId: "claude-code",
+      agentLabel: "Claude Code",
+      agentSessionIds: ["sid-a", "sid-b"],
+      launchCommand: "claude --model x",
+      agentRunning: true,
+      pinned: true,
+      workspaceId: "ws2",
+    }),
+    undefined,
+    2000,
+  );
+  const archivedAcp = toArchivedSession(
+    sess("gone-acp", {
+      kind: "acp",
+      acp: { command: "adapter", args: ["--acp"], sessionId: "adapter-session-9" },
+      agentId: "claude-code",
+    }),
+    undefined,
+    1000,
+  );
+  check("封存紀錄不帶釘選與 agentRunning", archivedPty.pinned === undefined && archivedPty.agentRunning === undefined);
+  check("封存紀錄保留 agent session id 與啟動指令",
+    deep(archivedPty.agentSessionIds, ["sid-a", "sid-b"]) && archivedPty.lastLaunchCommand === "claude --model x");
+  check("ACP 封存保留 launch spec 與最後的 adapter session id",
+    archivedAcp.kind === "acp" && archivedAcp.acp?.sessionId === "adapter-session-9" && archivedAcp.acp?.command === "adapter");
+
+  const current = projectSnapshot({
+    sessions: [sess("live", { pinned: true }), sess("plain")],
+    trees: {},
+    activeId: "live",
+    savedAt: 9,
+    archived: [archivedPty, archivedAcp],
+  });
+  const back = normalizeSnapshot(JSON.parse(JSON.stringify(current)));
+  check("釘選 round-trip", back?.sessions[0].pinned === true && back?.sessions[1].pinned === undefined);
+  check("封存 round-trip（含順序）", deep(back?.archived, [archivedPty, archivedAcp]));
+  const reconciled = back && reconcileSnapshot(back, ["default", "ws2"]);
+  check("reconcile 保留封存", deep(reconciled?.archived, [archivedPty, archivedAcp]));
+  const remapped = back && reconcileSnapshot(back, ["default"]);
+  check("封存項目的 workspace 不在了 → 歸預設", remapped?.archived[0].workspaceId === "default");
+  check("沒有封存時不寫 archived 欄位",
+    projectSnapshot({ sessions: [sess("a")], trees: {}, activeId: "a", savedAt: 1 }).archived === undefined);
+
+  // 還原出來的 session 封存時，lastLaunchCommand 走 carried（原始指令），
+  // 不是還原時合成的接續指令。
+  const restoredArchive = toArchivedSession(
+    sess("r", { restored: true, launchCommand: "claude --resume sid", agentId: "claude-code" }),
+    "claude",
+    3,
+  );
+  check("還原過的 session 封存時保留原始啟動指令", restoredArchive.lastLaunchCommand === "claude");
+
+  // 壞掉或衝突的封存項目只丟該筆。
+  const dirty = normalizeSnapshot({
+    version: 1,
+    activeId: null,
+    sessions: [{ id: "live", title: "x", status: "idle", createdAt: 1, workspaceId: "default", agentId: null }],
+    groups: [],
+    archived: [
+      { ...archivedPty, archivedAt: "yesterday" },
+      { ...archivedAcp, id: "live" },
+      archivedAcp,
+      archivedAcp,
+      "junk",
+    ],
+  });
+  check("封存：壞的、與現存 session 撞 id 的、重複的都丟掉", deep(dirty?.archived?.map((a) => a.id), ["gone-acp"]));
+  check("封存欄位壞掉不影響 session", dirty?.sessions.length === 1);
+
+  // 上限 50：超過時丟最舊的。
+  let list: SnapshotArchivedSession[] = [];
+  for (let i = 0; i < ARCHIVE_CAP + 3; i += 1) {
+    list = addArchived(list, { ...archivedAcp, id: `a${i}`, archivedAt: i });
+  }
+  check("封存上限 50", list.length === ARCHIVE_CAP);
+  check("新的在最前面、最舊的被丟掉", list[0].id === `a${ARCHIVE_CAP + 2}` && !list.some((a) => a.id === "a0"));
+  const capped = normalizeSnapshot({
+    version: 1, activeId: null, sessions: [], groups: [],
+    archived: Array.from({ length: ARCHIVE_CAP + 5 }, (_, i) => ({ ...archivedAcp, id: `n${i}`, archivedAt: i })),
+  });
+  check("讀檔時也套用上限（留最新）", capped?.archived?.length === ARCHIVE_CAP && capped.archived[0].id === `n${ARCHIVE_CAP + 4}`);
+
+  check("釘選改變 → 欄位不等（會排寫檔）", !snapshotFieldsEqual(sess("s1"), sess("s1", { pinned: true })));
 }
 
 console.log(`\nsession-snapshot: ${passed} checks passed`);

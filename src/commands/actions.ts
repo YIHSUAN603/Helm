@@ -18,11 +18,11 @@ import { resolveResumePlan, type ResumePlan } from "../agents/resume";
 import { groupTreeOf, useLayoutStore } from "../store/layout";
 import { useWorkspaceStore, expandWorkspace } from "../store/workspaces";
 import { findWorkspaceByFolder, workspaceNameForFolder } from "../store/launchFolder";
-import { activeAgentIdFor } from "../store/sidebarProjection";
+import { projectSidebarSessions } from "../store/sidebarProjection";
+import { sectionOf, sectionOrderIds, sessionListSections } from "../store/sessionListSections";
+import { archiveRecordFor, sessionFromArchived } from "../store/sessionSnapshot";
 import {
   DEFAULT_WORKSPACE_ID,
-  clusterBySplitGroup,
-  flattenGroupedIds,
   groupSessions,
   pendingApprovalsInWorkspace,
   recipeStartup,
@@ -226,33 +226,41 @@ export function splitActivePane(dir: SplitDir, launcher?: AgentLauncher): void {
   if (activeId) splitPane(activeId, dir, launcher);
 }
 
-/** Session ids in sidebar visual order (grouped by workspace, then split-group cluster). */
+/**
+ * Session ids in sidebar visual order: workspace order, then the same sections
+ * the list renders (pinned first, then agent categories, split clusters kept
+ * together) — sessionListSections is the single definition both sides use.
+ * The sidebar filter deliberately does not apply here: session cycling and
+ * fleet jumps stay global.
+ */
 function sessionIdsInSidebarOrder(): string[] {
   const { workspaces } = useWorkspaceStore.getState();
-  const { sessions } = useSessionStore.getState();
+  // 與側欄同一個投影（同一個 store 陣列參照 → 直接命中側欄的快取）。
+  const sessions = projectSidebarSessions(useSessionStore.getState().sessions);
   const { trees } = useLayoutStore.getState();
   const groupIdOf = (id: string) => findTreeBySession(trees, id);
-  const groups = groupSessions(workspaces, sessions).map((g) => ({
-    workspace: g.workspace,
-    sessions: clusterBySplitGroup(g.sessions, groupIdOf).map((c) => c.session),
-  }));
-  return flattenGroupedIds(groups);
+  return groupSessions(workspaces, sessions).flatMap((g) =>
+    sectionOrderIds(sessionListSections(g.sessions, groupIdOf)));
 }
 
 /**
- * Reorder within the focused session's visible category.
+ * Reorder within the focused session's visible section (the pinned section or
+ * its agent category). At the section's end the move clamps.
  */
 export function moveSessionInSidebar(sessionId: string, delta: 1 | -1): void {
   const { sessions, reorderSession } = useSessionStore.getState();
   const session = sessions.find((s) => s.id === sessionId);
   if (!session) return;
-  const categoryId = activeAgentIdFor(session);
   const { trees } = useLayoutStore.getState();
   const groupIdOf = (id: string) => findTreeBySession(trees, id);
-  const rows: OrderRow[] = clusterBySplitGroup(
-    sessionsInWorkspace(sessions, session.workspaceId).filter((s) => activeAgentIdFor(s) === categoryId),
+  const section = sectionOf(sessionListSections(
+    projectSidebarSessions(sessions).filter((s) => s.workspaceId === session.workspaceId),
     groupIdOf,
-  ).map(({ session: s, cluster }) => ({ id: s.id, groupId: cluster.groupId }));
+  ), sessionId);
+  if (!section) return;
+  // 區段是全域陣列的子序列，所以「插在區段內某列之前」或「workspace 最後面」
+  // （beforeIdAt 在區段尾端回 null）都只改變這個區段內的相對順序。
+  const rows: OrderRow[] = section.rows.map(({ session: s, cluster }) => ({ id: s.id, groupId: cluster.groupId }));
   const i = rows.findIndex((r) => r.id === sessionId);
   if (i < 0) return;
   const at = stepInsertIndex(rows, i, delta);
@@ -281,6 +289,54 @@ export function cycleSession(step: 1 | -1): void {
 export function switchToSessionIndex(index: number): void {
   const id = sessionIdsInSidebarOrder()[index];
   if (id) activateSession(id);
+}
+
+/** 切換側欄釘選（分割群組整塊切換，見 sessions.ts 的 togglePinned）。 */
+export function toggleSessionPinned(sessionId: string): void {
+  useSessionStore.getState().togglePinned(sessionId);
+}
+
+/**
+ * 封存：記下接續所需的 durable 欄位，然後走一般的關閉流程 —— 分割群組的移出、
+ * active 交棒、執行期狀態清理都和關閉 pane 完全相同。PTY 隨 Terminal unmount
+ * 被 kill（unmount 不經過 onExit，所以不會觸發 markInterrupted），ACP 由
+ * closeSession 的 stopAcp 結束；之後它不在 sessions 裡，通知、狀態推導與停滯
+ * 偵測都碰不到它。
+ */
+export function archiveSession(sessionId: string): void {
+  const store = useSessionStore.getState();
+  const session = store.sessions.find((s) => s.id === sessionId);
+  if (!session) return;
+  store.addArchived(archiveRecordFor(session, Date.now()));
+  store.closeSession(sessionId);
+}
+
+/**
+ * 接續已封存的 session：以新的 session id 與全新 PTY 重建，放回原 workspace
+ * 的最後面（workspace 已刪除時落到預設 workspace）。接續指令的規則見
+ * sessionFromArchived。回傳新 session id；找不到該筆封存時回 null。
+ */
+export function unarchiveSession(archivedId: string): string | null {
+  const store = useSessionStore.getState();
+  const entry = store.archived.find((a) => a.id === archivedId);
+  if (!entry) return null;
+  const known = useWorkspaceStore.getState().workspaces.some((w) => w.id === entry.workspaceId);
+  const workspaceId = known ? entry.workspaceId : DEFAULT_WORKSPACE_ID;
+  // 新 id 而非沿用舊 id：helm-ctl 的 influence／lineage 等執行期記帳是以
+  // session id 為 key、關閉後刻意保留的，沿用舊 id 會讓新 pane 繼承上一輪的紀錄。
+  const session = sessionFromArchived(entry, crypto.randomUUID(), workspaceId);
+  store.removeArchived(archivedId);
+  store.appendSession(session);
+  // 同還原：資料夾不在時側欄劃掉路徑，Terminal 自己會退回家目錄並跳過指令。
+  if (session.cwd) useFolderStatusStore.getState().probe(session.cwd);
+  expandWorkspace(workspaceId);
+  requestAnimationFrame(() => focusActiveTerminal());
+  return session.id;
+}
+
+/** 永久刪除一筆封存。 */
+export function deleteArchivedSession(archivedId: string): void {
+  useSessionStore.getState().removeArchived(archivedId);
 }
 
 /** Create a workspace, open a fresh session in it, and return the workspace id. */

@@ -7,6 +7,10 @@ import { findTreeBySession, siblingFirstSession } from "./layoutTree";
 import { resolveFocusedWorkspace, splitRunIds } from "./workspaceGroups";
 import { moveSessionOrder } from "./sidebarOrder";
 import {
+  addArchived as addArchivedEntry,
+  type SnapshotArchivedSession,
+} from "./sessionSnapshotSchema";
+import {
   clearNotifyDedupe,
   detectAgentEvent,
   isBusyState,
@@ -83,6 +87,9 @@ export interface Session {
   note?: string;
   // 提醒卡釘選：卡片收起時仍在 pane 右上角留一行摘要。durable。
   briefPinned?: boolean;
+  // 側欄釘選：固定排在所屬 workspace 的最上面。分割群組任一成員釘選即整塊
+  // 視為釘選（見 sessionListSections.ts）。durable，會寫進快照。
+  pinned?: boolean;
   // agent 這一回合最後的回覆（Stop hook）。本次執行的觀測值，不持久化。
   lastReply?: { text: string; at: number };
   // 這個 pane 是重啟後從快照重建的：畫面是上次的記錄，PTY 是新開的。
@@ -104,6 +111,11 @@ interface SessionState {
   sessions: Session[];
   activeId: string | null;
   emptyWorkspaceId: string | null;
+  /**
+   * 已封存的 session（新到舊，上限 ARCHIVE_CAP）。它們沒有 PTY、不在 sessions
+   * 裡，所以通知、狀態推導、停滯偵測都碰不到它們；只會寫進快照。
+   */
+  archived: SnapshotArchivedSession[];
   selectWorkspace: (id: string) => void;
   // 方案速率限制剩餘（Claude Code Pro/Max，來自 statusline rate_limits）。
   // 帳號級、跨 session 同一份，故存全 app 最新值而非掛在個別 session 上。
@@ -139,6 +151,19 @@ interface SessionState {
     beforeId: string | null,
   ) => void;
   setActive: (id: string) => void;
+  /**
+   * 切換側欄釘選。分割群組整塊切換：群組任一成員已釘選就整塊取消，否則整塊
+   * 釘選 —— 和 sessionListSections 的「任一成員釘選即整塊釘選」互為表裡。
+   */
+  togglePinned: (id: string) => void;
+  /** 加入一筆封存（取代同 id 的舊紀錄並套用上限）。 */
+  addArchived: (entry: SnapshotArchivedSession) => void;
+  /** 移除一筆封存（接續或永久刪除）。 */
+  removeArchived: (id: string) => void;
+  /** 啟動時從快照放回封存清單。 */
+  setArchived: (archived: SnapshotArchivedSession[]) => void;
+  /** 把已組好的 session 接到全域陣列最後面（＝所屬 workspace 的最後面）並設為 active。 */
+  appendSession: (session: Session) => void;
   setTitle: (id: string, title: string) => void;
   /** Explicit user rename; an empty name unlocks the automatic title again. */
   renameSession: (id: string, title: string) => void;
@@ -323,6 +348,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   sessions: [],
   activeId: null,
   emptyWorkspaceId: null,
+  archived: [],
 
   selectWorkspace: (id) => {
     const { sessions, activeId, emptyWorkspaceId, setActive } = get();
@@ -434,6 +460,39 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((s) => ({
       sessions: moveSessionOrder(s.sessions, ids, targetWorkspaceId, beforeId),
     }));
+  },
+
+  togglePinned: (id) => {
+    const { sessions } = get();
+    const target = sessions.find((s) => s.id === id);
+    if (!target) return;
+    const { trees } = useLayoutStore.getState();
+    const ids = new Set(splitRunIds(
+      sessions.filter((s) => s.workspaceId === target.workspaceId),
+      id,
+      (sessionId) => findTreeBySession(trees, sessionId),
+    ));
+    const pinned = !sessions.some((s) => ids.has(s.id) && s.pinned);
+    initialSessionTracker.markUsed(id);
+    set((s) => ({
+      sessions: s.sessions.map((x) => (ids.has(x.id) ? { ...x, pinned: pinned || undefined } : x)),
+    }));
+  },
+
+  addArchived: (entry) => set((s) => ({ archived: addArchivedEntry(s.archived, entry) })),
+
+  removeArchived: (id) => {
+    if (!get().archived.some((a) => a.id === id)) return;
+    set((s) => ({ archived: s.archived.filter((a) => a.id !== id) }));
+  },
+
+  setArchived: (archived) => set({ archived }),
+
+  appendSession: (session) => {
+    initialSessionTracker.invalidateWorkspace(session.workspaceId);
+    set((s) => ({ sessions: [...s.sessions, session] }));
+    // 走 setActive：zoom 清除與 done 已讀的規則和點選側欄一致。
+    get().setActive(session.id);
   },
 
   setActive: (id) => {

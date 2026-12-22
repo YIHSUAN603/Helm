@@ -2,11 +2,13 @@ import { useMemo, useRef, type KeyboardEvent } from "react";
 import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
 import { projectSidebarSessions } from "../../store/sidebarProjection";
 import { useWorkspaceStore } from "../../store/workspaces";
+import { groupSessions, DEFAULT_WORKSPACE_ID } from "../../store/workspaceGroups";
 import {
-  groupSessions,
-  clusterBySplitGroup,
-  DEFAULT_WORKSPACE_ID,
-} from "../../store/workspaceGroups";
+  filterSections,
+  needsAttention,
+  sessionListSections,
+  SESSION_FILTERS,
+} from "../../store/sessionListSections";
 import { useLayoutStore } from "../../store/layout";
 import { findTreeBySession } from "../../store/layoutTree";
 import { useUiStore } from "../../store/ui";
@@ -22,6 +24,7 @@ import { SpaceNavigation, type SpaceNavigationHandle } from "./SpaceNavigation";
 import { SidebarDragProvider, useSidebarDragContext } from "./dragContext";
 import { SidebarResizer } from "./SidebarResizer";
 import { SessionPeek } from "./SessionPeek";
+import { ArchivedSection } from "./ArchivedSection";
 import { useSettingsStore } from "../../store/settings";
 import { useT } from "../../i18n";
 import "./SessionSidebar.css";
@@ -59,6 +62,8 @@ function SessionSidebarBody() {
   const setSidebarHidden = useUiStore((s) => s.setSidebarHidden);
   const shortcutsOpen = useUiStore((s) => s.shortcutsOpen);
   const sidebarWidth = useSettingsStore((s) => s.sidebarWidth);
+  const filter = useSettingsStore((s) => s.sessionFilter);
+  const setFilter = useSettingsStore((s) => s.setSessionFilter);
   const listRef = useRef<HTMLDivElement>(null);
   const navigation = useRef<SpaceNavigationHandle>(null);
   const { rootRef: asideRef } = useSidebarDragContext();
@@ -67,9 +72,16 @@ function SessionSidebarBody() {
     return groupSessions(workspaces, sessions);
   }, [workspaces, sessions]);
   const selected = groups.find((group) => group.workspace.id === selectedId) ?? groups[0];
-  const rows = useMemo(() => selected
-    ? clusterBySplitGroup(selected.sessions, (id) => findTreeBySession(trees, id))
-    : [], [selected, trees]);
+  // 篩選只影響「看得到哪些列」；排序與切換順序一律以完整的區段為準
+  // （sessionIdsInSidebarOrder 走同一個 sessionListSections）。
+  const sections = useMemo(() => {
+    if (!selected) return [];
+    const all = sessionListSections(selected.sessions, (id) => findTreeBySession(trees, id));
+    return filter === "attention" ? filterSections(all, needsAttention) : all;
+  }, [selected, trees, filter]);
+  const rows = useMemo(() => sections.flatMap((section) => section.rows), [sections]);
+  // 「只看目前 Space」收起 Space 導覽，只留目前 Space 的標題與清單。
+  const showNavigation = filter !== "workspace";
 
   const deleteSpace = (id: string) => {
     const neighbor = navigation.current?.adjacentSpace(id) ?? DEFAULT_WORKSPACE_ID;
@@ -140,13 +152,31 @@ function SessionSidebarBody() {
           </div>
         </div>
 
-        <SpaceNavigation
-          ref={navigation}
-          groups={groups}
-          selectedId={selectedId}
-          onSelect={selectWorkspace}
-          onSelectSession={activateSession}
-        />
+        <div className="sidebar-filter" role="group" aria-label={t("sidebar.filter")}>
+          {SESSION_FILTERS.map((option) => (
+            <button
+              key={option}
+              type="button"
+              className="sidebar-filter-option"
+              data-filter={option}
+              aria-pressed={filter === option}
+              onClick={() => setFilter(option)}
+            >
+              {t(`sidebar.filter.${option}`)}
+            </button>
+          ))}
+        </div>
+
+        {showNavigation && (
+          <SpaceNavigation
+            ref={navigation}
+            groups={groups}
+            selectedId={selectedId}
+            onSelect={selectWorkspace}
+            onSelectSession={activateSession}
+            attentionOnly={filter === "attention"}
+          />
+        )}
         {selected && (
           <CurrentSpaceHeader
             key={selected.workspace.id}
@@ -161,11 +191,17 @@ function SessionSidebarBody() {
             <WorkspaceGroup
               key={selected.workspace.id}
               workspace={selected.workspace}
-              sessions={rows}
+              sections={sections}
               activeId={activeId}
               listRef={listRef}
+              reorderable={filter !== "attention"}
+              regionEntry={!showNavigation}
             />
           )}
+          {selected && filter === "attention" && rows.length === 0 && (
+            <p className="sidebar-filter-empty">{t("sidebar.filterEmpty")}</p>
+          )}
+          {selected && filter !== "attention" && <ArchivedSection workspaceId={selected.workspace.id} />}
         </div>
 
         <div className="sidebar-footer">

@@ -344,6 +344,8 @@ Use Ctrl+A g to reach the sidebar. Rename fields keep their text editing shortcu
 | `c` | New terminal in this Space |
 | `w` | New empty Space |
 | `f` | Choose a folder and open a terminal |
+| `p` | Pin or unpin the terminal (a split group moves as a whole) |
+| `e` | Archive the terminal (ends its process; resume from Archived) |
 | `Delete · Backspace · x` | Close terminal (asks first) |
 | `Esc` | Back to the terminal |
 | `Enter · Space` | Select the focused Space, toggle the idle group, or open the focused terminal |

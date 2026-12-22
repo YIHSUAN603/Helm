@@ -14,7 +14,9 @@ export type SidebarShortcut =
   | "request-delete"
   | "focus-terminal"
   | "move-up"
-  | "move-down";
+  | "move-down"
+  | "toggle-pin"
+  | "archive";
 
 export interface SidebarBinding {
   /** e.key values that trigger the action; keys[0] is the canonical label. */
@@ -36,7 +38,10 @@ export interface SidebarBinding {
  * Letters are aligned with the global layer on purpose: `c`/`w`/`x`/`r` mean the
  * same thing here as after the Ctrl+A prefix. `f` (folder) and `g`/`G` (list
  * navigation, handled by listNav) are region-local vocabulary and deliberately
- * differ from the global `Ctrl+A f`/`Ctrl+A g`.
+ * differ from the global `Ctrl+A f`/`Ctrl+A g`. `p`（釘選）與 `e`（封存）同樣是
+ * 側欄自己的詞彙，和 `Ctrl+A p`（上一個 session）無關。封存刻意不用 `a`：它曾是
+ * 新增 session 的舊鍵，肌肉記憶按下去會變成結束一個 PTY（見 sidebar-keymap 測試
+ * 的 legacy 檢查）；`e` 是 Gmail 的封存鍵。
  */
 export const SIDEBAR_TABLE: SidebarBinding[] = [
   // Shift+k reports key "K" *and* shiftKey, so one entry covers both gestures.
@@ -57,6 +62,8 @@ export const SIDEBAR_TABLE: SidebarBinding[] = [
   { keys: ["c"], action: "new-session", titleKey: "shortcut.sidebar.newSession" },
   { keys: ["w"], action: "new-workspace", titleKey: "shortcut.sidebar.newWorkspace" },
   { keys: ["f"], action: "choose-folder", titleKey: "shortcut.sidebar.chooseFolder" },
+  { keys: ["p"], action: "toggle-pin", titleKey: "shortcut.sidebar.togglePin" },
+  { keys: ["e"], action: "archive", titleKey: "shortcut.sidebar.archive" },
   {
     keys: ["Delete", "Backspace", "x"],
     action: "request-delete",

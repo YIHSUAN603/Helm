@@ -1,4 +1,4 @@
-// One session row: status dot, title, close button.
+// One session row: status dot, title, pin / archive / close buttons.
 // Draggable to reorder within its own workspace -- via pointer events, not
 // HTML5 DnD, because Tauri's native drop handler swallows in-page drags on
 // Windows (the full reasoning is at the top of dragContext.tsx).
@@ -14,9 +14,11 @@ import { statusDotClass } from "../../store/fleet";
 import type { SplitClusterInfo } from "../../store/workspaceGroups";
 import {
   activateSession,
+  archiveSession,
   moveSessionInSidebar,
   newSession,
   newEmptyWorkspace,
+  toggleSessionPinned,
 } from "../../commands/actions";
 import { focusActiveTerminal, focusRegion } from "../../focus/focusUtils";
 import { chooseWorkspaceFolder } from "../../commands/workspaceFolder";
@@ -33,6 +35,12 @@ interface SessionItemProps {
   clusterGroupId: string | null;
   isActive: boolean;
   tabStop: boolean;
+  /** 側欄的 region entry（Space 導覽被篩選隱藏時才會是某一列）。 */
+  regionEntry: boolean;
+  /** 這一列在釘選區（分割群組整塊釘選時，未自行釘選的成員也算）。 */
+  pinned: boolean;
+  /** 篩選掉部分列時為 false：拖曳與 Shift+↑/↓ 排序都停用。 */
+  reorderable: boolean;
   listRef: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -42,6 +50,9 @@ export const SessionItem = memo(function SessionItem({
   clusterGroupId,
   isActive,
   tabStop,
+  regionEntry,
+  pinned,
+  reorderable,
   listRef,
 }: SessionItemProps) {
   const t = useT();
@@ -99,6 +110,28 @@ export const SessionItem = memo(function SessionItem({
 
   const requestClose = () => setPendingAction({ kind: "close-session", id: s.id });
 
+  // 釘選會把列搬到另一個區段：React 在不同區段之間不會搬移 DOM 節點，而是
+  // 重新掛載這一列，焦點因此掉到 body。重新掛載後依 session id 找回同一列。
+  const togglePin = (row: HTMLElement | null) => {
+    const hadFocus = row !== null && row === document.activeElement;
+    toggleSessionPinned(s.id);
+    requestAnimationFrame(() => {
+      const next = listRef.current?.querySelector<HTMLElement>(
+        `${SESSION_ROW_SELECTOR}[data-session-id="${CSS.escape(s.id)}"]`,
+      );
+      if (hadFocus) next?.focus();
+      next?.scrollIntoView({ block: "nearest" });
+    });
+  };
+
+  // 封存不需要確認：它可以從「已封存」區接續回來，和關閉不同。
+  const archive = (row: HTMLElement | null) => {
+    const items = [...(listRef.current?.querySelectorAll<HTMLElement>(SESSION_ROW_SELECTOR) ?? [])];
+    const index = row ? items.indexOf(row) : -1;
+    archiveSession(s.id);
+    focusAfterRemoval(Math.max(index, 0));
+  };
+
   // `row` is the focused/clicked session row — used to keep roving focus on the
   // same list position after the row disappears.
   const confirmClose = (row: HTMLElement | null) => {
@@ -134,8 +167,10 @@ export const SessionItem = memo(function SessionItem({
       else if (action === "choose-folder") void chooseFolder();
       else if (action === "request-delete") requestClose();
       else if (action === "focus-terminal") focusActiveTerminal();
-      else if (action === "move-up") moveRow(e.currentTarget, -1);
-      else if (action === "move-down") moveRow(e.currentTarget, 1);
+      else if (action === "toggle-pin") togglePin(e.currentTarget);
+      else if (action === "archive") archive(e.currentTarget);
+      else if (action === "move-up" && reorderable) moveRow(e.currentTarget, -1);
+      else if (action === "move-down" && reorderable) moveRow(e.currentTarget, 1);
     }
   };
 
@@ -153,6 +188,8 @@ export const SessionItem = memo(function SessionItem({
       className={`session-item ${isActive ? "active" : ""}`}
       role="button"
       tabIndex={tabStop ? 0 : -1}
+      data-region-entry={regionEntry ? "true" : undefined}
+      data-pinned={pinned || undefined}
       data-session-id={s.id}
       data-cluster-pos={clusterPos}
       data-cluster-group={clusterGroupId ?? undefined}
@@ -160,7 +197,7 @@ export const SessionItem = memo(function SessionItem({
       onPointerDown={(e) => {
         // The source workspace rides along so a group can refuse a session
         // from elsewhere: dragging only reorders within one workspace.
-        if (!renaming && !confirming) startDrag("session", s.id, s.workspaceId, e);
+        if (reorderable && !renaming && !confirming) startDrag("session", s.id, s.workspaceId, e);
       }}
       // Rename starts on the second mousedown, not on dblclick: WebKitGTK used
       // to hand the gesture to the HTML5 drag machinery, so dblclick never
@@ -233,6 +270,47 @@ export const SessionItem = memo(function SessionItem({
               {acpStatus}
             </span>
           )}
+        </>
+      )}
+      {!confirming && !renaming && (
+        <>
+          <button
+            className="icon-btn session-pin"
+            title={t(pinned ? "sidebar.unpin" : "sidebar.pin")}
+            aria-label={t(pinned ? "sidebar.unpin" : "sidebar.pin")}
+            aria-pressed={pinned}
+            tabIndex={-1}
+            onClick={(e) => {
+              e.stopPropagation();
+              const row = e.currentTarget.closest<HTMLElement>(".session-item");
+              row?.focus();
+              togglePin(row);
+            }}
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M9.8 1.5a.75.75 0 0 1 1.06 0l3.64 3.64a.75.75 0 0 1-.22 1.21l-2.2.98-2.1 2.1.4 2.83a.75.75 0 0 1-1.27.64L6.9 10.7 3.28 14.3a.75.75 0 1 1-1.06-1.06L5.84 9.6 3.65 7.4a.75.75 0 0 1 .64-1.27l2.83.4 2.1-2.1.98-2.2a.75.75 0 0 1 .17-.25Z"
+              />
+            </svg>
+          </button>
+          <button
+            className="icon-btn session-archive"
+            title={t("sidebar.archive")}
+            aria-label={t("sidebar.archive")}
+            tabIndex={-1}
+            onClick={(e) => {
+              e.stopPropagation();
+              archive(e.currentTarget.closest<HTMLElement>(".session-item"));
+            }}
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M1.75 2h12.5c.41 0 .75.34.75.75v2.5a.75.75 0 0 1-.75.75H14v7.25c0 .97-.78 1.75-1.75 1.75h-8.5C2.78 15 2 14.22 2 13.25V6h-.25A.75.75 0 0 1 1 5.25v-2.5C1 2.34 1.34 2 1.75 2Zm.75 1.5v1h11v-1h-11Zm1 2.5v7.25c0 .14.11.25.25.25h8.5c.14 0 .25-.11.25-.25V6h-9Zm2.75 2h3.5a.75.75 0 0 1 0 1.5h-3.5a.75.75 0 0 1 0-1.5Z"
+              />
+            </svg>
+          </button>
         </>
       )}
       {!confirming && (

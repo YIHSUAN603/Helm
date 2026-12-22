@@ -1,5 +1,6 @@
 // 終端機外觀與預設啟動參數，記在 localStorage（每個欄位各自一個 key）。
 import { create } from "zustand";
+import { normalizeSessionFilter, type SessionFilter } from "./sessionListSections";
 
 export type CursorStyle = "block" | "bar" | "underline";
 
@@ -105,6 +106,7 @@ const KEYS = {
   ctlEnabled: "helm.ctlEnabled",
   ctlAllowControl: "helm.ctlAllowControl",
   ctlAllowApproval: "helm.ctlAllowApproval",
+  sessionFilter: "helm.sessionFilter",
 } as const;
 
 const DEFAULT_BACKGROUND_DIM = 40;
@@ -156,6 +158,8 @@ interface SettingsState {
   ctlAllowControl: boolean;
   // 審批類（approve / reject）。預設關，同上立即生效。
   ctlAllowApproval: boolean;
+  // 側欄篩選：全部／只看目前 Space／只看需要處理的。
+  sessionFilter: SessionFilter;
   setFontFamily: (v: string) => void;
   setFontSize: (v: number) => void;
   setCursorStyle: (v: CursorStyle) => void;
@@ -181,6 +185,7 @@ interface SettingsState {
   setCtlEnabled: (v: boolean) => void;
   setCtlAllowControl: (v: boolean) => void;
   setCtlAllowApproval: (v: boolean) => void;
+  setSessionFilter: (v: SessionFilter) => void;
 }
 
 function initialFontFamily(): string {
@@ -257,6 +262,13 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   ctlEnabled: initialBool(KEYS.ctlEnabled),
   ctlAllowControl: initialBoolOff(KEYS.ctlAllowControl),
   ctlAllowApproval: initialBoolOff(KEYS.ctlAllowApproval),
+  sessionFilter: normalizeSessionFilter(localStorage.getItem(KEYS.sessionFilter)),
+
+  setSessionFilter: (v) => {
+    const filter = normalizeSessionFilter(v);
+    localStorage.setItem(KEYS.sessionFilter, filter);
+    set({ sessionFilter: filter });
+  },
 
   setFontFamily: (v) => {
     localStorage.setItem(KEYS.fontFamily, v);

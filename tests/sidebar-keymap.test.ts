@@ -31,6 +31,11 @@ check("w creates an empty Space", res("w"), "new-workspace");
 check("x requests destructive action", res("x"), "request-delete");
 check("Delete requests destructive action", res("Delete"), "request-delete");
 check("Backspace requests destructive action", res("Backspace"), "request-delete");
+// 釘選與封存：p / e。封存刻意不用 a（舊的新增 session 鍵，見下一段）。
+check("p toggles the pin", res("p"), "toggle-pin");
+check("e archives the terminal", res("e"), "archive");
+check("Ctrl+e does not archive", res({ key: "e", ctrlKey: true }), null);
+check("P (Shift) is not the pin key", res({ key: "P", shiftKey: true }), null);
 // The pre-realignment letters must be inert, not silently aliased.
 check("legacy a is no longer new-session", res("a"), null);
 check("legacy A is no longer new-workspace", res("A"), null);

@@ -10,7 +10,8 @@
 // 快照裡「有什麼」比「沒什麼」好懂，所以把界線寫在這裡：
 //   存 —— 身分（id / title / createdAt）、歸屬（workspaceId / cwd）、
 //         agent 身分（agentId / agentLabel / agentSessionIds / transcriptPath）、
-//         提醒卡的目標 / 進度 / 備註 / 釘選（goal / tasks / note / briefPinned）。
+//         提醒卡的目標 / 進度 / 備註 / 釘選（goal / tasks / note / briefPinned）、
+//         側欄釘選（pinned），以及已封存的 session（root 的 archived）。
 //   丟 —— cost / tokensIn / tokensOut / contextLeftPercent / changedFiles /
 //         agentState / pendingApproval / pendingPrompt。
 // 丟掉的那排是「本次執行」的觀測值（sessions.ts 裡同一條分界註解）。結果是
@@ -88,7 +89,22 @@ export interface SnapshotSession {
   /** 使用者備註。 */
   note?: string;
   briefPinned?: boolean;
+  /** 側欄釘選：固定排在所屬 workspace 的最上面（分割群組任一成員釘選即整塊釘選）。 */
+  pinned?: boolean;
 }
+
+/**
+ * 已封存的 session：PTY／ACP 行程已結束，只留下「接續」所需的 durable 欄位。
+ * 形狀刻意沿用 SnapshotSession（同一套驗證、同一條 lastLaunchCommand 規則），
+ * 只多一個封存時間；它從不會被當成 pane 還原，只有使用者按「接續」才會以
+ * 全新的 session id 重建。
+ */
+export interface SnapshotArchivedSession extends SnapshotSession {
+  archivedAt: number;
+}
+
+/** 已封存項目的數量上限：超過時丟掉最舊的（依 archivedAt）。 */
+export const ARCHIVE_CAP = 50;
 
 export interface SnapshotGoal {
   text: string;
@@ -108,6 +124,11 @@ export interface SessionSnapshot {
   emptyWorkspaceId?: string | null;
   sidebarHidden?: boolean;
   zoomedId?: string | null;
+  /**
+   * 已封存的 session（新到舊）。選填欄位、不 bump version：舊版快照沒有它就是
+   * 「沒有封存」，舊版程式讀到新檔則忽略這個未知欄位，session 本身照常還原。
+   */
+  archived?: SnapshotArchivedSession[];
 }
 
 /** projectSnapshot 讀得到的欄位（結構型別，store 的 Session 可直接餵進來）。 */
@@ -133,6 +154,7 @@ export interface ProjectableSession {
   tasks?: readonly BriefTask[];
   note?: string;
   briefPinned?: boolean;
+  pinned?: boolean;
   /** 這個 pane 是還原出來的 —— 決定 lastLaunchCommand 取 carried 還是現值。 */
   restored?: boolean;
 }
@@ -153,6 +175,8 @@ export interface ProjectSnapshotInput {
   emptyWorkspaceId?: string | null;
   sidebarHidden?: boolean;
   zoomedId?: string | null;
+  /** 已封存的 session；本來就是快照形狀，原樣寫出。 */
+  archived?: readonly SnapshotArchivedSession[];
 }
 
 /** 把 LayoutNode 剝成不含 node id 的 SnapshotNode（逐欄重建，不夾帶多餘欄位）。 */
@@ -168,53 +192,91 @@ function toSnapshotNode(node: LayoutNode): SnapshotNode {
 }
 
 /**
+ * 單一 session → 快照形狀。逐欄挑選（而非 spread）就是那條「丟棄非持久化欄位」
+ * 的界線：新增執行期欄位時預設不會被帶進檔案裡。`carried` 是上一份快照記下的
+ * 啟動指令（見 ProjectSnapshotInput.carriedLaunchCommands）。
+ */
+export function projectSession(s: ProjectableSession, carried?: string): SnapshotSession {
+  const out: SnapshotSession = {
+    id: s.id,
+    title: s.title,
+    status: s.status,
+    createdAt: s.createdAt,
+    workspaceId: s.workspaceId,
+    agentId: s.agentId,
+  };
+  if (s.cwd !== undefined) out.cwd = s.cwd;
+  if (s.kind) out.kind = s.kind;
+  if (s.kind === "acp" && s.acp) {
+    const env = s.acp.env && Object.fromEntries(Object.entries(s.acp.env)
+      .filter(([key, value]) => value !== s.env?.[key]));
+    out.acp = normalizeAcpLaunch({ ...s.acp, env: env && Object.keys(env).length ? env : undefined });
+    if (s.acpConversation) out.acpConversation = s.acpConversation;
+  }
+  if (s.env && Object.keys(s.env).length > 0) out.env = { ...s.env };
+  if (s.titleLocked) out.titleLocked = true;
+  if (s.agentLabel !== undefined) out.agentLabel = s.agentLabel;
+  // 還原出來的 session：carried（上次記下的原始啟動指令）優先。理由是它的
+  // launchCommand 可能是還原時合成的**接續**指令（自動接續設定開啟時），若讓
+  // 它勝出，每次重啟都會把原始指令再往外推一層（claude → claude --resume X →
+  // …），最後連 relaunch 都變成用過期 id 去接續。使用者無法在既有 pane 上改
+  // launchCommand（啟動 agent 一律開新 session），所以對還原的 session 來說
+  // carried 就是唯一的真相。
+  const launch = s.restored ? (carried ?? s.launchCommand) : (s.launchCommand ?? carried);
+  if (launch !== undefined) out.lastLaunchCommand = launch;
+  // PTY 已死的 pane 沒有 agent 在跑，即使旗標殘留也不記。
+  if (s.agentRunning && s.agentId !== null && s.status !== "exited") out.agentRunning = true;
+  if (s.agentSessionIds && s.agentSessionIds.length > 0) {
+    out.agentSessionIds = [...s.agentSessionIds];
+  }
+  if (s.transcriptPath !== undefined) out.transcriptPath = s.transcriptPath;
+  if (s.goal) out.goal = { text: s.goal.text, at: s.goal.at };
+  if (s.tasks && s.tasks.length > 0) out.tasks = s.tasks.map((t) => ({ ...t }));
+  if (s.note) out.note = s.note;
+  if (s.briefPinned) out.briefPinned = true;
+  if (s.pinned) out.pinned = true;
+  // restored 刻意不寫進快照：那會讓資料格式等於宣告「還原＝行程已死」，
+  // 未來由 daemon 接回活著的 PTY 時就得改格式。
+  return out;
+}
+
+/**
+ * 執行期 session → 封存紀錄。沿用 projectSession，所以 lastLaunchCommand 的
+ * carried 規則與快照完全一致（還原出來的 session 不會把合成的接續指令當成原始
+ * 啟動指令封存起來）。釘選與 agentRunning 不留：接續後回到 workspace 最後面、
+ * 以新的 PTY 重新開始，兩者都不再成立。
+ */
+export function toArchivedSession(
+  s: ProjectableSession,
+  carried: string | undefined,
+  archivedAt: number,
+): SnapshotArchivedSession {
+  const { pinned: _pinned, agentRunning: _running, ...rest } = projectSession(s, carried);
+  return { ...rest, status: "idle", archivedAt };
+}
+
+/**
+ * 加入一筆封存（放最前面＝最新），同 id 的舊紀錄被取代，並套用 ARCHIVE_CAP。
+ */
+export function addArchived(
+  list: readonly SnapshotArchivedSession[],
+  entry: SnapshotArchivedSession,
+): SnapshotArchivedSession[] {
+  return capArchived([entry, ...list.filter((a) => a.id !== entry.id)]);
+}
+
+/** 超過上限時依 archivedAt 留下最新的 ARCHIVE_CAP 筆（順序維持新到舊）。 */
+export function capArchived(list: readonly SnapshotArchivedSession[]): SnapshotArchivedSession[] {
+  const sorted = [...list].sort((a, b) => b.archivedAt - a.archivedAt);
+  return sorted.length > ARCHIVE_CAP ? sorted.slice(0, ARCHIVE_CAP) : sorted;
+}
+
+/**
  * 執行期狀態 → 快照。逐欄挑選（而非 spread）就是那條「丟棄非持久化欄位」的
  * 界線：新增執行期欄位時預設不會被帶進檔案裡。
  */
 export function projectSnapshot(input: ProjectSnapshotInput): SessionSnapshot {
-  const sessions = input.sessions.map((s) => {
-    const out: SnapshotSession = {
-      id: s.id,
-      title: s.title,
-      status: s.status,
-      createdAt: s.createdAt,
-      workspaceId: s.workspaceId,
-      agentId: s.agentId,
-    };
-    if (s.cwd !== undefined) out.cwd = s.cwd;
-    if (s.kind) out.kind = s.kind;
-    if (s.kind === "acp" && s.acp) {
-      const env = s.acp.env && Object.fromEntries(Object.entries(s.acp.env)
-        .filter(([key, value]) => value !== s.env?.[key]));
-      out.acp = normalizeAcpLaunch({ ...s.acp, env: env && Object.keys(env).length ? env : undefined });
-      if (s.acpConversation) out.acpConversation = s.acpConversation;
-    }
-    if (s.env && Object.keys(s.env).length > 0) out.env = { ...s.env };
-    if (s.titleLocked) out.titleLocked = true;
-    if (s.agentLabel !== undefined) out.agentLabel = s.agentLabel;
-    // 還原出來的 session：carried（上次記下的原始啟動指令）優先。理由是它的
-    // launchCommand 可能是還原時合成的**接續**指令（自動接續設定開啟時），若讓
-    // 它勝出，每次重啟都會把原始指令再往外推一層（claude → claude --resume X →
-    // …），最後連 relaunch 都變成用過期 id 去接續。使用者無法在既有 pane 上改
-    // launchCommand（啟動 agent 一律開新 session），所以對還原的 session 來說
-    // carried 就是唯一的真相。
-    const carried = input.carriedLaunchCommands?.[s.id];
-    const launch = s.restored ? (carried ?? s.launchCommand) : (s.launchCommand ?? carried);
-    if (launch !== undefined) out.lastLaunchCommand = launch;
-    // PTY 已死的 pane 沒有 agent 在跑，即使旗標殘留也不記。
-    if (s.agentRunning && s.agentId !== null && s.status !== "exited") out.agentRunning = true;
-    if (s.agentSessionIds && s.agentSessionIds.length > 0) {
-      out.agentSessionIds = [...s.agentSessionIds];
-    }
-    if (s.transcriptPath !== undefined) out.transcriptPath = s.transcriptPath;
-    if (s.goal) out.goal = { text: s.goal.text, at: s.goal.at };
-    if (s.tasks && s.tasks.length > 0) out.tasks = s.tasks.map((t) => ({ ...t }));
-    if (s.note) out.note = s.note;
-    if (s.briefPinned) out.briefPinned = true;
-    // restored 刻意不寫進快照：那會讓資料格式等於宣告「還原＝行程已死」，
-    // 未來由 daemon 接回活著的 PTY 時就得改格式。
-    return out;
-  });
+  const sessions = input.sessions.map((s) => projectSession(s, input.carriedLaunchCommands?.[s.id]));
   const snap: SessionSnapshot = {
     version: SNAPSHOT_VERSION,
     savedAt: input.savedAt,
@@ -226,6 +288,7 @@ export function projectSnapshot(input: ProjectSnapshotInput): SessionSnapshot {
     zoomedId: input.zoomedId ?? null,
   };
   if (input.appVersion !== undefined) snap.appVersion = input.appVersion;
+  if (input.archived && input.archived.length > 0) snap.archived = [...input.archived];
   return snap;
 }
 
@@ -291,6 +354,7 @@ function normalizeSession(item: unknown): SnapshotSession | null {
     tasks,
     note,
     briefPinned,
+    pinned,
   } = item as Record<string, unknown>;
   if (typeof id !== "string" || id === "") return null;
   if (typeof title !== "string") return null;
@@ -339,7 +403,29 @@ function normalizeSession(item: unknown): SnapshotSession | null {
   if (cleanTasks) out.tasks = cleanTasks;
   if (typeof note === "string" && note.trim() !== "") out.note = note;
   if (briefPinned === true) out.briefPinned = true;
+  if (pinned === true) out.pinned = true;
   return out;
+}
+
+/**
+ * 快照裡的封存清單。逐筆驗證（形狀同 session，另需 archivedAt），壞的一筆丟該
+ * 筆；與現存 session 撞 id 的也丟（接續一律換新 id，撞 id 只可能是手改壞的檔）。
+ */
+function normalizeArchivedList(raw: unknown, liveIds: ReadonlySet<string>): SnapshotArchivedSession[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SnapshotArchivedSession[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const base = normalizeSession(item);
+    if (!base || seen.has(base.id) || liveIds.has(base.id)) continue;
+    const { archivedAt } = item as Record<string, unknown>;
+    if (typeof archivedAt !== "number" || !Number.isFinite(archivedAt)) continue;
+    seen.add(base.id);
+    // 封存項目不帶釘選與 agentRunning（見 toArchivedSession）。
+    const { pinned: _pinned, agentRunning: _running, ...rest } = base;
+    out.push({ ...rest, archivedAt });
+  }
+  return capArchived(out);
 }
 
 /** 節點形狀驗證（不變量 #2 的執行處）：壞掉回 null，呼叫端整組丟掉。 */
@@ -368,8 +454,9 @@ function normalizeNode(raw: unknown, depth: number): SnapshotNode | null {
  */
 export function normalizeSnapshot(raw: unknown): SessionSnapshot | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const { version, savedAt, appVersion, activeId, sessions, groups, emptyWorkspaceId, sidebarHidden, zoomedId } =
-    raw as Record<string, unknown>;
+  const {
+    version, savedAt, appVersion, activeId, sessions, groups, emptyWorkspaceId, sidebarHidden, zoomedId, archived,
+  } = raw as Record<string, unknown>;
   if (version !== SNAPSHOT_VERSION) return null;
   if (!Array.isArray(sessions)) return null;
 
@@ -403,6 +490,8 @@ export function normalizeSnapshot(raw: unknown): SessionSnapshot | null {
   if (typeof sidebarHidden === "boolean") snap.sidebarHidden = sidebarHidden;
   if (zoomedId === null || (typeof zoomedId === "string" && zoomedId !== "")) snap.zoomedId = zoomedId;
   if (typeof appVersion === "string") snap.appVersion = appVersion;
+  const outArchived = normalizeArchivedList(archived, seen);
+  if (outArchived.length > 0) snap.archived = outArchived;
   return snap;
 }
 
@@ -416,6 +505,8 @@ export interface ReconciledSnapshot {
   emptyWorkspaceId: string | null;
   sidebarHidden: boolean;
   zoomedId: string | null;
+  /** 已封存的 session（新到舊），workspace 不在了就改歸預設 workspace。 */
+  archived: SnapshotArchivedSession[];
 }
 
 /**
@@ -533,9 +624,14 @@ export function reconcileSnapshot(
     ? savedZoom
     : null;
 
+  // 封存項目同 (1) 的 workspace 規則；它們不是 pane，不參與群組與 activeId。
+  const archived = (snap.archived ?? []).map((a) =>
+    known.has(a.workspaceId) ? a : { ...a, workspaceId: DEFAULT_WORKSPACE_ID });
+
   return {
     sessions, activeId, groups, repairs, emptyWorkspaceId, zoomedId,
     sidebarHidden: snap.sidebarHidden ?? false,
+    archived,
   };
 }
 
@@ -596,6 +692,7 @@ export function snapshotFieldsEqual(a: ProjectableSession, b: ProjectableSession
     sameTasks(a.tasks, b.tasks) &&
     a.note === b.note &&
     Boolean(a.briefPinned) === Boolean(b.briefPinned) &&
+    Boolean(a.pinned) === Boolean(b.pinned) &&
     sameStringArray(a.agentSessionIds, b.agentSessionIds)
   );
 }

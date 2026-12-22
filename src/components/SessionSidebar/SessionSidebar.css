@@ -409,6 +409,152 @@
   opacity: 1;
 }
 
+/* 釘選／封存按鈕平常不佔寬度（側欄最窄 180px，三顆常駐按鈕會把標題擠掉），
+   滑過、聚焦或作用中的列才出現；已釘選的列常駐釘選鈕，兼作狀態標示。 */
+.session-item .icon-btn.session-pin,
+.session-item .icon-btn.session-archive {
+  display: none;
+}
+
+.session-item:hover .icon-btn.session-pin,
+.session-item:hover .icon-btn.session-archive,
+.session-item:focus .icon-btn.session-pin,
+.session-item:focus .icon-btn.session-archive,
+.session-item.active .icon-btn.session-pin,
+.session-item.active .icon-btn.session-archive,
+.session-item[data-pinned] .icon-btn.session-pin {
+  display: inline-flex;
+}
+
+.session-item[data-pinned] .icon-btn.session-pin {
+  color: var(--accent);
+}
+
+/* ---- 側欄篩選（全部／目前 Space／待處理） ---- */
+.sidebar-filter {
+  display: flex;
+  gap: 2px;
+  margin: 0 10px 6px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.sidebar-filter-option {
+  flex: 1 1 0;
+  min-width: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.sidebar-filter-option:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.sidebar-filter-option[aria-pressed="true"] {
+  background: var(--active);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.sidebar-filter-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.sidebar-filter-empty {
+  margin: 10px 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+/* ---- 已封存區（預設收合） ---- */
+.archived-section {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+
+.archived-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.archived-toggle:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.archived-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.archived-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 9px;
+  border-radius: 5px;
+  color: var(--muted);
+}
+
+.archived-item:hover {
+  background: var(--hover);
+}
+
+.archived-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.archived-resume {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 11px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.archived-resume:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.archived-item .icon-btn {
+  flex: none;
+  font-size: 13px;
+  padding: 1px 4px;
+}
+
 .sidebar-footer {
   position: relative;
   flex: 0 0 auto;

@@ -10,7 +10,7 @@ import type { Session } from "./sessions";
 
 export type SidebarSession = Pick<
   Session,
-  "id" | "title" | "status" | "workspaceId" | "agentState" | "doneSeen" | "pendingApproval"
+  "id" | "title" | "status" | "workspaceId" | "agentState" | "doneSeen" | "pendingApproval" | "pinned"
 > & {
   activeAgentId: string | null;
   acpAgentId?: string | null;
@@ -18,18 +18,26 @@ export type SidebarSession = Pick<
   promptText?: string;
 };
 
-interface SidebarSessionGroup {
+/** 分類所需的最小形狀（SidebarSession 與 sessionListSections 的列都符合）。 */
+interface CategorizedSession {
+  activeAgentId: string | null;
+  agentLabel?: string;
+}
+
+interface SidebarSessionGroup<S extends CategorizedSession> {
   id: string | null;
   label: string | undefined;
-  sessions: SidebarSession[];
+  sessions: S[];
 }
 
 export function activeAgentIdFor(session: Pick<Session, "agentId" | "agentRunning" | "status">): string | null {
   return session.agentRunning && session.status !== "exited" ? session.agentId : null;
 }
 
-export function groupSidebarSessions(sessions: readonly SidebarSession[]): SidebarSessionGroup[] {
-  const groups = new Map<string | null, SidebarSessionGroup>();
+export function groupSidebarSessions<S extends CategorizedSession>(
+  sessions: readonly S[],
+): SidebarSessionGroup<S>[] {
+  const groups = new Map<string | null, SidebarSessionGroup<S>>();
   for (const session of sessions) {
     const id = session.activeAgentId;
     const existing = groups.get(id);
@@ -63,6 +71,7 @@ function sameProjected(
     s.agentState === p.agentState &&
     s.doneSeen === p.doneSeen &&
     s.pendingApproval === p.pendingApproval &&
+    Boolean(s.pinned) === Boolean(p.pinned) &&
     s.pendingPrompt?.text === p.promptText
   );
 }
@@ -93,6 +102,7 @@ export function projectSidebarSessions(sessions: Session[]): SidebarSession[] {
             agentState: s.agentState,
             doneSeen: s.doneSeen,
             pendingApproval: s.pendingApproval,
+            pinned: s.pinned || undefined,
             promptText: s.pendingPrompt?.text,
           };
     nextCache.set(s.id, proj);

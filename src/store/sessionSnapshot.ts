@@ -19,6 +19,8 @@ import {
   projectSnapshot,
   reconcileSnapshot,
   sessionsPersistEqual,
+  toArchivedSession,
+  type SnapshotArchivedSession,
   type SnapshotSession,
 } from "./sessionSnapshotSchema";
 import { readAppFile, writeAppFile, SNAPSHOT_FILE } from "../ipc/appStore";
@@ -65,10 +67,11 @@ async function writeSnapshotNow(): Promise<void> {
   }
   dirtySince = 0;
   if (!persistEnabled) return;
-  const { sessions, activeId, emptyWorkspaceId } = useSessionStore.getState();
+  const { sessions, activeId, emptyWorkspaceId, archived } = useSessionStore.getState();
   const { trees, zoomedId } = useLayoutStore.getState();
   const snap = projectSnapshot({
     sessions,
+    archived,
     trees,
     activeId,
     emptyWorkspaceId,
@@ -114,9 +117,12 @@ function autoResumeCommand(s: SnapshotSession): string | undefined {
   return plan.command;
 }
 
-/** 快照裡的一筆 → 執行期 Session。差異就是那條分層原則的全部內容。 */
-function toSession(s: SnapshotSession): Session {
-  const launchCommand = s.kind === "acp" ? undefined : autoResumeCommand(s);
+/**
+ * 快照裡的一筆 → 執行期 Session。差異就是那條分層原則的全部內容。
+ * `launchCommand` 由呼叫端決定（還原走 autoResumeCommand，封存的接續走
+ * sessionFromArchived），兩者都只會是 CLI 自己的接續指令。
+ */
+function toSession(s: SnapshotSession, launchCommand: string | undefined): Session {
   const acp = s.acp;
   const originalLauncher = acp && !s.acpConversation && !s.env
     ? listLaunchers().find((launcher) => matchesAcpLauncher(launcher, undefined, acp, s.agentId))
@@ -144,6 +150,7 @@ function toSession(s: SnapshotSession): Session {
     tasks: s.tasks,
     note: s.note,
     briefPinned: s.briefPinned,
+    pinned: s.pinned,
     launchCommand,
     // 接續中的 pane 先視為 agent 仍在跑：在偵測到 agent 之前又關掉 Helm 時，
     // 下次啟動仍會接續。接續失敗或 agent 結束時照常被清掉。
@@ -165,7 +172,6 @@ export async function restoreFromSnapshot(): Promise<boolean> {
     return false;
   }
   if (read.text === null) return false;
-  if (!useSettingsStore.getState().restoreSessions) return false;
 
   let raw: unknown;
   try {
@@ -177,8 +183,12 @@ export async function restoreFromSnapshot(): Promise<boolean> {
   if (!snap) return false;
 
   const workspaceIds = useWorkspaceStore.getState().workspaces.map((w) => w.id);
-  const { sessions, activeId, emptyWorkspaceId, groups, zoomedId, sidebarHidden, repairs } =
+  const { sessions, activeId, emptyWorkspaceId, groups, zoomedId, sidebarHidden, repairs, archived } =
     reconcileSnapshot(snap, workspaceIds);
+  // 封存清單不受「還原 session」設定與「有沒有 pane 可還原」影響：它是使用者
+  // 明確留下來的資料，這裡不載入，下一次寫檔就會把它從檔案裡蓋掉。
+  useSessionStore.getState().setArchived(archived);
+  if (!useSettingsStore.getState().restoreSessions) return false;
   if (sessions.length === 0 && emptyWorkspaceId === null) return false;
   if (repairs.length > 0) {
     console.warn(`[helm] ${SNAPSHOT_FILE} repaired on restore:`, repairs);
@@ -187,7 +197,7 @@ export async function restoreFromSnapshot(): Promise<boolean> {
   carriedLaunchCommands = {};
   const restored = sessions.map((s) => {
     if (s.lastLaunchCommand) carriedLaunchCommands[s.id] = s.lastLaunchCommand;
-    return toSession(s);
+    return toSession(s, s.kind === "acp" ? undefined : autoResumeCommand(s));
   });
 
   // 先擺好版面再放 session：反過來會有一個 frame 是「pane 都在但幾何還沒到」。
@@ -227,6 +237,7 @@ export function startSessionPersistence(): void {
     if (
       s.activeId === prev.activeId &&
       s.emptyWorkspaceId === prev.emptyWorkspaceId &&
+      s.archived === prev.archived &&
       sessionsPersistEqual(s.sessions, prev.sessions)
     ) return;
     scheduleWrite();
@@ -242,6 +253,38 @@ export function startSessionPersistence(): void {
 
   // 冷啟動出來的那個新 session 也要進檔案，否則「開了就關」的一輪什麼都沒存。
   scheduleWrite();
+}
+
+/**
+ * 執行期 session → 封存紀錄。carried 指令在這個模組裡，所以由這裡組；規則同
+ * 快照（toArchivedSession → projectSession）。
+ */
+export function archiveRecordFor(session: Session, now: number): SnapshotArchivedSession {
+  return toArchivedSession(session, carriedLaunchCommands[session.id], now);
+}
+
+/**
+ * 封存紀錄 → 要接續的全新 Session（新 id、新 PTY）。與自動接續同一條路：
+ * - 有 agent 身分時以 resolveResumePlan 組出 CLI 自己的接續指令，登記
+ *   markResumeAttempt，指令放進 launchCommand 交給 Terminal 在 spawn 後送出
+ *   —— cwd 不存在時那條路徑本來就會跳過指令。
+ * - 沒有 agent 身分（或組不出指令）時只開 shell。
+ * - ACP 不送指令；restored 讓 AcpView 顯示「Start agent」，和還原的 ACP 窗格一樣。
+ * 原始啟動指令接進 carriedLaunchCommands，所以下一份快照的 lastLaunchCommand
+ * 仍是原始指令，而不是這次合成的接續指令。
+ */
+export function sessionFromArchived(
+  entry: SnapshotArchivedSession,
+  id: string,
+  workspaceId: string,
+): Session {
+  const plan = entry.kind !== "acp" && entry.agentId
+    ? resolveResumePlan(getProfile(entry.agentId), entry.agentSessionIds, entry.lastLaunchCommand)
+    : null;
+  if (plan) markResumeAttempt(id, plan.agentSessionId, Date.now());
+  if (entry.lastLaunchCommand) carriedLaunchCommands[id] = entry.lastLaunchCommand;
+  const { archivedAt: _archivedAt, ...base } = entry;
+  return toSession({ ...base, id, workspaceId, status: "idle" }, plan?.command);
 }
 
 /** 立刻寫出一次（關窗前、失焦時）。 */

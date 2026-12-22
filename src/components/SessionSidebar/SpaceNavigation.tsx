@@ -24,6 +24,8 @@ interface SpaceNavigationProps {
   selectedId: string;
   onSelect: (id: string) => void;
   onSelectSession: (id: string) => void;
+  /** 側欄篩選「只看需要處理的」：只列有 waiting／error／未讀 done 的 Space。 */
+  attentionOnly?: boolean;
 }
 
 export function SpaceNavigation({
@@ -32,13 +34,14 @@ export function SpaceNavigation({
   selectedId,
   onSelect,
   onSelectSession,
+  attentionOnly = false,
 }: SpaceNavigationProps) {
   const t = useT();
   const root = useRef<HTMLElement>(null);
   const [idleOpen, setIdleOpen] = useState(false);
   const { rows, idle, waitingCount, orderedIds } = useMemo(
-    () => spaceNavigationLayout(groups, idleOpen),
-    [groups, idleOpen],
+    () => spaceNavigationLayout(groups, idleOpen, attentionOnly),
+    [groups, idleOpen, attentionOnly],
   );
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const entry = rows.find((row) => row.key === focusKey) ?? rows[0];
@@ -167,7 +170,9 @@ export function SpaceNavigation({
               <h3 className={`space-navigation-heading ${row.heading}`}>
                 {row.heading === "waiting"
                   ? `${t("sidebar.spaceWaiting")} · ${waitingCount}`
-                  : t("sidebar.state.busy")}
+                  : row.heading === "alerts"
+                    ? t("sidebar.spaceAlerts")
+                    : t("sidebar.state.busy")}
               </h3>
             )}
             <button
