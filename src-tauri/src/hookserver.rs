@@ -5,10 +5,15 @@
 //
 // 光靠 127.0.0.1 + 隨機 port 擋不住偽造：本機任何程序掃得到 port，瀏覽器裡的
 // 網頁也能對 127.0.0.1 發 text/plain 的 POST（不觸發 CORS 預檢）。偽造一個
-// PermissionRequest 就能讓 Helm 跳出假的審批提示與桌面通知。所以每次啟動另產
-// 一組隨機 token，經 HELM_EVENT_TOKEN 注入 PTY，hook 程序以 X-Helm-Token header
-// 帶回；不符者丟棄。用 header 而非 query：網頁要帶自訂 header 必須先過 CORS
-// 預檢（OPTIONS），而這裡只收 POST，預檢必然失敗。
+// PermissionRequest 就能讓 Helm 跳出假的審批提示與桌面通知。所以每條 PTY 各產
+// 一組隨機 token，經 HELM_EVENT_TOKEN 注入，hook 程序以 X-Helm-Token header 帶回；
+// 不符者丟棄。用 header 而非 query：網頁要帶自訂 header 必須先過 CORS 預檢
+// （OPTIONS），而這裡只收 POST，預檢必然失敗。
+//
+// 事件屬於哪個 session 由 token 反查（session_tokens.rs），不看 query 自稱的
+// `session=`：全域共用一組 token 時，任何一個 PTY 裡的程式都能替別的 session
+// 偽造審批提示。query 的 session 仍可帶（舊的轉發腳本都會帶），但與 token 反查
+// 的結果不符時整筆丟棄。
 //
 // 同一個 listener 也服務 helm-ctl 的 POST /ctl（見 ctl.rs）。兩者規則刻意不同：
 // /hook 一律回 200 空內容、在 listener 上同步處理；/ctl 要等前端回覆，所以驗完
@@ -22,12 +27,13 @@
 use std::io::Read;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::ctl::{self, CtlState, EmitFn};
+use crate::session_tokens::SessionTokens;
 
 /// 單次 POST body 上限：hook payload（tool_input / statusline JSON）遠小於此，
 /// 上限只是擋本機惡意/失控程序灌爆記憶體。
@@ -83,12 +89,12 @@ pub(crate) fn may_block_on_drop(request: &tiny_http::Request, body_consumed: boo
     !body_consumed && request.body_length().is_some_and(|n| n > 0)
 }
 
-/// Managed state：對外只暴露已綁定的 port（0 = 未啟動，PTY spawn 時不注入）
-/// 與本次啟動的 token。
+/// Managed state：已綁定的 port（0 = 未啟動，PTY spawn 時不注入）與每條 PTY 的
+/// hook token 表（pty_spawn 登記、PTY 結束時註銷）。
 #[derive(Default)]
 pub struct HookServer {
     port: AtomicU16,
-    token: OnceLock<String>,
+    tokens: SessionTokens,
 }
 
 impl HookServer {
@@ -96,9 +102,9 @@ impl HookServer {
         self.port.load(Ordering::Relaxed)
     }
 
-    /// 本次啟動的 token；server 沒起來時為 None。
-    pub fn token(&self) -> Option<&str> {
-        self.token.get().map(String::as_str)
+    /// session id → HELM_EVENT_TOKEN 的對應表。
+    pub fn tokens(&self) -> &SessionTokens {
+        &self.tokens
     }
 }
 
@@ -132,16 +138,12 @@ struct HookEvent {
 /// 沒有 hook server 時 app 仍正常運作（agent 偵測退回 viewport 掃描）。
 /// `ctl` 是 helm-ctl 的 token／等待表，/ctl 請求在這個 listener 上分流過去。
 pub fn start(app: AppHandle, state: &HookServer, ctl: CtlState) -> Result<(), String> {
-    // token 先於 bind：拿不到亂數就不開 server（port 維持 0，PTY 不注入），
-    // 絕不退回成不驗證的接收器。
-    let token = generate_token()?;
     let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| format!("bind failed: {e}"))?;
     let port = server.server_addr().to_ip().ok_or("no ip addr")?.port();
-    state
-        .token
-        .set(token.clone())
-        .map_err(|_| "hook server already started")?;
     state.port.store(port, Ordering::Relaxed);
+    // token 由 pty_spawn 逐條產生；拿不到亂數的那條 PTY 不注入 token，它的 hook
+    // 轉發會被丟棄——絕不退回成不驗證的接收器。
+    let tokens = state.tokens.clone();
 
     let ctl_app = app.clone();
     let emit_ctl: EmitFn = std::sync::Arc::new(move |event| {
@@ -151,7 +153,7 @@ pub fn start(app: AppHandle, state: &HookServer, ctl: CtlState) -> Result<(), St
     });
     let drain = DrainPool::new(DRAIN_WORKERS);
     std::thread::spawn(move || {
-        serve(server, &token, &ctl, &emit_ctl, &drain, |event| {
+        serve(server, &tokens, &ctl, &emit_ctl, &drain, |event| {
             let _ = app.emit("agent://hook", event);
         });
     });
@@ -163,7 +165,7 @@ pub fn start(app: AppHandle, state: &HookServer, ctl: CtlState) -> Result<(), St
 /// DrainPool 回應，對外一樣是 200 空內容，只是 drop 時的阻塞不會落在 listener 上。
 fn serve(
     server: tiny_http::Server,
-    token: &str,
+    tokens: &SessionTokens,
     ctl: &CtlState,
     emit_ctl: &EmitFn,
     drain: &DrainPool,
@@ -174,7 +176,7 @@ fn serve(
             ctl::accept(request, ctl, emit_ctl, drain);
             continue;
         }
-        let (event, body_consumed) = parse_hook(&mut request, token);
+        let (event, body_consumed) = parse_hook(&mut request, tokens);
         if let Some(event) = event {
             emit_hook(event);
         }
@@ -193,44 +195,52 @@ fn request_path(url: &str) -> &str {
     url.split_once('?').map_or(url, |(path, _)| path)
 }
 
-/// 驗證並解析請求；非 POST /hook、token 不符、缺 session、壞 JSON 都回 None（丟棄）。
+/// 驗證並解析請求；非 POST /hook、token 不符、query 的 session 與 token 不符、
+/// 壞 JSON 都回 None（丟棄）。
 #[cfg(test)]
-fn parse_request(request: &mut tiny_http::Request, token: &str) -> Option<HookEvent> {
-    parse_hook(request, token).0
+fn parse_request(request: &mut tiny_http::Request, tokens: &SessionTokens) -> Option<HookEvent> {
+    parse_hook(request, tokens).0
 }
 
 /// 同 parse_request，另回傳 body 是否已讀到底（決定能不能在 listener 上回應）。
-fn parse_hook(request: &mut tiny_http::Request, token: &str) -> (Option<HookEvent>, bool) {
+fn parse_hook(
+    request: &mut tiny_http::Request,
+    tokens: &SessionTokens,
+) -> (Option<HookEvent>, bool) {
     if *request.method() != tiny_http::Method::Post {
         return (None, false);
     }
     // 先驗 token 再讀 body：偽造的請求連 256KB 的讀取額度都不給。這也是單執行緒
     // listener 不被拖住的關鍵——header 由 tiny_http 自己的執行緒解析，body 才在
     // 這條執行緒上讀；不帶正確 token 的慢速連線根本走不到讀 body 這一步。
-    let authorized = request
+    // 事件屬於哪個 session 只由 token 決定（見檔頭）。
+    let Some(session_id) = request
         .headers()
         .iter()
-        .any(|h| h.field.equiv(TOKEN_HEADER) && token_matches(h.value.as_str(), token));
-    if !authorized {
+        .filter(|h| h.field.equiv(TOKEN_HEADER))
+        .find_map(|h| tokens.session_for(h.value.as_str()))
+    else {
         return (None, false);
-    }
+    };
     let url = request.url().to_string();
     let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
     if path != "/hook" {
         return (None, false);
     }
-    let mut session_id = None;
+    let mut claimed_session = None;
     let mut source = None;
     for pair in query.split('&') {
         match pair.split_once('=') {
-            Some(("session", v)) if !v.is_empty() => session_id = Some(v.to_string()),
+            Some(("session", v)) if !v.is_empty() => claimed_session = Some(v),
             Some(("source", v)) if !v.is_empty() => source = Some(v.to_string()),
             _ => {}
         }
     }
-    let Some(session_id) = session_id else {
+    // query 自稱的 session 與 token 不符：拿別人的 session 名義送事件，整筆丟棄。
+    // 在讀 body 之前判斷，理由同上方的 token 驗證。
+    if claimed_session.is_some_and(|claimed| claimed != session_id) {
         return (None, false);
-    };
+    }
 
     // 讀成 bytes 再轉 UTF-8：read_to_string 遇到非 UTF-8 會中途停下，留下沒讀完的
     // body；read_to_end 一定讀到上限或 EOF，才能正確判斷 body 是否已讀完。
@@ -268,14 +278,29 @@ mod tests {
     use std::net::TcpStream;
 
     const TOKEN: &str = "0123456789abcdef";
+    /// 測試用 token 登記給的 session。
+    const SESSION: &str = "abc";
+
+    fn test_tokens() -> SessionTokens {
+        let tokens = SessionTokens::default();
+        tokens.register_token(SESSION, TOKEN);
+        tokens
+    }
 
     // 對綁在隨機 port 的 tiny_http server 發真實 HTTP 請求，回傳 parse 結果。
     fn roundtrip(request_text: impl Fn(u16) -> String) -> Option<HookEvent> {
+        roundtrip_with(test_tokens(), request_text)
+    }
+
+    fn roundtrip_with(
+        tokens: SessionTokens,
+        request_text: impl Fn(u16) -> String,
+    ) -> Option<HookEvent> {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
         let handle = std::thread::spawn(move || {
             let mut req = server.recv().unwrap();
-            let ev = parse_request(&mut req, TOKEN);
+            let ev = parse_request(&mut req, &tokens);
             let _ = req.respond(tiny_http::Response::empty(200));
             ev
         });
@@ -313,12 +338,48 @@ mod tests {
         assert_eq!(ev.payload["hook_event_name"], "Stop");
     }
 
-    // 壞 JSON、缺 session、錯誤路徑都丟棄（server 仍回 200，hook 不因 Helm 失敗）。
+    // 壞 JSON、錯誤路徑都丟棄（server 仍回 200，hook 不因 Helm 失敗）。
     #[test]
     fn drops_bad_requests() {
         assert!(roundtrip(|_| post("/hook?session=abc", "not json")).is_none());
-        assert!(roundtrip(|_| post("/hook?source=x", "{}")).is_none());
         assert!(roundtrip(|_| post("/other?session=abc", "{}")).is_none());
+    }
+
+    // 沒帶 session：由 token 反查。
+    #[test]
+    fn session_comes_from_the_token_when_the_query_has_none() {
+        let ev =
+            roundtrip(|_| post("/hook?source=codex", r#"{"hook_event_name":"Stop"}"#)).unwrap();
+        assert_eq!(ev.session_id, SESSION);
+        assert_eq!(ev.source, "codex");
+    }
+
+    // 拿自己的 token 以別的 session 名義送：丟棄。這是全域 token 時代可以偽造
+    // 別人審批提示的那條路。
+    #[test]
+    fn drops_events_claiming_another_session() {
+        let tokens = test_tokens();
+        tokens.register_token("other", "fedcba9876543210");
+        let body = r#"{"hook_event_name":"PermissionRequest"}"#;
+        assert!(roundtrip_with(tokens.clone(), |_| post("/hook?session=other", body)).is_none());
+        // 對方用自己的 token 送自己的 session 照常收。
+        let ev = roundtrip_with(tokens, |_| {
+            post_with_headers(
+                "/hook?session=other",
+                "X-Helm-Token: fedcba9876543210\r\n",
+                body,
+            )
+        })
+        .unwrap();
+        assert_eq!(ev.session_id, "other");
+    }
+
+    // PTY 結束、token 註銷之後，同一組 token 不再被接受。
+    #[test]
+    fn unregistered_tokens_are_rejected() {
+        let tokens = test_tokens();
+        tokens.unregister_if(SESSION, TOKEN);
+        assert!(roundtrip_with(tokens, |_| post("/hook?session=abc", "{}")).is_none());
     }
 
     // 缺 token、token 錯、只差一個字元、長度不同都丟棄；header 名稱不分大小寫。
@@ -385,7 +446,7 @@ mod tests {
         std::thread::spawn(move || {
             serve(
                 server,
-                TOKEN,
+                &test_tokens(),
                 &ctl_state,
                 &emit_ctl,
                 &DrainPool::new(2),
@@ -471,7 +532,7 @@ mod tests {
         std::thread::spawn(move || {
             serve(
                 server,
-                TOKEN,
+                &test_tokens(),
                 &ctl_state,
                 &emit_ctl,
                 &DrainPool::new(TEST_DRAIN_WORKERS),
@@ -484,8 +545,8 @@ mod tests {
         let hung_heads = [
             // 未授權
             "POST /hook?session=x HTTP/1.1\r\nHost: helm\r\nContent-Length: 1048576\r\n\r\n".to_string(),
-            // 授權但缺 session（body 同樣沒讀）
-            format!("POST /hook HTTP/1.1\r\nHost: helm\r\nX-Helm-Token: {TOKEN}\r\nContent-Length: 1048576\r\n\r\n"),
+            // 授權但 session 與 token 不符（body 同樣沒讀）
+            format!("POST /hook?session=other HTTP/1.1\r\nHost: helm\r\nX-Helm-Token: {TOKEN}\r\nContent-Length: 1048576\r\n\r\n"),
             // /ctl 未授權
             "POST /ctl HTTP/1.1\r\nHost: helm\r\nContent-Length: 1048576\r\n\r\n".to_string(),
         ];
@@ -508,7 +569,7 @@ mod tests {
         stream
             .write_all(
                 post(
-                    "/hook?session=ok&source=codex",
+                    "/hook?session=abc&source=codex",
                     r#"{"hook_event_name":"Stop"}"#,
                 )
                 .as_bytes(),
@@ -517,7 +578,7 @@ mod tests {
         let ev = hook_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("listener must not be blocked by hung requests");
-        assert_eq!(ev.session_id, "ok");
+        assert_eq!(ev.session_id, SESSION);
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
@@ -533,19 +594,20 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
         let handle = std::thread::spawn(move || {
+            let tokens = test_tokens();
             let mut results = Vec::new();
             for _ in 0..3 {
                 let mut req = server.recv().unwrap();
-                let (ev, consumed) = parse_hook(&mut req, TOKEN);
+                let (ev, consumed) = parse_hook(&mut req, &tokens);
                 results.push((ev.is_some(), consumed, may_block_on_drop(&req, consumed)));
                 let _ = req.respond(tiny_http::Response::empty(200));
             }
             results
         });
         for raw in [
-            post("/hook?session=a", r#"{"a":1}"#),
-            post_with_headers("/hook?session=a", "", r#"{"a":1}"#),
-            post("/hook?session=a", "not json"),
+            post("/hook?session=abc", r#"{"a":1}"#),
+            post_with_headers("/hook?session=abc", "", r#"{"a":1}"#),
+            post("/hook?session=abc", "not json"),
         ] {
             let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
             s.write_all(raw.as_bytes()).unwrap();

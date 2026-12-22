@@ -49,7 +49,7 @@ helm-ctl approve "$id" --seq 7
 ### 2.1 Token
 
 - 每個 PTY 在 spawn 時產生一組自己的 `HELM_CTL_TOKEN`（32 bytes 亂數，產生方式同 `hookserver::generate_token`），由 Rust 端記錄 token → session id 的對應。PTY 結束（EOF 或 `pty_kill`）時移除這筆對應。
-- **不共用 `HELM_EVENT_TOKEN`**，原因有兩個：hook token 全域只有一組，無法分辨是誰在呼叫；分開之後，其中一組外洩也不會牽連另一組。
+- **不共用 `HELM_EVENT_TOKEN`**：兩者用途不同、各自一張對應表（`session_tokens.rs` 的 `SessionTokens`），其中一組外洩不會牽連另一組。hook token 起初全域只有一組、無法分辨呼叫者，後來也改成每個 PTY 一組並由 token 反查 session（防止一個 PTY 裡的程式替別的 session 偽造審批提示），但仍與 ctl token 分開。
 - 重啟後還原的 session，id 不變，但 PTY 是新開的，所以會拿到新 token，舊 token 自然失效。
 - `HELM_CTL_TOKEN` 加入 `RESERVED_ENV_KEYS`（TS 的 `workspaceGroups.ts` 和 Rust 的 `pty.rs` 兩邊都要加），recipe 不能覆寫。
 - 設定裡的「啟用 helm-ctl」總開關關閉時，新開的 PTY 不注入 token，也不加 PATH（透過 `SpawnOptions` 傳一個旗標）。
