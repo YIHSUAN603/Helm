@@ -6,11 +6,14 @@ import { invalidatePromptButtons } from "../store/promptNotifications";
 import { useTerminalDiagnosticsStore } from "../store/terminalDiagnostics";
 import { runPtyOperation, type PtyOperation } from "./ptyErrors";
 
+export type PtyProgram = "lazygit";
+
 export interface SpawnOptions {
   id: string;
   cols: number;
   rows: number;
   shell?: string;
+  program?: PtyProgram;
   cwd?: string;
   /** Workspace recipe 帶來的額外環境變數；Helm 自己的變數由 pty.rs 擋下不被覆寫。 */
   env?: Record<string, string>;
@@ -71,6 +74,6 @@ export function ptyKill(id: string): Promise<void> {
 }
 
 /** 訂閱某個 PTY 的結束事件。 */
-export function onPtyExit(id: string, callback: () => void): Promise<UnlistenFn> {
-  return listen(`pty://exit/${id}`, () => callback());
+export function onPtyExit(id: string, callback: (code: number | null) => void): Promise<UnlistenFn> {
+  return listen<number | null>(`pty://exit/${id}`, ({ payload }) => callback(payload));
 }

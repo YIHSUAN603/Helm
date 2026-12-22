@@ -39,3 +39,18 @@
 .terminal-pane .xterm-viewport {
   overflow-y: auto;
 }
+
+.terminal-launch-error {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 16px;
+  color: var(--fg);
+  background: var(--term-bg);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

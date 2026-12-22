@@ -178,6 +178,8 @@ fullscreen.
   step through files and `Esc` to close the diff. The panel supports staging,
   unstaging, committing, switching branches, fast-forward pulls, and pushes.
   Agent-reported files also appear in a separate section grouped by session.
+- **LazyGit popup** — press `Ctrl+A l` to toggle LazyGit for the current worktree,
+  or press `g` in the Git panel to open it for the selected worktree.
 
 ## Agent integrations (optional)
 
@@ -301,6 +303,7 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | `g` | Focus Sidebar |
 | `w` | New Workspace |
 | `f` | Git Panel |
+| `l` | Git: Open LazyGit |
 | `e` | Toggle Sidebar |
 | `b` | Notifications |
 | `m` | Session brief |
@@ -352,7 +355,7 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 
 | Key | Action |
 | --- | --- |
-| `j · k · ↑ · ↓ · g · G` | Move through a list or menu |
+| `j · k · ↑ · ↓ · Home · End · G` | Move through a list or menu |
 | `Enter · Space` | Activate the focused row |
 | `s` | Stage the focused file |
 | `u` | Unstage the focused file |
@@ -363,6 +366,7 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | `w` | Focus the worktree picker |
 | `b` | Focus the branch picker |
 | `o` | Open the current worktree in a Space |
+| `g` | Open LazyGit in the selected worktree |
 | `p` | Pull the current branch (fast-forward only) |
 | `P` | Push the current branch |
 | `R · F5` | Refresh Git status |

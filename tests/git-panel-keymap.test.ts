@@ -32,6 +32,14 @@ test("帶 Ctrl／Alt／Meta 的按鍵不屬於區域層", () => {
   assert.strictEqual(resolveGitDiffKey({ key: "j", metaKey: true }), null);
 });
 
+test("Git 面板的 g 開啟 LazyGit，差異檢視的 g 仍回到頂部", () => {
+  assert.strictEqual(resolveGitPanelKey({ key: "g" }, "row"), "open-lazygit");
+  assert.strictEqual(resolveGitPanelKey({ key: "g" }, "panel"), "open-lazygit");
+  assert.strictEqual(resolveGitPanelKey({ key: "g" }, "text"), null);
+  assert.strictEqual(resolveGitPanelKey({ key: "g", ctrlKey: true }, "row"), null);
+  assert.strictEqual(resolveGitDiffKey({ key: "g" }), "top");
+});
+
 test("小寫 r 保留給重新命名詞彙，不觸發重新整理", () => {
   assert.strictEqual(resolveGitPanelKey({ key: "r" }, "panel"), null);
   assert.strictEqual(resolveGitDiffKey({ key: "r" }), null);

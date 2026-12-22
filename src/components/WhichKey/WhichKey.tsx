@@ -4,6 +4,7 @@
 // and arming/disarming (timeout, Esc, blur) lives in the prefix store.
 import { useMemo } from "react";
 import { usePrefixStore } from "../../store/prefix";
+import { useUiStore } from "../../store/ui";
 import { DIGITS_LABEL, prefixKeyLabel, whichKeyHints } from "../../commands/prefix";
 import { listCommands } from "../../commands/registry";
 import { useT } from "../../i18n";
@@ -19,7 +20,8 @@ interface Row {
 
 export function WhichKey() {
   const armed = usePrefixStore((s) => s.armed);
-  if (!armed) return null;
+  const lazyGitOpen = useUiStore((s) => s.lazyGitTarget !== null);
+  if (!armed || lazyGitOpen) return null;
   return <WhichKeyPanel />;
 }
 

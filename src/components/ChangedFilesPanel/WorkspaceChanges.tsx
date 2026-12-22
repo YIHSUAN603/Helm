@@ -4,7 +4,7 @@ import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
 import { useSettingsStore } from "../../store/settings";
 import { useUiStore } from "../../store/ui";
 import { useWorkspaceStore } from "../../store/workspaces";
-import { selectGitWorktree, worktreeSelectionKey } from "./worktreeSelection";
+import { isAvailableWorktree, selectGitWorktree, worktreeSelectionKey } from "./worktreeSelection";
 import { onGitPanelCommand } from "./gitPanelBus";
 
 function useGitPoll<Result>(
@@ -54,7 +54,11 @@ function useGitWorkspace() {
   const discovery = useGitPoll(baseDir, JSON.stringify([workspaceId, baseDir]), interval, revision, gitWorktrees);
   const worktrees = discovery?.result;
   const repo = worktrees?.status === "ok" ? worktrees : undefined;
-  const selected = repo ? selectGitWorktree(repo, choices[worktreeSelectionKey(workspaceId, repo)]) : undefined;
+  const preferredPath = repo ? choices[worktreeSelectionKey(workspaceId, repo)] : undefined;
+  const selected = repo ? selectGitWorktree(repo, preferredPath) : undefined;
+  const lazyGitWorktree = repo?.worktrees.find((tree) => tree.path === preferredPath && isAvailableWorktree(tree))
+    ?? repo?.worktrees.find((tree) => tree.path === repo.currentRoot && isAvailableWorktree(tree))
+    ?? selected;
   const selectWorktree = (path: string, spaceId = workspaceId) => {
     if (repo) setChoices((previous) => ({ ...previous, [worktreeSelectionKey(spaceId, repo)]: path }));
   };
@@ -87,9 +91,11 @@ function useGitWorkspace() {
   };
   return {
     baseDir,
+    workspaceId,
     workspaceName: workspace?.name,
     worktrees,
     selected,
+    lazyGitWorktree,
     selectWorktree,
     result,
     refresh,

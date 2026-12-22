@@ -9,7 +9,7 @@
 import { SIDEBAR_TABLE } from "../components/SessionSidebar/sidebarKeymap.ts";
 import { GIT_DIFF_TABLE, GIT_PANEL_TABLE } from "../components/ChangedFilesPanel/gitPanelKeymap.ts";
 import { KEYMAP, shortcutLabel } from "./keymap.ts";
-import { DIGITS_LABEL, whichKeyHints } from "./prefix.ts";
+import { DIGITS_LABEL, LAZYGIT_COMMAND_ID, whichKeyHints } from "./prefix.ts";
 
 export interface ShortcutRow {
   /** Already platform-formatted, e.g. "Ctrl+A %" or "j · k · ↑ · ↓". */
@@ -58,6 +58,7 @@ const COMMAND_TITLE_KEYS: Record<string, string> = {
   ),
   "workspace:new": "command.newWorkspace",
   "view:toggle-files": "command.toggleFiles",
+  [LAZYGIT_COMMAND_ID]: "command.gitOpenLazyGit",
   "view:toggle-notifications": "command.toggleNotifications",
   "view:toggle-brief": "command.toggleBrief",
   "view:toggle-approval": "command.toggleApproval",
@@ -148,7 +149,7 @@ function sidebarSection(): ShortcutSection {
 /** Git panel: list keys (focus/listNav), the table, then the hand-written rows. */
 function gitPanelSection(): ShortcutSection {
   const rows: ShortcutRow[] = [
-    { keys: "j · k · ↑ · ↓ · g · G", titleKey: "shortcut.panels.navigate" },
+    { keys: "j · k · ↑ · ↓ · Home · End · G", titleKey: "shortcut.panels.navigate" },
     { keys: "Enter · Space", titleKey: "shortcut.panels.activate" },
     ...GIT_PANEL_TABLE.map((b) => ({ keys: keyList(b.keys), titleKey: b.titleKey })),
     { keys: "⌘/Ctrl+Enter", titleKey: "shortcut.git.commit" },

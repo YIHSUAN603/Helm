@@ -9,7 +9,7 @@ import {
   type CSSProperties,
 } from "react";
 import { Terminal } from "./components/Terminal/Terminal";
-import { completeFolderSession, openWorktreeSpace } from "./commands/workspaceFolder";
+import { completeFolderSession, openWorktreeLazyGit, openWorktreeSpace } from "./commands/workspaceFolder";
 import { SessionSidebar } from "./components/SessionSidebar/SessionSidebar";
 import { ApprovalPanel } from "./components/ApprovalPanel/ApprovalPanel";
 import { Toolbar } from "./components/Toolbar/Toolbar";
@@ -82,7 +82,7 @@ import { matchBinding } from "./commands/keymap";
 import { isTextEntryElement } from "./commands/keyTarget";
 import { AcpView } from "./components/AcpView/AcpView";
 import { chooseAcpPermission } from "./acp/runtime";
-import { isPrefixKey, resolvePrefixInput } from "./commands/prefix";
+import { isPrefixKey, LAZYGIT_COMMAND_ID, resolvePrefixInput } from "./commands/prefix";
 import { usePrefixStore } from "./store/prefix";
 import { WhichKey } from "./components/WhichKey/WhichKey";
 import { runCommand } from "./commands/registry";
@@ -219,6 +219,12 @@ const DiffViewer = lazy(() =>
   })),
 );
 
+const WorkspaceLazyGit = lazy(() =>
+  import("./components/LazyGitDialog/WorkspaceLazyGit").then((m) => ({
+    default: m.WorkspaceLazyGit,
+  })),
+);
+
 const ShortcutsHelp = lazy(() =>
   import("./components/ShortcutsHelp/ShortcutsHelp").then((m) => ({
     default: m.ShortcutsHelp,
@@ -235,6 +241,7 @@ function LazyOverlays() {
   const paletteOpen = useUiStore((s) => s.paletteOpen);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const diffOpen = useUiStore((s) => s.diffTarget !== null);
+  const lazyGitOpen = useUiStore((s) => s.lazyGitTarget !== null);
   const shortcutsOpen = useUiStore((s) => s.shortcutsOpen);
   const recipeWorkspaceId = useUiStore((s) => s.recipeWorkspaceId);
   const setRecipeWorkspaceId = useUiStore((s) => s.setRecipeWorkspaceId);
@@ -243,6 +250,7 @@ function LazyOverlays() {
       {paletteOpen && <CommandPalette />}
       {settingsOpen && <SettingsDialog />}
       {diffOpen && <DiffViewer />}
+      {lazyGitOpen && <WorkspaceLazyGit />}
       {shortcutsOpen && <ShortcutsHelp />}
       {recipeWorkspaceId && (
         <WorkspaceRecipeDialog
@@ -789,6 +797,7 @@ function App() {
     let unlisten: (() => void) | undefined;
     let disposed = false;
     void onFileDrop(({ paths, x, y }) => {
+      if (useUiStore.getState().lazyGitTarget) return;
       const area = terminalAreaRef.current?.getBoundingClientRect();
       if (!area) return;
       const { candidates, activeId: fallbackId } = dropStateRef.current;
@@ -827,7 +836,13 @@ function App() {
       if (!armed && isPrefixKey(e) && isTextEntryElement(e.target)) {
         return;
       }
-      const action = resolvePrefixInput(armed, e);
+      const lazyGitOpen = useUiStore.getState().lazyGitTarget !== null;
+      const action = resolvePrefixInput(armed, e, lazyGitOpen ? LAZYGIT_COMMAND_ID : undefined);
+      // While the popup is open, all keys other than its toggle belong to LazyGit.
+      if (lazyGitOpen && (action.type === "pass" || action.type === "ignore")) {
+        if (armed && action.type === "pass") disarm();
+        return;
+      }
       if (action.type !== "pass") {
         e.preventDefault();
         e.stopPropagation();
@@ -835,7 +850,7 @@ function App() {
           arm();
         } else if (action.type === "run") {
           disarm();
-          runCommand(action.commandId);
+          if (action.commandId !== LAZYGIT_COMMAND_ID || !e.repeat) runCommand(action.commandId);
         } else if (action.type === "cancel") {
           disarm();
         }
@@ -1031,12 +1046,12 @@ function App() {
               <ApprovalPanel />
               <NotificationCenter />
             </div>
-            <ChangedFilesPanel onOpenWorktree={openWorktreeSpace} />
+            <ChangedFilesPanel onOpenWorktree={openWorktreeSpace} onOpenLazyGit={openWorktreeLazyGit} />
           </div>
         </main>
+        <LazyOverlays />
       </WorkspaceChanges>
       <WhichKey />
-      <LazyOverlays />
     </div>
   );
 }

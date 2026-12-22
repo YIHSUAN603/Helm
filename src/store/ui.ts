@@ -23,11 +23,19 @@ export type SidebarPendingAction =
   | { kind: "close-session"; id: string }
   | { kind: "delete-workspace"; id: string };
 
+export interface LazyGitTarget {
+  id: string;
+  workspaceId: string;
+  path?: string;
+  focusOrigin?: HTMLElement;
+}
+
 interface UiState {
   filesOpen: boolean;
   /** Diff overlay target; null when closed. Deliberately independent of
    *  filesOpen — closing the list must not throw away the diff. */
   diffTarget: DiffTarget | null;
+  lazyGitTarget: LazyGitTarget | null;
   notificationsOpen: boolean;
   paletteOpen: boolean;
   settingsOpen: boolean;
@@ -70,11 +78,13 @@ interface UiState {
   setSearchSessionId: (id: string | null) => void;
   openDiff: (target: DiffTarget) => void;
   closeDiff: () => void;
+  setLazyGitTarget: (target: LazyGitTarget | null) => void;
 }
 
 export const useUiStore = create<UiState>((set, get) => ({
   filesOpen: false,
   diffTarget: null,
+  lazyGitTarget: null,
   notificationsOpen: false,
   paletteOpen: false,
   settingsOpen: false,
@@ -106,4 +116,5 @@ export const useUiStore = create<UiState>((set, get) => ({
   setSearchSessionId: (id) => set({ searchSessionId: id }),
   openDiff: (target) => set({ diffTarget: target }),
   closeDiff: () => set({ diffTarget: null }),
+  setLazyGitTarget: (target) => set({ lazyGitTarget: target }),
 }));

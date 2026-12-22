@@ -1,15 +1,12 @@
-// Read-only diff overlay for one changed file.
-// Display-only: all the logic worth testing lives in the pure modules
-// src/diff/diffTarget.ts and src/diff/parseUnifiedDiff.ts.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSessionStore } from "../../store/sessions";
-import { useSettingsStore } from "../../store/settings";
 import { useUiStore } from "../../store/ui";
-import { gitDiffFile, gitStageFile, type GitDiffResult } from "../../ipc/git";
+import { gitStageFile } from "../../ipc/git";
 import { resolveGitDiffKey } from "../ChangedFilesPanel/gitPanelKeymap";
 import { dispatchGitPanelCommand } from "../ChangedFilesPanel/gitPanelBus";
-import { resolveDiffBase, type DiffBlockReason } from "../../diff/diffTarget";
-import { parseUnifiedDiff } from "../../diff/parseUnifiedDiff";
+import { DiffRows } from "./DiffRows";
+import { useDiffFile } from "./useDiffFile";
+import { jumpHunk, MAX_RENDERED_LINES, useDiffLayout } from "./useDiffLayout";
 import { displayFolderPath } from "../../store/launchFolder";
 import {
   focusActiveTerminal,
@@ -19,9 +16,6 @@ import {
 } from "../../focus/focusUtils";
 import { useT } from "../../i18n";
 import "./DiffViewer.css";
-
-/** 512 KiB of patch can be ~10k lines; that many DOM nodes janks the overlay. */
-const MAX_RENDERED_LINES = 2000;
 
 /** Message key for a result that has no diff body to show. */
 const STATUS_KEYS: Record<string, string> = {
@@ -37,14 +31,9 @@ export function DiffViewer() {
   const target = useUiStore((s) => s.diffTarget);
   const closeDiff = useUiStore((s) => s.closeDiff);
   const filesOpen = useUiStore((s) => s.filesOpen);
-  const defaultCwd = useSettingsStore((s) => s.defaultCwd);
   const cardRef = useRef<HTMLDivElement>(null);
-  // Keyed by request rather than a plain loading flag, so nothing has to be
-  // reset synchronously inside the effect (which would cascade renders).
-  const [fetched, setFetched] = useState<{ key: string; result: GitDiffResult } | null>(null);
-  const [showAllKey, setShowAllKey] = useState<string | null>(null);
-  const [reloadNonce, setReloadNonce] = useState(0);
-  const bodyRef = useRef<HTMLDivElement>(null);
+  const { key, result, blocked, parsed, highlighted, reload, rememberScope, scope, selectScope } = useDiffFile(target);
+  const { bodyRef, split, setSplit, rows, capped, showAll } = useDiffLayout(key, parsed);
   const stagingRef = useRef(false);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimer = useRef<number | undefined>(undefined);
@@ -58,8 +47,6 @@ export function DiffViewer() {
 
   const sessionId = target?.sessionId;
   const path = target?.path;
-  const scope = target && target.repoRoot !== undefined ? target.scope : undefined;
-  const requestKey = JSON.stringify([sessionId ?? target?.repoRoot, path, scope, reloadNonce]);
 
   // Snapshot the session's file list for prev/next: a live subscription would
   // re-render the overlay on every streaming edit, for no benefit.
@@ -70,53 +57,16 @@ export function DiffViewer() {
   }, [sessionId]);
   const siblings = target?.repoFiles ?? sessionFiles;
 
-  // Pure, so it belongs in render rather than an effect. A blocked target
-  // never reaches IPC at all.
-  //
-  // getState() rather than a subscription, for the same reason as `siblings`:
-  // cwd is fixed for a session's life, so re-rendering on every streaming edit
-  // would buy nothing. Passing the session matters for scan-sourced entries —
-  // their paths are relative, and without it resolveDiffBase falls through to
-  // the global defaultCwd (a different repo, or empty → "unresolvable").
-  const base = useMemo(() => {
-    if (!target) return null;
-    if (target.repoRoot !== undefined) {
-      return { baseDir: target.repoRoot, path: target.scope ? target.path : `./${target.path}` };
-    }
-    const sess = useSessionStore.getState().sessions.find((s) => s.id === target.sessionId);
-    return resolveDiffBase(target, sess, defaultCwd);
-  }, [target, defaultCwd]);
-  const blocked: DiffBlockReason | null = base?.reason ?? null;
-
-  useEffect(() => {
-    if (!base || base.reason) return;
-    let cancelled = false;
-    void gitDiffFile({ baseDir: base.baseDir, path: base.path, ...(scope ? { scope } : {}) }).then((r) => {
-      // A fast prev/next must not apply a stale result.
-      if (!cancelled) setFetched({ key: requestKey, result: r });
-    });
-    return () => {
-      cancelled = true;
-    };
-    // `base` already folds in the session's cwd, read once above; a session's
-    // cwd does not change after creation, so it needs no dependency of its own.
-  }, [base, requestKey, scope]);
-
   useEffect(() => {
     cardRef.current?.focus();
   }, []);
 
   if (!target) return null;
 
-  const result = fetched?.key === requestKey ? fetched.result : null;
-  const loading = !blocked && result === null;
-  const showAll = showAllKey === requestKey;
-
-  const parsed = result?.status === "ok" || result?.status === "untracked"
-    ? parseUnifiedDiff(result.patch)
-    : null;
+  const loading = !blocked && !result;
 
   const onClose = () => {
+    rememberScope();
     closeDiff();
     if (target.focusOrigin?.isConnected) {
       target.focusOrigin.focus();
@@ -131,7 +81,9 @@ export function DiffViewer() {
     const rows = document.querySelectorAll<HTMLElement>(
       '[data-focus-region="files"] .file-row[data-file-path]',
     );
-    const row = Array.from(rows).find((el) => el.dataset.filePath === path);
+    const matches = Array.from(rows).filter((el) => el.dataset.filePath === path);
+    const originScope = target.repoRoot !== undefined ? target.listScope ?? target.scope : undefined;
+    const row = matches.find((el) => el.dataset.scope === originScope) ?? matches[0];
     if (row) row.focus();
     else focusRegion("files");
   };
@@ -149,8 +101,6 @@ export function DiffViewer() {
     }
   };
 
-  const doReload = () => setReloadNonce((n) => n + 1);
-
   const scrollBodyTo = (top: number) => {
     bodyRef.current?.scrollTo({ top });
   };
@@ -159,36 +109,20 @@ export function DiffViewer() {
     if (body) body.scrollTo({ top: body.scrollTop + dy });
   };
 
-  const jumpHunk = (dir: 1 | -1) => {
-    const body = bodyRef.current;
-    if (!body) return;
-    const MARGIN = 8;
-    const bodyTop = body.getBoundingClientRect().top;
-    const tops = Array.from(body.querySelectorAll<HTMLElement>(".diff-hunk")).map(
-      (el) => el.getBoundingClientRect().top - bodyTop + body.scrollTop,
-    );
-    const cur = body.scrollTop;
-    // 1px slack: the previous jump lands at (hunkTop - MARGIN), which must not
-    // count as "still ahead" of the current position.
-    const dest =
-      dir === 1
-        ? tops.find((y) => y - MARGIN > cur + 1)
-        : [...tops].reverse().find((y) => y - MARGIN < cur - 1);
-    if (dest !== undefined) scrollBodyTo(Math.max(0, dest - MARGIN));
-  };
-
   const setStaged = async (stage: boolean) => {
     if (target.repoRoot === undefined) {
       flash(t("diff.stageUnavailable"));
       return;
     }
     const current = target.scope ?? "unstaged";
-    if (stage === (current === "staged")) return;
+    if (scope === (stage ? "staged" : "unstaged")) return;
     if (stagingRef.current) return;
     stagingRef.current = true;
     try {
       await gitStageFile(target.repoRoot, target.path, stage);
       dispatchGitPanelCommand("refresh");
+      // Don't reopen a closed viewer or jump back after rapid file navigation.
+      if (useUiStore.getState().diffTarget !== target) return;
       const op = stage && target.op === "untracked" ? "added" : target.op;
       useUiStore.getState().openDiff({
         ...target,
@@ -227,20 +161,16 @@ export function DiffViewer() {
       case "page-up": scrollBodyBy(-page); break;
       case "top": scrollBodyTo(0); break;
       case "bottom": scrollBodyTo(body?.scrollHeight ?? 0); break;
-      case "next-hunk": jumpHunk(1); break;
-      case "prev-hunk": jumpHunk(-1); break;
+      case "next-hunk": jumpHunk(body, 1); break;
+      case "prev-hunk": jumpHunk(body, -1); break;
       case "prev-file": step(-1); break;
       case "next-file": step(1); break;
       case "stage": void setStaged(true); break;
       case "unstage": void setStaged(false); break;
-      case "reload": doReload(); break;
-      case "show-all": setShowAllKey(requestKey); break;
+      case "reload": reload(); break;
+      case "show-all": showAll(); break;
     }
   };
-
-  const allLines = parsed?.hunks.flatMap((h) => [h, ...h.lines]) ?? [];
-  const capped = !showAll && allLines.length > MAX_RENDERED_LINES;
-  const shown = capped ? allLines.slice(0, MAX_RENDERED_LINES) : allLines;
 
   return (
     <div className="diff-overlay">
@@ -268,9 +198,6 @@ export function DiffViewer() {
               <span className="diff-stat-del">−{parsed.removed}</span>
             </span>
           )}
-          <span className="diff-baseline">
-            {t(scope === "unstaged" ? "diff.baselineIndex" : scope === "staged" ? "diff.baselineStaged" : "diff.baseline")}
-          </span>
           {siblings.length > 1 && (
             <>
               <button className="icon-btn" aria-label={t("diff.prev")} title={`${t("diff.prev")} ([)`} onClick={() => step(-1)}>
@@ -285,7 +212,7 @@ export function DiffViewer() {
             className="icon-btn"
             aria-label={t("diff.reload")}
             title={`${t("diff.reload")} (R)`}
-            onClick={doReload}
+            onClick={reload}
           >
             ↻
           </button>
@@ -294,13 +221,36 @@ export function DiffViewer() {
           </button>
         </div>
 
+        <div className="diff-tools">
+          {selectScope && (
+            <div className="diff-choices" role="group" aria-label={t("diff.scope")}>
+              {(["all", "staged", "unstaged"] as const).map((option) => (
+                <button
+                  key={option}
+                  aria-pressed={scope === option}
+                  onClick={() => selectScope(option)}
+                >
+                  {t(option === "all" ? "diff.all" : `files.${option}`)}
+                </button>
+              ))}
+            </div>
+          )}
+          <span className="diff-baseline">
+            {t(scope === "unstaged" ? "diff.baselineIndex" : scope === "staged" ? "diff.baselineStaged" : "diff.baseline")}
+          </span>
+          <div className="diff-choices" role="group" aria-label={t("diff.layout")}>
+            <button aria-pressed={!split} onClick={() => setSplit(false)}>{t("diff.unified")}</button>
+            <button aria-pressed={split} onClick={() => setSplit(true)}>{t("diff.split")}</button>
+          </div>
+        </div>
+
         {notice && (
           <div className="diff-notice" role="status">
             {notice}
           </div>
         )}
 
-        <div className="diff-body" ref={bodyRef}>
+        <div className="diff-body" key={key} ref={bodyRef} data-layout={split ? "split" : "unified"}>
           {loading && <div className="diff-message">{t("diff.loading")}</div>}
 
           {!loading && blocked && (
@@ -329,27 +279,12 @@ export function DiffViewer() {
               {result?.truncated && (
                 <div className="diff-banner">{t("diff.truncated", { size: 512 })}</div>
               )}
-              {allLines.length === 0 && <div className="diff-message">{t("diff.noTextChanges")}</div>}
-              {shown.map((item, i) =>
-                "lines" in item ? (
-                  <div className="diff-hunk" key={`h${i}`}>
-                    {item.header}
-                  </div>
-                ) : (
-                  <div className={`diff-row kind-${item.kind}`} key={`l${i}`}>
-                    <span className="diff-gutter">{item.oldNo ?? ""}</span>
-                    <span className="diff-gutter">{item.newNo ?? ""}</span>
-                    <span className="diff-text">
-                      {item.kind === "add" ? "+" : item.kind === "del" ? "-" : " "}
-                      {item.text}
-                    </span>
-                  </div>
-                ),
-              )}
+              {rows.length === 0 && <div className="diff-message">{t("diff.noTextChanges")}</div>}
+              <DiffRows rows={rows} highlighted={highlighted} />
               {capped && (
                 <div className="diff-banner">
                   {t("diff.renderCapped", { count: MAX_RENDERED_LINES })}
-                  <button className="diff-show-all" title="(a)" onClick={() => setShowAllKey(requestKey)}>
+                  <button className="diff-show-all" title="(a)" onClick={showAll}>
                     {t("diff.showAll")}
                   </button>
                 </div>
