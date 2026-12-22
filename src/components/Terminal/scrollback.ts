@@ -130,9 +130,7 @@ const replayedLines = new Map<string, string[]>();
 export async function replayScrollback(
   term: XTerm,
   sessionId: string,
-  onHistory?: (text: string) => void,
 ): Promise<() => number> {
-  onHistory?.("");
   // 已經重播過 → 這個 term 是重建出來的空 buffer，沒有歷史也沒有 floor。
   dropReplaySkip(sessionId);
   replayedLines.delete(sessionId);
@@ -143,8 +141,6 @@ export async function replayScrollback(
   try {
     const snapshot = await readSnapshot(sessionId);
     if (!snapshot?.lines.length || sources.get(sessionId)?.term !== term) return NO_FLOOR;
-    // 保留獨立的純文字入口，讓 alt-screen／清屏後仍能查看這次還原的紀錄。
-    onHistory?.(snapshot.lines.join("\n"));
 
     const replayText = buildReplayText({
       lines: snapshot.lines,
