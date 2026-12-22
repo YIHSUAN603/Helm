@@ -981,4 +981,61 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
   check("釘選改變 → 欄位不等（會排寫檔）", !snapshotFieldsEqual(sess("s1"), sess("s1", { pinned: true })));
 }
 
+// ---- ACP 終端機抽屜：只記開關與高度，向後相容（不 bump version）----
+{
+  const acpBase = {
+    kind: "acp" as const,
+    acp: { command: "adapter", args: ["--acp"] },
+  };
+  const projected = projectSnapshot({
+    sessions: [
+      sess("with-drawer", { ...acpBase, acpDrawer: { open: true, height: 300 } }),
+      sess("acp-plain", acpBase),
+      // PTY session 不該有抽屜；即使執行期誤帶也不寫出。
+      sess("pty", { acpDrawer: { open: true, height: 300 } } as Partial<ProjectableSession>),
+    ],
+    trees: {},
+    activeId: "with-drawer",
+    savedAt: 1,
+  });
+  check("快照版本不變", projected.version === 1);
+  check("抽屜狀態寫進快照", deep(projected.sessions[0].acpDrawer, { open: true, height: 300 }));
+  check("沒開過抽屜不寫欄位", projected.sessions[1].acpDrawer === undefined);
+  check("非 ACP session 不寫抽屜欄位", projected.sessions[2].acpDrawer === undefined);
+  const back = normalizeSnapshot(JSON.parse(JSON.stringify(projected)));
+  check("抽屜狀態 round-trip", deep(back?.sessions[0].acpDrawer, { open: true, height: 300 }));
+  const reconciled = back && reconcileSnapshot(back, ["default"]);
+  check("reconcile 保留抽屜狀態", deep(reconciled?.sessions[0].acpDrawer, { open: true, height: 300 }));
+
+  // 舊版程式寫出的 ACP session 沒有 acpDrawer → 抽屜關著。
+  check("舊格式的 ACP session 沒有抽屜", normalizedMixed?.sessions[0].acpDrawer === undefined);
+
+  const read = (acpDrawer: unknown, kind: "acp" | "pty" = "acp") => normalizeSnapshot({
+    version: 1, activeId: null, groups: [],
+    sessions: [{
+      id: "s", title: "x", status: "idle", createdAt: 1, workspaceId: "default", agentId: null,
+      kind, ...(kind === "acp" ? { acp: acpBase.acp } : {}), acpDrawer,
+    }],
+  });
+  check("壞掉的抽屜欄位只丟該欄位", read("open")?.sessions.length === 1 && read("open")?.sessions[0].acpDrawer === undefined);
+  check("open 不是 boolean → 丟欄位", read({ open: "yes", height: 200 })?.sessions[0].acpDrawer === undefined);
+  check("高度缺漏 → 預設高度", deep(read({ open: false })?.sessions[0].acpDrawer, { open: false, height: 240 }));
+  check("荒謬的高度被夾住", deep(read({ open: true, height: 1e9 })?.sessions[0].acpDrawer, { open: true, height: 4000 }));
+  check("PTY session 帶抽屜欄位 → 忽略", read({ open: true, height: 200 }, "pty")?.sessions[0].acpDrawer === undefined);
+
+  const archived = toArchivedSession(
+    sess("gone", { ...acpBase, acpDrawer: { open: true, height: 200 } }), undefined, 5);
+  check("封存紀錄不帶抽屜狀態", archived.acpDrawer === undefined);
+
+  check("抽屜開關改變 → 欄位不等（會排寫檔）", !snapshotFieldsEqual(
+    sess("a", { ...acpBase, acpDrawer: { open: true, height: 240 } }),
+    sess("a", { ...acpBase, acpDrawer: { open: false, height: 240 } })));
+  check("抽屜高度改變 → 欄位不等", !snapshotFieldsEqual(
+    sess("a", { ...acpBase, acpDrawer: { open: true, height: 240 } }),
+    sess("a", { ...acpBase, acpDrawer: { open: true, height: 300 } })));
+  check("抽屜狀態相同（不同物件）→ 等值", snapshotFieldsEqual(
+    sess("a", { ...acpBase, acpDrawer: { open: true, height: 240 } }),
+    sess("a", { ...acpBase, acpDrawer: { open: true, height: 240 } })));
+}
+
 console.log(`\nsession-snapshot: ${passed} checks passed`);

@@ -35,6 +35,7 @@ import { t } from "../i18n";
 import { acpPermissionButtons, stopAcp } from "../acp/runtime";
 import { acpLauncherKey, EMPTY_CONVERSATION, type AcpConversation } from "../acp/conversation";
 import { createAcpLaunch } from "../acp/launch";
+import { sameDrawerState, type AcpDrawerState } from "../acp/drawer";
 import type { ChangedFile } from "../agents/extract";
 import type { AcpLaunchSpec, AgentLauncher, AgentState, PromptKind } from "../agents/types";
 import type { BriefTask, PlanUsage, TaskListUpdate } from "../agents/hookEvents";
@@ -90,6 +91,9 @@ export interface Session {
   // 側欄釘選：固定排在所屬 workspace 的最上面。分割群組任一成員釘選即整塊
   // 視為釘選（見 sessionListSections.ts）。durable，會寫進快照。
   pinned?: boolean;
+  // ACP 窗格底部終端機抽屜的開關與高度（只有 kind = "acp" 才有）。durable，會寫進
+  // 快照；抽屜的 PTY 本身不是 session，不在這裡（見 acp/drawer.ts）。
+  acpDrawer?: AcpDrawerState;
   // agent 這一回合最後的回覆（Stop hook）。本次執行的觀測值，不持久化。
   lastReply?: { text: string; at: number };
   // 這個 pane 是重啟後從快照重建的：畫面是上次的記錄，PTY 是新開的。
@@ -192,6 +196,8 @@ interface SessionState {
   /** 使用者備註；空字串 = 清除。 */
   setNote: (id: string, note: string) => void;
   setBriefPinned: (id: string, pinned: boolean) => void;
+  /** ACP 終端機抽屜的開關與高度；不是 ACP session 時不動。 */
+  setAcpDrawer: (id: string, drawer: AcpDrawerState) => void;
   /** hook payload 帶回來的 agent 身分（session_id / transcript_path）。 */
   setAgentIdentity: (
     id: string,
@@ -690,6 +696,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       sessions: s.sessions.map((x) =>
         x.id === id ? { ...x, briefPinned: pinned || undefined } : x,
       ),
+    }));
+  },
+
+  setAcpDrawer: (id, drawer) => {
+    const cur = get().sessions.find((x) => x.id === id);
+    if (!cur || cur.kind !== "acp" || sameDrawerState(cur.acpDrawer, drawer)) return;
+    set((s) => ({
+      sessions: s.sessions.map((x) => (x.id === id ? { ...x, acpDrawer: { ...drawer } } : x)),
     }));
   },
 

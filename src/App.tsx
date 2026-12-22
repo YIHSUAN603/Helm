@@ -81,6 +81,7 @@ import { useFolderStatusStore } from "./store/folderStatus";
 import { matchBinding } from "./commands/keymap";
 import { isTextEntryElement } from "./commands/keyTarget";
 import { AcpView } from "./components/AcpView/AcpView";
+import { AcpDrawer } from "./components/AcpDrawer/AcpDrawer";
 import { chooseAcpPermission } from "./acp/runtime";
 import { isPrefixKey, LAZYGIT_COMMAND_ID, resolvePrefixInput } from "./commands/prefix";
 import { usePrefixStore } from "./store/prefix";
@@ -697,7 +698,11 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
     >
       <PaneLabel session={s} />
       <SessionBrief session={s} />
-      {s.kind === "acp" ? <AcpView id={s.id} restored={s.restored === true} active={active} /> : <Terminal
+      {s.kind === "acp" && <AcpView id={s.id} restored={s.restored === true} active={active} />}
+      {s.kind === "acp" && (
+        <AcpDrawer sessionId={s.id} drawer={s.acpDrawer} visible={rect !== undefined} cwd={s.cwd} env={s.env} />
+      )}
+      {s.kind !== "acp" && <Terminal
         id={s.id}
         focused={active}
         visible={rect !== undefined}

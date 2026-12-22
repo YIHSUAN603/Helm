@@ -6,6 +6,7 @@ import { useSessionStore, type Session } from "../../store/sessions";
 import { statusDotClass } from "../../store/fleet";
 import type { SplitDir } from "../../store/layoutTree";
 import { splitPane, toggleZoomPane } from "../../commands/actions";
+import { toggleAcpDrawer } from "../../commands/acpDrawer";
 import { useLayoutStore } from "../../store/layout";
 import { findTreeBySession } from "../../store/layoutTree";
 import { listLaunchers } from "../../agents/registry";
@@ -119,6 +120,19 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
             }}
           >
             ⤢
+          </button>
+        )}
+        {session.kind === "acp" && (
+          <button
+            className="pane-drawer-toggle"
+            title={t("pane.drawer")}
+            aria-pressed={session.acpDrawer?.open === true}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleAcpDrawer(session.id);
+            }}
+          >
+            &gt;_
           </button>
         )}
         {splitButton("row", "◫", t("pane.splitRight"))}

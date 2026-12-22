@@ -75,6 +75,13 @@ interface TerminalProps {
   cwd?: string;
   shell?: string;
   program?: PtyProgram;
+  /**
+   * 純終端機模式（ACP 窗格的終端機抽屜）：這條 PTY 不是 session，所以不接 agent
+   * 感知的任何一條管線——不掃描（onScan／onBusy／onIdle）、不串流擷取、不註冊
+   * OSC 9／7501 handler（也不回覆 7501 探測）、不讀標題、不存 scrollback、不登記
+   * 提示畫面；spawn 時不注入 HELM_SESSION_ID／hook token／helm-ctl token。
+   */
+  plain?: boolean;
   /** Workspace recipe 快照下來的額外環境變數（建立時決定，之後不變）。 */
   env?: Record<string, string>;
   /** 啟動後送進 PTY 的指令（例如啟動某個 agent）。 */
@@ -139,6 +146,7 @@ function TerminalImpl({
   cwd,
   shell,
   program,
+  plain = false,
   env,
   launchCommand,
   streamEnabled,
@@ -291,7 +299,9 @@ function TerminalImpl({
     }
     fitRef.current = fitAddon;
     let writesPending = 0;
-    if (!program) {
+    // 會餵給 agent 感知（掃描、活動燈、scrollback 快照）的 PTY：一般 session。
+    const observed = !program && !plain;
+    if (observed) {
       registerScrollbackSource(id, term, () => readNormalBuffer(term), () => writesPending > 0);
     }
 
@@ -310,7 +320,7 @@ function TerminalImpl({
       }, 80);
     });
 
-    const titleDisposable = term.onTitleChange((t) => cbRef.current.onTitle?.(t));
+    const titleDisposable = plain ? undefined : term.onTitleChange((t) => cbRef.current.onTitle?.(t));
 
     // OSC 9（桌面通知）：Codex 設了 [tui] 的 notification_method = "osc9" 後，
     // 會以 `\x1b]9;<訊息>\x07` 通知審批/回合結束，訊息交給 onNotify 推導狀態。
@@ -318,7 +328,7 @@ function TerminalImpl({
     // 否則那些會被當成「回合結束」而誤報 done（見 osc9.ts）。
     // 忽略時仍回 true：沒有其他 OSC 9 consumer，xterm 對 OSC 9 也沒有內建行為，
     // 回 false 只會落入 unhandled 路徑產生雜訊（與下方 OSC 52 的 `?` 查詢同慣例）。
-    const oscDisposable = term.parser.registerOscHandler(9, (data) => {
+    const oscDisposable = plain ? undefined : term.parser.registerOscHandler(9, (data) => {
       const text = decodeOsc9(data);
       if (text !== null) cbRef.current.onNotify?.(text);
       return true;
@@ -329,7 +339,8 @@ function TerminalImpl({
     // 探測對任何程式都回覆：Helm 本來就處理得了這個協定；要不要採用某則回報由
     // onProgramStatus 依 profile 決定。回覆不是使用者輸入（isUserInput=false），
     // 不該讓 session 被當成「已使用」。
-    const osc7501Disposable = term.parser.registerOscHandler(7501, (data) => {
+    // 純終端機不回覆探測：沒有 session 能採用回報，讓程式照舊用標題顯示狀態。
+    const osc7501Disposable = plain ? undefined : term.parser.registerOscHandler(7501, (data) => {
       const status = decodeOsc7501(data);
       if (status === "probe") {
         void ptyWrite(id, OSC7501_PROBE_REPLY, false);
@@ -373,7 +384,7 @@ function TerminalImpl({
     // 掃描要跳過它以下的列，否則第一次真實掃描會從上次的畫面撈出過期提示。
     // 是函式而非數字：界線由 xterm marker 追蹤，pane 變寬 reflow 後列號會變。
     let scanFloor = (): number => 0;
-    const unregisterPromptScreen = registerPromptScreen(id, () => {
+    const unregisterPromptScreen = plain ? () => {} : registerPromptScreen(id, () => {
       if (writesPending > 0) return;
       return {
         text: readBufferText(term, scanFloor()).trimEnd(),
@@ -465,7 +476,9 @@ function TerminalImpl({
           shell: effectiveShell,
           program,
           env: envRef.current,
-          ctl: settings.ctlEnabled,
+          // 純終端機不在 session 列表裡：不給 helm-ctl 身分，也不讓 hook 對回 session。
+          ctl: plain ? false : settings.ctlEnabled,
+          ...(plain ? { hooks: false } : {}),
         },
         (bytes) => {
           // The channel has no unlisten: a message can land between React
@@ -474,7 +487,8 @@ function TerminalImpl({
           if (disposed) return;
           writesPending++;
           term.write(bytes, () => { writesPending--; });
-          if (!program) onOutput();
+          if (!observed) return;
+          onOutput();
           // 串流解碼供逐行擷取（stream:true 處理跨 chunk 的多位元組字元），
           // 只在需要時做：無 agent 的 session 解碼結果會被 handleStream 丟棄。
           // 旗標升起（被動偵測到 agent）時重建 decoder，丟棄停用期間可能殘留
@@ -520,7 +534,7 @@ function TerminalImpl({
       // 是有序的，所以之後的 PTY 位元組不可能插進重播區塊；而重播用裸 write，
       // 不經過 onOutput，因此 onBusy/onIdle/onScan/onStream 與 OSC handler 全都
       // 不會被這些歷史文字觸發。
-      if (!program) {
+      if (observed) {
         scanFloor = await replayScrollback(term, id);
       }
       if (disposed) return;
@@ -578,7 +592,8 @@ function TerminalImpl({
       cbRef.current.onSpawnError?.();
     });
 
-    const stopTrackingInput = trackTerminalInput(id, term, container);
+    // 「session 已被使用」只對 session 有意義；抽屜的 id 不是 session。
+    const stopTrackingInput = plain ? () => {} : trackTerminalInput(id, term, container);
     const dataDisposable = term.onData((data) => {
       void ptyWrite(id, data, false);
     });
@@ -625,10 +640,10 @@ function TerminalImpl({
       if (ptyResizeTimer) clearTimeout(ptyResizeTimer);
       resizeObserver.disconnect();
       resizeDisposable.dispose();
-      titleDisposable.dispose();
-      oscDisposable.dispose();
+      titleDisposable?.dispose();
+      oscDisposable?.dispose();
       osc52Disposable.dispose();
-      osc7501Disposable.dispose();
+      osc7501Disposable?.dispose();
       bufferDisposable.dispose();
       dataDisposable.dispose();
       stopTrackingInput();
@@ -636,7 +651,7 @@ function TerminalImpl({
       void ptyKill(id);
       disposeTerminal();
     };
-  }, [id, cwd, shell, program, launchCommand]);
+  }, [id, cwd, shell, program, plain, launchCommand]);
 
   // focus 時聚焦輸入並 refit（版面剛變動時尺寸可能剛更新）。
   useEffect(() => {
@@ -745,6 +760,7 @@ export const Terminal = memo(
     prev.cwd === next.cwd &&
     prev.shell === next.shell &&
     prev.program === next.program &&
+    prev.plain === next.plain &&
     prev.launchCommand === next.launchCommand &&
     prev.streamEnabled === next.streamEnabled,
   // env 刻意不比：它只在 spawn 當下經 envRef 讀取，而 session 的 env 建立後就

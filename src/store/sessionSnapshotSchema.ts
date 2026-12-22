@@ -11,7 +11,8 @@
 //   存 —— 身分（id / title / createdAt）、歸屬（workspaceId / cwd）、
 //         agent 身分（agentId / agentLabel / agentSessionIds / transcriptPath）、
 //         提醒卡的目標 / 進度 / 備註 / 釘選（goal / tasks / note / briefPinned）、
-//         側欄釘選（pinned），以及已封存的 session（root 的 archived）。
+//         側欄釘選（pinned）、ACP 終端機抽屜的開關與高度（acpDrawer），
+//         以及已封存的 session（root 的 archived）。
 //   丟 —— cost / tokensIn / tokensOut / contextLeftPercent / changedFiles /
 //         agentState / pendingApproval / pendingPrompt。
 // 丟掉的那排是「本次執行」的觀測值（sessions.ts 裡同一條分界註解）。結果是
@@ -32,6 +33,7 @@ import type { BriefTask } from "../agents/hookEvents.ts";
 import { normalizeAcpLaunch } from "../acp/launch.ts";
 import { normalizeAcpConversation, type AcpConversation } from "../acp/conversation.ts";
 import type { AcpLaunchSpec } from "../agents/types.ts";
+import { normalizeDrawerState, sameDrawerState, type AcpDrawerState } from "../acp/drawer.ts";
 
 /**
  * 快照格式版本。認不得（或缺）就整份丟棄冷啟動，永不 migrate —— 猜錯舊格式
@@ -91,6 +93,11 @@ export interface SnapshotSession {
   briefPinned?: boolean;
   /** 側欄釘選：固定排在所屬 workspace 的最上面（分割群組任一成員釘選即整塊釘選）。 */
   pinned?: boolean;
+  /**
+   * ACP 窗格底部終端機抽屜的開關與高度（只有 kind = "acp" 才有）。選填、不 bump
+   * version。只記這兩項、不記 scrollback：還原時抽屜原本是開的就開一條全新的 shell。
+   */
+  acpDrawer?: AcpDrawerState;
 }
 
 /**
@@ -155,6 +162,7 @@ export interface ProjectableSession {
   note?: string;
   briefPinned?: boolean;
   pinned?: boolean;
+  acpDrawer?: AcpDrawerState;
   /** 這個 pane 是還原出來的 —— 決定 lastLaunchCommand 取 carried 還是現值。 */
   restored?: boolean;
 }
@@ -235,6 +243,7 @@ export function projectSession(s: ProjectableSession, carried?: string): Snapsho
   if (s.note) out.note = s.note;
   if (s.briefPinned) out.briefPinned = true;
   if (s.pinned) out.pinned = true;
+  if (s.kind === "acp" && s.acpDrawer) out.acpDrawer = { open: s.acpDrawer.open, height: s.acpDrawer.height };
   // restored 刻意不寫進快照：那會讓資料格式等於宣告「還原＝行程已死」，
   // 未來由 daemon 接回活著的 PTY 時就得改格式。
   return out;
@@ -243,15 +252,15 @@ export function projectSession(s: ProjectableSession, carried?: string): Snapsho
 /**
  * 執行期 session → 封存紀錄。沿用 projectSession，所以 lastLaunchCommand 的
  * carried 規則與快照完全一致（還原出來的 session 不會把合成的接續指令當成原始
- * 啟動指令封存起來）。釘選與 agentRunning 不留：接續後回到 workspace 最後面、
- * 以新的 PTY 重新開始，兩者都不再成立。
+ * 啟動指令封存起來）。釘選、agentRunning 與抽屜狀態不留：接續後回到 workspace
+ * 最後面、以新的 PTY 重新開始，這些都不再成立。
  */
 export function toArchivedSession(
   s: ProjectableSession,
   carried: string | undefined,
   archivedAt: number,
 ): SnapshotArchivedSession {
-  const { pinned: _pinned, agentRunning: _running, ...rest } = projectSession(s, carried);
+  const { pinned: _pinned, agentRunning: _running, acpDrawer: _drawer, ...rest } = projectSession(s, carried);
   return { ...rest, status: "idle", archivedAt };
 }
 
@@ -355,6 +364,7 @@ function normalizeSession(item: unknown): SnapshotSession | null {
     note,
     briefPinned,
     pinned,
+    acpDrawer,
   } = item as Record<string, unknown>;
   if (typeof id !== "string" || id === "") return null;
   if (typeof title !== "string") return null;
@@ -404,6 +414,8 @@ function normalizeSession(item: unknown): SnapshotSession | null {
   if (typeof note === "string" && note.trim() !== "") out.note = note;
   if (briefPinned === true) out.briefPinned = true;
   if (pinned === true) out.pinned = true;
+  const cleanDrawer = kind === "acp" ? normalizeDrawerState(acpDrawer) : undefined;
+  if (cleanDrawer) out.acpDrawer = cleanDrawer;
   return out;
 }
 
@@ -421,8 +433,8 @@ function normalizeArchivedList(raw: unknown, liveIds: ReadonlySet<string>): Snap
     const { archivedAt } = item as Record<string, unknown>;
     if (typeof archivedAt !== "number" || !Number.isFinite(archivedAt)) continue;
     seen.add(base.id);
-    // 封存項目不帶釘選與 agentRunning（見 toArchivedSession）。
-    const { pinned: _pinned, agentRunning: _running, ...rest } = base;
+    // 封存項目不帶釘選、agentRunning 與抽屜狀態（見 toArchivedSession）。
+    const { pinned: _pinned, agentRunning: _running, acpDrawer: _drawer, ...rest } = base;
     out.push({ ...rest, archivedAt });
   }
   return capArchived(out);
@@ -693,6 +705,7 @@ export function snapshotFieldsEqual(a: ProjectableSession, b: ProjectableSession
     a.note === b.note &&
     Boolean(a.briefPinned) === Boolean(b.briefPinned) &&
     Boolean(a.pinned) === Boolean(b.pinned) &&
+    sameDrawerState(a.acpDrawer, b.acpDrawer) &&
     sameStringArray(a.agentSessionIds, b.agentSessionIds)
   );
 }

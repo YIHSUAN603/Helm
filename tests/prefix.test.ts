@@ -2,6 +2,7 @@
 // 執行：node --experimental-strip-types tests/prefix.test.ts
 import assert from "node:assert";
 import {
+  ACP_DRAWER_COMMAND_ID,
   DIGITS_LABEL,
   LAZYGIT_COMMAND_ID,
   PREFIX_TABLE,
@@ -75,6 +76,7 @@ function runId(armed: boolean, e: KeyEventLike): string | null {
   check("prefix w → workspace:new", runId(true, ev({ key: "w", code: "KeyW" })) === "workspace:new");
   check("prefix g → focus:sidebar", runId(true, ev({ key: "g", code: "KeyG" })) === "focus:sidebar");
   check("prefix l toggles LazyGit", runId(true, ev({ key: "l", code: "KeyL" })) === LAZYGIT_COMMAND_ID);
+  check("prefix d toggles the ACP terminal drawer", runId(true, ev({ key: "d", code: "KeyD" })) === ACP_DRAWER_COMMAND_ID);
   check(
     "prefix N（Shift+n）→ reject-active，與小寫 n 區分",
     runId(true, ev({ key: "N", code: "KeyN", shiftKey: true })) === "approval:reject-active",

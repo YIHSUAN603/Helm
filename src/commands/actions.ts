@@ -39,6 +39,7 @@ import { computeLayout, findTreeBySession, type LayoutNode, type SplitDir } from
 import { fleetStateOfSession, nextIdInState, type FleetState } from "../store/fleet";
 import { getProfile } from "../agents/registry";
 import { ptyWrite } from "../ipc/pty";
+import { sendPrefixLiteralToDrawer } from "./acpDrawer";
 import { focusActiveTerminal, focusRegion } from "../focus/focusUtils";
 import { useUiStore } from "../store/ui";
 import {
@@ -567,6 +568,8 @@ export function resumeActiveAgent(): void {
 /** screen-style C-a a / C-a C-a: write a literal Ctrl+A (0x01) to the active PTY. */
 export function sendPrefixLiteral(): void {
   const { activeId, sessions } = useSessionStore.getState();
+  // 焦點在 ACP 終端機抽屜裡：抽屜是一般終端機，字面 Ctrl+A 送進它的 shell。
+  if (activeId && sendPrefixLiteralToDrawer(activeId)) return;
   if (activeId && sessions.find((session) => session.id === activeId)?.kind !== "acp") {
     void ptyWrite(activeId, "\x01");
   }

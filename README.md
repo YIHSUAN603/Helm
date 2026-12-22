@@ -305,6 +305,7 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | `f` | Git Panel |
 | `l` | Git: Open LazyGit |
 | `v` | Review Changes (multi-file diff) |
+| `d` | Toggle ACP terminal drawer |
 | `e` | Toggle Sidebar |
 | `b` | Notifications |
 | `m` | Session brief |
