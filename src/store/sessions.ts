@@ -12,7 +12,7 @@ import {
   isBusyState,
   shouldDesktopNotify,
 } from "./notificationRouter";
-import { desktopNotifyContext, routeAlert, type AlertScope } from "./alertRoute";
+import { desktopNotifyContext, maybePlayAlertSound, routeAlert, type AlertScope } from "./alertRoute";
 import { useNotificationsStore } from "./notifications";
 import { invalidatePromptButtons, promptButtons } from "./promptNotifications";
 import { isWaitingKind, type NotifyKind } from "./notificationCenter";
@@ -257,6 +257,7 @@ export function notifyPendingPrompt(sess: Session): void {
     const kind = current.pendingPrompt?.kind ?? "approval";
     const text = current.pendingPrompt?.text ?? current.pendingApproval;
     if (!text) return;
+    maybePlayAlertSound(current, kind, text, alertScope());
     const ctx = desktopNotifyContext(current, kind, alertScope());
     if (!shouldDesktopNotify(id, kind, text, ctx, Date.now())) return;
     const menu = current.kind === "acp"

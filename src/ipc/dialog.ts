@@ -32,3 +32,13 @@ export async function pickSpriteSheet(): Promise<string | null> {
   });
   return typeof res === "string" ? res : null;
 }
+
+/** Native picker for a notification sound (.wav / .mp3 / .ogg); null if cancelled. */
+export async function pickSoundFile(): Promise<string | null> {
+  const res = await open({
+    directory: false,
+    multiple: false,
+    filters: [{ name: "Sound", extensions: ["wav", "mp3", "ogg"] }],
+  });
+  return typeof res === "string" ? res : null;
+}

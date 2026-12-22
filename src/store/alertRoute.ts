@@ -10,12 +10,18 @@
 import { visibleSessionIdsNow } from "./layout";
 import { NOTIFY_TOGGLE_KEYS } from "./notificationCenter";
 import { useNotificationsStore } from "./notifications";
-import { shouldDesktopNotify, type DesktopNotifyContext } from "./notificationRouter";
+import {
+  shouldDesktopNotify,
+  shouldPlayAlertSound,
+  type DesktopNotifyContext,
+} from "./notificationRouter";
 import { useSettingsStore } from "./settings";
 import { resolveFocusedWorkspace } from "./workspaceGroups";
 import type { NotifyKind } from "./notificationCenter";
 import type { Session } from "./sessions";
 import { notify } from "../ipc/notify";
+import { playSound } from "../sound/player";
+import { isSoundKind } from "../sound/soundChoice";
 import { t } from "../i18n";
 
 /** gating 需要的全域環境；由呼叫端從 session store 讀出來傳進來。 */
@@ -46,6 +52,34 @@ export function desktopNotifyContext(
     paneVisible: visibleIds.includes(sess.id),
     notifyHiddenPanes: st.notifyHiddenPanes,
   };
+}
+
+/**
+ * 音效的 gating 環境：焦點／歸屬欄位與桌面通知同一份，只有 enabled 不同 ——
+ * 音效有自己的總開關，且該類型必須選了音色（選「關閉」等於沒開）。
+ */
+export function soundContext(sess: Session, kind: NotifyKind, scope: AlertScope): DesktopNotifyContext {
+  const st = useSettingsStore.getState();
+  const base = desktopNotifyContext(sess, kind, scope);
+  const choice = isSoundKind(kind) ? st.soundChoices[kind] : undefined;
+  return { ...base, enabled: st.soundEnabled && choice !== undefined && choice.type !== "off" };
+}
+
+/**
+ * 依設定播放該事件的音效（經 shouldPlayAlertSound 同一套聚焦抑制與去重）。
+ * 音效失敗（檔案不見了、被瀏覽器擋自動播放）不能影響通知流程，一律吞掉。
+ */
+export function maybePlayAlertSound(
+  sess: Session,
+  kind: NotifyKind,
+  dedupe: string,
+  scope: AlertScope,
+): void {
+  if (!isSoundKind(kind)) return;
+  const ctx = soundContext(sess, kind, scope);
+  if (!shouldPlayAlertSound(sess.id, kind, dedupe, ctx, Date.now())) return;
+  const st = useSettingsStore.getState();
+  playSound(st.soundChoices[kind], st.soundVolume).catch(() => {});
 }
 
 export interface AlertText {
@@ -80,6 +114,7 @@ export function routeAlert(
     text: text.center,
     resolved: text.resolved,
   });
+  maybePlayAlertSound(sess, kind, text.dedupe, scope);
   const ctx = desktopNotifyContext(sess, kind, scope);
   if (!shouldDesktopNotify(sess.id, kind, text.dedupe, ctx, Date.now())) return;
   notify(sess.id, t(`notify.${kind}`, { label: sess.agentLabel ?? "Agent" }), text.body);
