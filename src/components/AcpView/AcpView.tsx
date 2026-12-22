@@ -2,11 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { KeyboardEvent } from "react";
 import {
   addAcpShellEntry, authenticateAcp, cancelAcpTurn, clearAcpConversation, clearAcpQueue, cycleAcpMode, cycleAcpModel,
-  finishAcpShellEntry, getAcpHandoff, getAcpView, queueAcpPrompt, selectAcpPermission, sendAcpPrompt,
+  finishAcpShellEntry, getAcpHandoff, getAcpView, queueAcpPrompt, selectAcpPermission, sendAcpPrompt, sendAcpQueued,
   setAcpSessionConfig, setAcpSessionMode, startAcp, subscribeAcp, switchAcpAgent, type AcpCycleResult, type AcpPromptPayload,
 } from "../../acp/runtime";
 import {
-  activeMention, addShellContext, completeMention, fuzzyMatchFiles, joinCwd, mentionLabel, normalizeEditedText,
+  activeMention, addShellContext, completeMention, fuzzyMatchFiles, joinCwd, MAX_SHELL_CONTEXTS, mentionLabel, normalizeEditedText,
   parseMentions, rangedResource, rangedText, shellContextBlock, shellOutputText, shellRunLabel,
   type MentionToken, type ShellRun,
 } from "../../acp/composer";
@@ -452,6 +452,20 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     }
   }
 
+  /** 把排隊的訊息放回輸入框：文字接在目前草稿前面，選擇器的檔案與 shell 結果還原成 chip。 */
+  function restoreQueued() {
+    const queued = clearAcpQueue(id);
+    if (!queued) return;
+    const restore = queued.restore ?? { files: queued.files, shellRuns: [] };
+    setDraft((current) => current.trim() ? queued.text + "\n" + current : queued.text);
+    setFiles((previous) => uniqueLinks([...restore.files, ...previous]).slice(0, MAX_ACP_FILES));
+    setShellContexts((previous) => [...restore.shellRuns, ...previous].slice(-MAX_SHELL_CONTEXTS));
+    setCommandsOpen(false);
+    setMention(undefined);
+    setShellMode(false);
+    input.current?.focus();
+  }
+
   function resetComposer() {
     setDraft("");
     setCommandsOpen(false);
@@ -505,7 +519,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
       setFileError(true);
       return;
     }
-    return { text, files: combined, context, labels };
+    return { text, files: combined, context, labels, restore: { files, shellRuns: shellContexts } };
   }
 
   async function submit(interject = false) {
@@ -634,8 +648,11 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     setDraft(next.draft);
     setMention(undefined);
     requestAnimationFrame(() => {
-      input.current?.focus();
-      input.current?.setSelectionRange(next.caret, next.caret);
+      const element = input.current;
+      if (!element) return;
+      element.focus();
+      // 這一格之間已經又打了字時不要把游標拉回去。
+      if (element.value === next.draft) element.setSelectionRange(next.caret, next.caret);
     });
   }
 
@@ -869,9 +886,16 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   if (restoreFocus) input.current?.focus();
                 }}
               />}
-              {view.queued && <div className="acp-queued" role="status" data-interject={view.queued.interject || undefined}>
-                <span className="acp-queued-label">{t(view.queued.interject ? "acp.interjectPending" : "acp.queued")}</span>
+              {view.queued && <div className="acp-queued" role="status" data-interject={view.queued.interject || undefined}
+                data-held={view.queued.held || undefined}>
+                <span className="acp-queued-label">{t(view.queued.held ? "acp.queueHeld." + (view.queued.heldReason ?? "failed")
+                  : view.queued.interject ? "acp.interjectPending" : "acp.queued")}</span>
                 <span className="acp-queued-text" title={queuedPreview(view.queued)}>{queuedPreview(view.queued)}</span>
+                {view.queued.held && <button type="button" className="acp-queued-action" onClick={() => {
+                  sendAcpQueued(id);
+                  input.current?.focus();
+                }}>{t("acp.sendQueued")}</button>}
+                <button type="button" className="acp-queued-action" onClick={restoreQueued}>{t("acp.restoreQueued")}</button>
                 <button type="button" onClick={() => {
                   clearAcpQueue(id);
                   input.current?.focus();

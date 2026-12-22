@@ -50,7 +50,8 @@ export async function acpWrite(id, line) {
     reply({ configOptions: configOptions() });
   }
   if (request.method === "session/cancel" && process.pending !== undefined) {
-    deliver({ id: process.pending, result: { stopReason: "cancelled" } });
+    // 有些 adapter 收到 cancel 後仍回 end_turn。
+    deliver({ id: process.pending, result: { stopReason: window.__endTurnOnCancel ? "end_turn" : "cancelled" } });
     process.pending = undefined;
   }
   if (request.method === "session/prompt") {
@@ -58,8 +59,8 @@ export async function acpWrite(id, line) {
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "reply: " + text.slice(0, 40) } });
     if (text.startsWith("slow")) {
       process.pending = request.id;
-      window.__finishTurn = () => {
-        deliver({ id: process.pending, result: { stopReason: "end_turn" } });
+      window.__finishTurn = (stopReason = "end_turn") => {
+        deliver({ id: process.pending, result: { stopReason } });
         process.pending = undefined;
       };
     } else {
@@ -279,6 +280,50 @@ def main():
         expect(model).to_have_text("Fast model")
         recent = page.evaluate("JSON.parse(localStorage.getItem('helm.acpRecentModels'))")
         r.eq("recent models are stored per launcher, newest first", list(recent.values()), [["fast", "sample"]])
+
+        # ── 7. 使用者取消或本輪失敗時，一般排隊的訊息保留不送 ──
+        count = page.evaluate(PROMPTS + ".length")
+        prompt.fill("slow third")
+        prompt.press("Enter")
+        expect(pane.locator(".acp-cancel")).to_be_visible()
+        prompt.fill("after cancel")
+        prompt.press("Enter")
+        expect(queued).to_contain_text("已排隊")
+        prompt.press("Escape")
+        expect(pane.locator(".acp-cancel")).to_have_count(0)
+        expect(queued).to_have_attribute("data-held", "true")
+        expect(queued).to_contain_text("未送出：本輪已取消")
+        page.wait_for_timeout(300)
+        r.eq("Esc keeps the queued message unsent", page.evaluate(PROMPTS + ".length"), count + 1)
+        prompt.fill("typed meanwhile")
+        queued.get_by_role("button", name="放回草稿").click()
+        expect(queued).to_have_count(0)
+        expect(prompt).to_have_value("after cancel\ntyped meanwhile")
+
+        prompt.fill("slow fourth")
+        prompt.press("Enter")
+        prompt.fill("after end_turn cancel")
+        prompt.press("Enter")
+        page.evaluate("window.__endTurnOnCancel = true")
+        pane.locator(".acp-cancel").click()
+        expect(queued).to_contain_text("未送出：本輪已取消")
+        page.evaluate("window.__endTurnOnCancel = false")
+        r.eq("a cancel answered with end_turn still holds the message", page.evaluate(PROMPTS + ".length"), count + 2)
+        queued.get_by_role("button", name="送出", exact=True).click()
+        expect(queued).to_have_count(0)
+        page.wait_for_function(f"{PROMPTS}.length === {count + 3}")
+        r.eq("Send releases a held message", page.evaluate(PROMPTS + ".at(-1)"),
+             [{"type": "text", "text": "after end_turn cancel"}])
+
+        prompt.fill("slow fifth")
+        prompt.press("Enter")
+        prompt.fill("after refusal")
+        prompt.press("Enter")
+        page.evaluate("window.__finishTurn('refusal')")
+        expect(queued).to_contain_text("未送出：本輪失敗")
+        r.eq("a refused turn holds the message", page.evaluate(PROMPTS + ".length"), count + 4)
+        queued.get_by_role("button", name="取消排隊的訊息").click()
+        expect(queued).to_have_count(0)
 
         ctx.close()
         browser.close()

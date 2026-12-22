@@ -451,6 +451,9 @@
   font-size: .92em;
 }
 .acp-queued[data-interject] { border-inline-start-color: var(--c-yellow); }
+.acp-queued[data-held] { border-inline-start-color: var(--c-red); }
+.acp-queued[data-held] .acp-queued-label { color: var(--c-red); }
+.acp-pane .acp-queued .acp-queued-action { color: var(--fg); }
 .acp-queued-label { flex: none; color: var(--acp-dim); }
 .acp-queued-text {
   flex: 1 1 auto;

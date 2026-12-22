@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   activeMention, addShellContext, completeMention, cycleValue, fuzzyMatchFiles, joinCwd, mentionLabel,
-  nextRecentModel, normalizeEditedText, parseMentions, parseRecentModels, pushRecent, rangedResource, rangedText,
-  shellContextBlock, shellOutputText, type ShellRun,
+  nextRecentModel, normalizeEditedText, parseMentions, parseRecentModels, pushRecent, queueReleaseAfterTurn,
+  rangedResource, rangedText, shellContextBlock, shellOutputText, type ShellRun,
 } from "../src/acp/composer.ts";
 
 test("@ completion only starts at a word boundary and stops at ranges", () => {
@@ -111,4 +111,24 @@ test("stored recent models are validated", () => {
   assert.deepEqual(parseRecentModels("[]"), {});
   assert.deepEqual(parseRecentModels("not json"), {});
   assert.deepEqual(parseRecentModels(null), {});
+});
+
+test("a queued message is sent only after a turn that ended normally", () => {
+  const finished = (stopReason: string) => ({ type: "finished" as const, stopReason });
+  assert.deepEqual(queueReleaseAfterTurn(false, finished("end_turn"), false), { release: true });
+  // 使用者按 Esc／Ctrl+C／■ 取消：adapter 回 cancelled 或仍回 end_turn 都要保留。
+  assert.deepEqual(queueReleaseAfterTurn(false, finished("cancelled"), true), { release: false, reason: "cancelled" });
+  assert.deepEqual(queueReleaseAfterTurn(false, finished("end_turn"), true), { release: false, reason: "cancelled" });
+  assert.deepEqual(queueReleaseAfterTurn(false, finished("cancelled"), false), { release: false, reason: "cancelled" });
+  for (const stopReason of ["refusal", "max_tokens", "max_turn_requests", "unknown"]) {
+    assert.deepEqual(queueReleaseAfterTurn(false, finished(stopReason), false), { release: false, reason: "failed" });
+  }
+  assert.deepEqual(queueReleaseAfterTurn(false, { type: "failed" }, false), { release: false, reason: "failed" });
+});
+
+test("an interjection is sent however the cancelled turn ends, unless the request failed", () => {
+  for (const stopReason of ["cancelled", "end_turn", "refusal", "max_tokens"]) {
+    assert.deepEqual(queueReleaseAfterTurn(true, { type: "finished", stopReason }, true), { release: true });
+  }
+  assert.deepEqual(queueReleaseAfterTurn(true, { type: "failed" }, true), { release: false, reason: "failed" });
 });

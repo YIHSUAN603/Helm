@@ -13,7 +13,9 @@ import {
 } from "./conversation";
 import { createAcpLaunch } from "./launch";
 import { selectWorkspaceMcp, type AcpMcpServer } from "./mcp";
-import { nextRecentModel, parseRecentModels, pushRecent } from "./composer";
+import {
+  nextRecentModel, parseRecentModels, pushRecent, queueReleaseAfterTurn, type QueueHoldReason, type ShellRun, type TurnOutcome,
+} from "./composer";
 import { isAcpClearCommand, isAcpSlashCommand, type AcpFileLink } from "./promptInput";
 import { AcpStartupTimeout, classifyAcpStartupFailure, isAcpSessionMissing, type AcpStartupFailure } from "./startup";
 import { cleanAcpText, truncateDisplayText } from "./decode";
@@ -48,6 +50,11 @@ export interface AcpPromptPayload {
   context: readonly ContentBlock[];
   /** 對話紀錄裡代表 context 的標籤（例如 `src/a.ts#20-45`、`$ npm test`）。 */
   labels: readonly string[];
+  /**
+   * 輸入框原本的附件（選擇器加的檔案、shell 結果的原始資料）。runtime 不使用，只讓「放回草稿」
+   * 能還原成 chip；`@path` 提及與行範圍仍在 text 裡，重新送出時會再解析。
+   */
+  restore?: { files: readonly AcpFileLink[]; shellRuns: readonly ShellRun[] };
 }
 
 /**
@@ -56,6 +63,12 @@ export interface AcpPromptPayload {
  */
 export interface QueuedPrompt extends AcpPromptPayload {
   interject: boolean;
+  /**
+   * 保留、不自動送出：本輪被取消或失敗（見 queueReleaseAfterTurn），或送出失敗。
+   * 任何自動 flush 路徑都不送 held 的訊息，只能由使用者按「送出」或「放回草稿」。
+   */
+  held?: true;
+  heldReason?: QueueHoldReason;
 }
 
 interface AcpViewState {
@@ -115,6 +128,8 @@ interface Controller {
   /** Set while /clear waits for session/new, so the new session's early updates are buffered. */
   clearing?: boolean;
   embeddedContext?: boolean;
+  /** 本輪被要求取消（cancelAcpTurn 設定、prompt-sent 重設）：有些 adapter 取消後仍回 end_turn。 */
+  cancelRequested?: boolean;
 }
 
 const blank: AcpViewState = { phase: "idle", busy: false, transcript: createTranscript(), notices: [] };
@@ -156,8 +171,6 @@ function syncTurn(controller: Controller, event: TurnEvent): void {
     const turnStartedAt = busy ? controller.view.turnStartedAt ?? Date.now() : undefined;
     publish(controller, { busy, permission, turnStartedAt });
   }
-  // 本輪結束（含取消）就送出排隊的訊息。
-  if (!busy) scheduleQueueFlush(controller);
   const store = useSessionStore.getState();
   const state = deriveAcpAgentState(controller.turn);
   if (state === "waiting" && permission) {
@@ -649,6 +662,7 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   persistConversation(controller);
   const summary = text.trim() ? text : [...labels, ...files.map((file) => file.name)].join(", ");
   store.setGoal(id, cleanAcpText(summary), Date.now());
+  controller.cancelRequested = false;
   syncTurn(controller, { type: "prompt-sent" });
   void controller.client.prompt(controller.sessionId, blocks).then((result) => {
     if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
@@ -661,6 +675,7 @@ export function sendAcpPrompt(id: string, text: string, options?: {
     store.setLastReply(id, lastAgentReply(controller.view.transcript), Date.now());
     syncTurn(controller, { type: "prompt-finished", stopReason: result.stopReason });
     if (controller.turn.errorMessage) notice(controller, { key: "acp.turnError", detail: controller.turn.errorMessage });
+    settleQueue(controller, { type: "finished", stopReason: result.stopReason });
   }, (error) => {
     if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
     for (const permission of [...controller.permissions]) permission.finish(CANCELLED);
@@ -668,13 +683,16 @@ export function sendAcpPrompt(id: string, text: string, options?: {
     const message = truncateDisplayText(cleanAcpText(String(error)), 1_000);
     syncTurn(controller, { type: "prompt-failed", message });
     notice(controller, { key: "acp.turnError", detail: message });
+    settleQueue(controller, { type: "failed" });
   });
   return { ok: true };
 }
 
 export function cancelAcpTurn(id: string): void {
   const controller = controllers.get(id);
-  if (controller?.view.busy && controller.sessionId) controller.client.cancel(controller.sessionId);
+  if (!controller?.view.busy || !controller.sessionId) return;
+  controller.cancelRequested = true;
+  controller.client.cancel(controller.sessionId);
 }
 
 /**
@@ -744,26 +762,47 @@ function canSendNow(controller: Controller): boolean {
 }
 
 function scheduleQueueFlush(controller: Controller): void {
-  if (!controller.view.queued) return;
+  if (!controller.view.queued || controller.view.queued.held) return;
   queueMicrotask(() => flushQueue(controller));
 }
 
-function flushQueue(controller: Controller): void {
+function holdQueued(controller: Controller, queued: QueuedPrompt, reason: QueueHoldReason): void {
+  publish(controller, { queued: { ...queued, held: true, heldReason: reason } });
+}
+
+/** 一輪結束時（prompt-finished／prompt-failed）決定排隊的訊息要放行還是保留，只判斷這一次。 */
+function settleQueue(controller: Controller, outcome: TurnOutcome): void {
   const queued = controller.view.queued;
-  if (!queued || controllers.get(controller.id) !== controller || !canSendNow(controller)) return;
-  publish(controller, { queued: undefined });
+  if (!queued || queued.held) return;
+  const decision = queueReleaseAfterTurn(queued.interject, outcome, controller.cancelRequested === true);
+  if (decision.release) scheduleQueueFlush(controller);
+  else holdQueued(controller, queued, decision.reason);
+}
+
+/** 送出排隊的訊息：先送，成功才清掉；失敗時保留並標成 held，內容不會消失。 */
+function flushQueue(controller: Controller, force = false): void {
+  const queued = controller.view.queued;
+  if (!queued || (queued.held && !force) || controllers.get(controller.id) !== controller || !canSendNow(controller)) return;
   if (isAcpClearCommand(queued.text) && !queued.files.length && !queued.context.length) {
-    void clearAcpConversation(controller.id);
+    // /clear 是非同步的，期間 finally 會再觸發 flush；先移出排隊格，失敗再放回（標成 held）。
+    publish(controller, { queued: undefined });
+    void clearAcpConversation(controller.id).then((cleared) => {
+      if (!cleared && controllers.get(controller.id) === controller && !controller.view.queued) {
+        holdQueued(controller, queued, "sendFailed");
+      }
+    });
     return;
   }
   const result = sendAcpPrompt(controller.id, queued.text, {
     files: queued.files, context: queued.context, labels: queued.labels,
   });
-  if (!result.ok) notice(controller, { key: "acp.queueFailed" });
+  if (controller.view.queued !== queued) return;
+  if (result.ok) publish(controller, { queued: undefined });
+  else holdQueued(controller, queued, "sendFailed");
 }
 
 /**
- * 執行中送出：放進唯一的排隊格（取代原本那則），本輪結束後自動送出。
+ * 執行中送出：放進唯一的排隊格（取代原本那則），本輪正常結束後自動送出。
  * `interject`（Ctrl+Enter）另外要求取消本輪，取消完成後立刻送出。
  */
 export function queueAcpPrompt(id: string, prompt: AcpPromptPayload, interject = false): boolean {
@@ -773,6 +812,21 @@ export function queueAcpPrompt(id: string, prompt: AcpPromptPayload, interject =
   if (interject) cancelAcpTurn(id);
   scheduleQueueFlush(controller);
   return true;
+}
+
+/**
+ * 使用者對保留的訊息按「送出」：可以送就立刻送；代理程式仍在處理時解除保留，
+ * 變回一般排隊（本輪正常結束後送出）。
+ */
+export function sendAcpQueued(id: string): void {
+  const controller = controllers.get(id);
+  const queued = controller?.view.queued;
+  if (!controller || !queued) return;
+  if (canSendNow(controller)) {
+    flushQueue(controller, true);
+    return;
+  }
+  publish(controller, { queued: { ...queued, held: undefined, heldReason: undefined } });
 }
 
 /** 取消排隊的訊息，回傳被取消的內容（讓輸入框可以放回草稿）。 */

@@ -152,6 +152,31 @@ export function fuzzyMatchFiles(query: string, files: readonly string[], limit =
   return scored.slice(0, limit).map(({ path }) => path);
 }
 
+// ───────────────────────── 排隊訊息 ─────────────────────────
+
+/** 排隊訊息被保留（不自動送出）的原因。 */
+export type QueueHoldReason = "cancelled" | "failed" | "sendFailed";
+
+/** 一輪的結束方式：收到 session/prompt 的回應，或請求本身失敗。 */
+export type TurnOutcome = { type: "finished"; stopReason: string } | { type: "failed" };
+
+/**
+ * 一輪結束時，排隊的訊息要放行還是保留（只在 prompt-finished／prompt-failed 判斷一次）。
+ * - 插話（Ctrl+Enter）本來就是要取消本輪再送，任何 stopReason 都放行；請求失敗時保留。
+ * - 一般排隊只在正常結束（end_turn）且使用者沒有要求取消時放行。有些 adapter 收到
+ *   cancel 後仍回 end_turn，所以另外看 `cancelRequested`，不能只看 stopReason。
+ */
+export function queueReleaseAfterTurn(
+  interject: boolean,
+  outcome: TurnOutcome,
+  cancelRequested: boolean,
+): { release: true } | { release: false; reason: QueueHoldReason } {
+  if (outcome.type === "failed") return { release: false, reason: "failed" };
+  if (interject) return { release: true };
+  if (cancelRequested || outcome.stopReason === "cancelled") return { release: false, reason: "cancelled" };
+  return outcome.stopReason === "end_turn" ? { release: true } : { release: false, reason: "failed" };
+}
+
 // ───────────────────────── ! shell 結果 ─────────────────────────
 
 /** 一次本機 shell 執行的結果（Rust 的 ShellResult 加上指令與 cwd）。 */
