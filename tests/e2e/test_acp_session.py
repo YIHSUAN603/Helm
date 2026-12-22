@@ -385,7 +385,10 @@ def main():
         expect(header.locator(".acp-status")).to_have_attribute("data-state", "approval")
         expect(page.locator(f'.session-item[data-session-id="{target}"] .sidebar-mode')).to_have_text("等待核准")
         cancel = pane.locator(".acp-cancel")
-        expect(cancel).to_be_focused()
+        # 執行中輸入框仍可使用（Enter 排隊、Ctrl+Enter 插話），焦點留在輸入框。
+        expect(prompt).to_be_enabled()
+        expect(prompt).to_be_focused()
+        expect(cancel).to_be_visible()
         page.evaluate("""async () => {
           const { focusActiveTerminal } = await import('/src/focus/focusUtils.ts');
           focusActiveTerminal();
@@ -511,7 +514,7 @@ def main():
         prompt.fill("Cancel this turn")
         prompt.press("Enter")
         expect(page.locator(".acp-permission")).to_be_visible()
-        page.locator(".acp-composer").get_by_role("button").press("Escape")
+        page.locator(".acp-composer .acp-cancel").press("Escape")
         expect(prompt).to_be_enabled()
         r.eq("escape cancels outstanding permissions", page.evaluate(outcomes)[-1], {"outcome": "cancelled"})
 

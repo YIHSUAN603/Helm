@@ -430,6 +430,18 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | `ContextMenu · Shift+F10` | Open the launcher menu on a pane's split button |
 | `Enter · Esc` | Confirm / cancel a pending confirmation |
 
+### ACP composer
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Send; while the agent works, queue it (one slot, replaced by the next) and send when the turn ends |
+| `Ctrl+Enter` | Interject: cancel the turn, then send right away (same as Enter when idle) |
+| `!` | In an empty input, enter local shell mode (Esc, or Backspace when empty, leaves) |
+| `@` | Mention a file (fuzzy match; @path#20-45 for a line range) |
+| `Ctrl+E` | Edit the draft in an external editor |
+| `Shift+Tab` | Cycle agent modes (when there are two or more) |
+| `F2` | Cycle recently used models |
+
 ### Terminal
 
 | Key | Action |

@@ -1,6 +1,6 @@
 import { Component, lazy, memo, Suspense } from "react";
 import { cleanAcpText } from "../../acp/decode";
-import { changedFilesFromTool, type TranscriptEntry } from "../../acp/transcript";
+import { changedFilesFromTool, type ShellEntry, type TranscriptEntry } from "../../acp/transcript";
 import type { ContentBlock, ToolCall } from "../../acp/types";
 import { useT } from "../../i18n";
 import { useUiStore } from "../../store/ui";
@@ -85,6 +85,33 @@ function ToolEntry({ tool, sessionId, author }: { tool: Readonly<ToolCall>; sess
   </details>;
 }
 
+/** `!` shell 模式的本機指令：只顯示給使用者，不是 agent 的工具呼叫。 */
+function LocalShellEntry({ entry }: { entry: ShellEntry }) {
+  const t = useT();
+  const command = cleanAcpText(entry.command);
+  const status = entry.status === "running" ? t("acp.shellRunning")
+    : entry.status === "failed" ? t("acp.shellFailed")
+      : entry.timedOut ? t("acp.shellTimedOut")
+        : entry.exitCode === null || entry.exitCode === undefined ? t("acp.shellTerminated")
+          : t("acp.shellExit", { code: entry.exitCode });
+  const state = entry.status === "running" ? "in_progress"
+    : entry.status === "done" && entry.exitCode === 0 ? "completed" : "failed";
+  const output = cleanAcpText(entry.output ?? "");
+  return <details className="acp-entry acp-tool acp-shell" data-status={state} open={entry.status !== "running" || undefined}>
+    <summary className="acp-tool-heading" aria-label={`${t("acp.localShell")} · ${command} · ${status}`}>
+      <span className="acp-tool-mark" aria-hidden="true">$</span>
+      <span className="acp-tool-kind">{t("acp.localShell")}</span>
+      <span className="acp-tool-title" title={command}>{command}</span>
+      <span className="acp-tool-status">{status}</span>
+      <span className="acp-tool-disclosure" aria-hidden="true">▸</span>
+    </summary>
+    <div className="acp-tool-output">
+      <pre>{entry.status === "running" ? t("acp.shellRunning") : output || t("acp.shellNoOutput")}</pre>
+      {entry.truncated && <div className="acp-shell-note">{t("acp.shellTruncated")}</div>}
+    </div>
+  </details>;
+}
+
 // Transcript updates replace only the streaming entry. Keep previous Markdown
 // trees intact as chunks arrive or the user types in the composer.
 const Entry = memo(function Entry({ entry, agentName, startsReply, sessionId }: {
@@ -96,6 +123,7 @@ const Entry = memo(function Entry({ entry, agentName, startsReply, sessionId }: 
   const t = useT();
   const author = cleanAcpText(entry.agent ?? agentName);
   if (entry.kind === "tool") return <ToolEntry tool={entry.tool} sessionId={sessionId} author={author} />;
+  if (entry.kind === "shell") return <LocalShellEntry entry={entry} />;
   if (entry.kind === "thought") {
     return <details className="acp-entry acp-thought">
       <summary aria-label={`${author} · ${t("acp.thought")}`}>{t("acp.thought")}</summary>
@@ -129,7 +157,9 @@ export const TranscriptEntries = memo(function TranscriptEntries({ entries, agen
     const startsReply = entry.kind === "agent" && (!previousReply ||
       previousReply.agent !== entry.agent || previousReply.peerKey !== entry.peerKey);
     if (entry.kind === "agent") previousReply = entry;
-    return <Entry key={entry.kind === "tool" && !entry.archived ? "tool:" + entry.tool.toolCallId : index}
+    const key = entry.kind === "tool" && !entry.archived ? "tool:" + entry.tool.toolCallId
+      : entry.kind === "shell" ? "shell:" + entry.shellId : index;
+    return <Entry key={key}
       entry={entry} agentName={agentName} startsReply={startsReply} sessionId={sessionId} />;
   });
 });

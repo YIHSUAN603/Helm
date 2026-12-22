@@ -36,7 +36,23 @@ interface ToolEntry extends EntryOrigin {
   readonly tool: Readonly<ToolCall>;
 }
 
-export type TranscriptEntry = MessageEntry | ToolEntry;
+/**
+ * `!` shell 模式在本機執行的指令。只顯示在對話紀錄，不送給 agent、也不存進歷史
+ * （saveAcpHistory 只保留 user／agent）。結果另外以附件的形式附在下一則訊息。
+ */
+export interface ShellEntry extends EntryOrigin {
+  readonly kind: "shell";
+  readonly shellId: string;
+  readonly command: string;
+  readonly cwd: string;
+  readonly status: "running" | "done" | "failed";
+  readonly exitCode?: number | null;
+  readonly output?: string;
+  readonly truncated?: boolean;
+  readonly timedOut?: boolean;
+}
+
+export type TranscriptEntry = MessageEntry | ToolEntry | ShellEntry;
 
 export interface Transcript {
   readonly entries: readonly TranscriptEntry[];
@@ -203,8 +219,41 @@ export function applyUpdate(t: Transcript, update: SessionUpdate): Transcript {
   }
 }
 
-export function appendUserPrompt(t: Transcript, text: string, attachments: readonly Attachment[] = []): Transcript {
-  return append(t, { kind: "user", local: true, text: truncateDisplayText(text, TRANSCRIPT_TEXT_CAP), attachments: [...attachments] });
+export function appendUserPrompt(
+  t: Transcript,
+  text: string,
+  attachments: readonly Attachment[] = [],
+  labels: readonly string[] = [],
+): Transcript {
+  return append(t, {
+    kind: "user", local: true, text: truncateDisplayText(text, TRANSCRIPT_TEXT_CAP), attachments: [...attachments],
+    // 行範圍與 shell 結果這類附件送出的是內容，對話紀錄只顯示標籤。
+    ...(labels.length && { fileNames: labels.map((label) => truncateDisplayText(label, 512)) }),
+  });
+}
+
+/** 加入一筆執行中的本機 shell 項目。 */
+export function appendShellEntry(t: Transcript, entry: Omit<ShellEntry, "kind" | "status">): Transcript {
+  return append(t, {
+    ...entry, kind: "shell", status: "running", command: truncateDisplayText(entry.command, 4_096),
+  });
+}
+
+/** 更新本機 shell 項目的結果；項目已被裁掉時不變。 */
+export function finishShellEntry(
+  t: Transcript,
+  shellId: string,
+  result: Pick<ShellEntry, "exitCode" | "output" | "truncated" | "timedOut"> & { failed?: boolean },
+): Transcript {
+  const index = t.entries.findIndex((entry) => entry.kind === "shell" && entry.shellId === shellId);
+  const previous = t.entries[index];
+  if (previous?.kind !== "shell") return t;
+  const { failed, ...rest } = result;
+  const entry: ShellEntry = {
+    ...previous, ...rest, status: failed ? "failed" : "done",
+    output: rest.output === undefined ? undefined : truncateDisplayText(rest.output, TRANSCRIPT_TEXT_CAP),
+  };
+  return { ...t, entries: t.entries.map((item, i) => i === index ? entry : item) };
 }
 
 export function lastAgentReply(t: Transcript): string {

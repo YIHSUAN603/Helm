@@ -180,7 +180,7 @@ function reviewSection(): ShortcutSection {
   return { titleKey: "shortcut.section.review", rows };
 }
 
-// The remaining two sections describe per-component handlers that have no
+// The remaining sections describe per-component handlers that have no
 // table to read from; they are hand-maintained, but at least in one place.
 const PANEL_ROWS: ShortcutRow[] = [
   { keys: "Esc", titleKey: "shortcut.panels.dismiss" },
@@ -190,6 +190,17 @@ const PANEL_ROWS: ShortcutRow[] = [
   { keys: "Tab · ← → ↑ ↓ · Enter", titleKey: "shortcut.panels.resizer" },
   { keys: "ContextMenu · Shift+F10", titleKey: "shortcut.panels.launcherMenu" },
   { keys: "Enter · Esc", titleKey: "shortcut.panels.confirm" },
+];
+
+// ACP 輸入框（AcpView.tsx 的 onKeyDown）：焦點在 ACP 窗格的輸入框時才作用。
+const ACP_ROWS: ShortcutRow[] = [
+  { keys: "Enter", titleKey: "shortcut.acp.queue" },
+  { keys: "Ctrl+Enter", titleKey: "shortcut.acp.interject" },
+  { keys: "!", titleKey: "shortcut.acp.shell" },
+  { keys: "@", titleKey: "shortcut.acp.mention" },
+  { keys: "Ctrl+E", titleKey: "shortcut.acp.editor" },
+  { keys: "Shift+Tab", titleKey: "shortcut.acp.mode" },
+  { keys: "F2", titleKey: "shortcut.acp.model" },
 ];
 
 const TERMINAL_ROWS: ShortcutRow[] = [
@@ -207,6 +218,7 @@ export function buildShortcutDocs(isMac: boolean): ShortcutSection[] {
     diffSection(),
     reviewSection(),
     { titleKey: "shortcut.section.panels", rows: PANEL_ROWS },
+    { titleKey: "shortcut.section.acp", rows: ACP_ROWS },
     { titleKey: "shortcut.section.terminal", rows: TERMINAL_ROWS },
   ];
 }

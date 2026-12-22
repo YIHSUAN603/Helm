@@ -1,9 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
 import {
-  authenticateAcp, cancelAcpTurn, clearAcpConversation, getAcpHandoff, getAcpView, selectAcpPermission, sendAcpPrompt,
-  setAcpSessionConfig, setAcpSessionMode, startAcp, subscribeAcp, switchAcpAgent,
+  addAcpShellEntry, authenticateAcp, cancelAcpTurn, clearAcpConversation, clearAcpQueue, cycleAcpMode, cycleAcpModel,
+  finishAcpShellEntry, getAcpHandoff, getAcpView, queueAcpPrompt, selectAcpPermission, sendAcpPrompt, sendAcpQueued,
+  setAcpSessionConfig, setAcpSessionMode, startAcp, subscribeAcp, switchAcpAgent, type AcpCycleResult, type AcpPromptPayload,
 } from "../../acp/runtime";
+import {
+  activeMention, addShellContext, completeMention, fuzzyMatchFiles, joinCwd, MAX_SHELL_CONTEXTS, mentionLabel, normalizeEditedText,
+  parseMentions, rangedResource, rangedText, shellContextBlock, shellOutputText, shellRunLabel,
+  type MentionToken, type ShellRun,
+} from "../../acp/composer";
+import { listComposerFiles } from "../../acp/fileIndex";
+import { composerEditText, composerReadLines, composerRunShell, type ComposerFileList } from "../../ipc/composer";
 import { acpLauncherKey, matchesAcpLauncher, restoreAcpHistory } from "../../acp/conversation";
 import { cleanAcpText } from "../../acp/decode";
 import {
@@ -11,7 +19,7 @@ import {
   opensAcpModelPicker, type AcpFileLink,
 } from "../../acp/promptInput";
 import { contextLeftPercent } from "../../acp/transcript";
-import type { AvailableCommand, ConfigOption } from "../../acp/types";
+import type { AvailableCommand, ConfigOption, ContentBlock } from "../../acp/types";
 import { getProfile, listLaunchers } from "../../agents/registry";
 import { focusActiveTerminal, handleDismissKey } from "../../focus/focusUtils";
 import { useT } from "../../i18n";
@@ -63,6 +71,11 @@ function AdapterSetup({ command, guide }: { command: string; guide?: AcpInstallG
   </div>;
 }
 
+function queuedPreview(queued: { text: string; files: readonly AcpFileLink[]; labels: readonly string[] }): string {
+  const text = cleanAcpText(queued.text).replace(/\s+/g, " ").trim();
+  return text || [...queued.labels, ...queued.files.map((file) => file.name)].join(", ");
+}
+
 function getAgentName(session: Session | undefined): string {
   if (!session?.acp) return "";
   const profile = getProfile(session.agentId);
@@ -87,6 +100,11 @@ function subscribeOnFrame(id: string, cb: () => void) {
 }
 
 type SelectConfig = Extract<ConfigOption, { type: "select" }>;
+
+/** 以 URI 去重，保留先出現的（檔案選擇器加的在前，`@` 提及在後）。 */
+function uniqueLinks(links: readonly AcpFileLink[]): AcpFileLink[] {
+  return [...new Map(links.map((file) => [file.uri, file])).values()];
+}
 
 function configChoices(option: SelectConfig) {
   return option.options.flatMap((item) => "options" in item ? item.options : [item]);
@@ -208,6 +226,25 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const [fileError, setFileError] = useState(false);
   const [commandIndex, setCommandIndex] = useState(0);
   const [commandsOpen, setCommandsOpen] = useState(false);
+  // `!` shell 模式、shell 結果附件（下一則訊息的參考內容）、執行中的 shell 指令數。
+  const [shellMode, setShellMode] = useState(false);
+  const [shellContexts, setShellContexts] = useState<ShellRun[]>([]);
+  const [shellRunning, setShellRunning] = useState(0);
+  // Ctrl+E 外部編輯器：編輯期間輸入框唯讀；editToken 讓「停止等待」之後回來的結果被忽略。
+  const [editing, setEditing] = useState(false);
+  const editToken = useRef(0);
+  // 送出前解析 `@` 提及（讀行範圍）期間輸入框唯讀。
+  const [preparing, setPreparing] = useState(false);
+  const [composeError, setComposeError] = useState<string>();
+  const [flash, setFlash] = useState<{ text: string; at: number }>();
+  const flashSeq = useRef(0);
+  // `@` 檔案提及選單。
+  const [mention, setMention] = useState<MentionToken>();
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [fileIndex, setFileIndex] = useState<{ cwd: string; list?: ComposerFileList; failed?: boolean }>();
+  const selectedMention = useRef<HTMLButtonElement>(null);
+  const acpEditor = useSettingsStore((state) => state.acpEditor);
+  const defaultShell = useSettingsStore((state) => state.defaultShell);
   const selectedOption = useRef<HTMLButtonElement>(null);
   const picking = useRef(false);
   const pane = useRef<HTMLElement>(null);
@@ -220,6 +257,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const stickToBottom = useRef(true);
   const controlsOwnFocus = useRef(false);
   const canSend = view.phase === "ready" && !view.busy;
+  // 執行中輸入框仍可使用：Enter 排隊、Ctrl+Enter 插話、`!` 執行本機指令。
+  const canCompose = view.phase === "ready";
+  const sendsNow = canSend && !view.permission && !view.configPending;
   const showStart = view.phase === "idle" && restored;
   const showLaunch = showStart || view.canRetry;
   const command = cleanAcpText(session?.acp?.command ?? "").trim();
@@ -262,7 +302,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const { availableCommands } = view.transcript;
   const clearCommand = isAcpClearCommand(draft);
   const slashCommand = !clearCommand && isAcpSlashCommand(draft, availableCommands);
-  const showCommands = canSend && commandsOpen && !showModelPicker;
+  const showCommands = canCompose && !shellMode && commandsOpen && !showModelPicker;
   const commands = showCommands
     ? matchAcpCommands(isAcpCommandPrefix(draft) ? draft : "/", availableCommands,
       hasModelConfig ? t("acp.modelShortcut") : undefined, t("acp.clearShortcut"))
@@ -270,6 +310,41 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const selectedIndex = commandIndex < commands.length ? commandIndex : 0;
   const selected = commands[selectedIndex];
   const commandListId = id + "-acp-commands";
+  const workingDir = view.cwd;
+  const showMentions = canCompose && !shellMode && !showCommands && !showModelPicker && mention !== undefined && !!workingDir;
+  const mentionList = showMentions && fileIndex?.cwd === workingDir ? fileIndex.list : undefined;
+  const mentionMatches = useMemo(
+    () => mentionList && mention ? fuzzyMatchFiles(mention.query, mentionList.files) : [],
+    [mentionList, mention],
+  );
+  const mentionSelectedIndex = mentionIndex < mentionMatches.length ? mentionIndex : 0;
+  const mentionSelected = mentionMatches[mentionSelectedIndex];
+  const mentionListId = id + "-acp-mentions";
+  const modeCount = modeConfig ? configChoices(modeConfig).length : modes?.availableModes.length ?? 0;
+  const hasContent = !!draft.trim() || files.length > 0 || shellContexts.length > 0;
+  const listboxId = selected ? commandListId : mentionSelected ? mentionListId : undefined;
+  const activeOption = selected ? commandListId + "-" + selectedIndex
+    : mentionSelected ? mentionListId + "-" + mentionSelectedIndex : undefined;
+
+  useEffect(() => {
+    if (!showMentions || !workingDir) return;
+    let live = true;
+    listComposerFiles(workingDir).then(
+      (list) => { if (live) setFileIndex({ cwd: workingDir, list }); },
+      () => { if (live) setFileIndex({ cwd: workingDir, list: { files: [], truncated: false, git: false }, failed: true }); },
+    );
+    return () => { live = false; };
+  }, [showMentions, workingDir]);
+
+  useLayoutEffect(() => {
+    if (active) selectedMention.current?.scrollIntoView({ block: "nearest" });
+  }, [active, mentionSelectedIndex, mentionSelected]);
+
+  useEffect(() => {
+    if (!flash) return;
+    const timer = window.setTimeout(() => setFlash(undefined), 2_500);
+    return () => window.clearTimeout(timer);
+  }, [flash]);
 
   useLayoutEffect(() => {
     if (active) selectedOption.current?.scrollIntoView({ block: "nearest" });
@@ -333,9 +408,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     const ownsFocus = focused === statusControl.current || (controlsOwnFocus.current &&
       (focused === document.body || composer.current?.contains(focused)));
     if (!ownsFocus) return;
-    if (canSend) input.current?.focus();
+    if (canCompose) input.current?.focus();
     else if (view.busy) cancel.current?.focus();
-  }, [active, canSend, view.busy]);
+  }, [active, canCompose, view.busy]);
 
   function toggleCommands() {
     if (!draft.trim()) setDraft("/");
@@ -359,13 +434,13 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   }
 
   async function addFiles() {
-    if (!canSend || picking.current) return;
+    if (!canCompose || picking.current) return;
     picking.current = true;
     setFileError(false);
     try {
       const paths = await pickFiles(directory);
       const links = paths.map(acpFileLink).filter((file) => file !== undefined);
-      const combined = [...new Map([...files, ...links].map((file) => [file.uri, file])).values()];
+      const combined = uniqueLinks([...files, ...links]);
       if (paths.length !== links.length || combined.length > MAX_ACP_FILES) setFileError(true);
       setFiles(combined.slice(0, MAX_ACP_FILES));
       if (draft.trim() === "@") setDraft("");
@@ -377,47 +452,258 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     }
   }
 
-  function submit() {
-    if (!draft.trim() && !files.length) return;
-    if (draft.trim() === "@") {
+  /** 把排隊的訊息放回輸入框：文字接在目前草稿前面，選擇器的檔案與 shell 結果還原成 chip。 */
+  function restoreQueued() {
+    const queued = clearAcpQueue(id);
+    if (!queued) return;
+    const restore = queued.restore ?? { files: queued.files, shellRuns: [] };
+    setDraft((current) => current.trim() ? queued.text + "\n" + current : queued.text);
+    setFiles((previous) => uniqueLinks([...restore.files, ...previous]).slice(0, MAX_ACP_FILES));
+    setShellContexts((previous) => [...restore.shellRuns, ...previous].slice(-MAX_SHELL_CONTEXTS));
+    setCommandsOpen(false);
+    setMention(undefined);
+    setShellMode(false);
+    input.current?.focus();
+  }
+
+  function resetComposer() {
+    setDraft("");
+    setCommandsOpen(false);
+    setMention(undefined);
+    setFiles([]);
+    setFileError(false);
+    setShellContexts([]);
+    setComposeError(undefined);
+    setSkipHandoff(undefined);
+    setHandoffChanged(false);
+  }
+
+  /**
+   * 把草稿整理成要送出的內容：`@path` 轉成 resource_link、`@path#行範圍` 讀出內容
+   * （支援 embeddedContext 時送 embedded resource，否則送文字），shell 結果轉成 text block。
+   */
+  async function preparePayload(text: string): Promise<AcpPromptPayload | undefined> {
+    const context: ContentBlock[] = shellContexts.map((run) => shellContextBlock(run));
+    const labels = shellContexts.map(shellRunLabel);
+    const links: AcpFileLink[] = [];
+    const cwd = view.cwd;
+    if (cwd && /(^|\s)@/.test(text)) {
+      let known = new Set<string>();
+      try {
+        known = new Set((await listComposerFiles(cwd)).files);
+      } catch {
+        // 拿不到清單時 `@` 詞維持一般文字。
+      }
+      for (const item of parseMentions(text, known)) {
+        if (item.start === undefined || item.end === undefined) {
+          const link = acpFileLink(joinCwd(cwd, item.path));
+          if (link) links.push({ ...link, name: item.path });
+          continue;
+        }
+        try {
+          const range = await composerReadLines(cwd, item.path, item.start, item.end);
+          const link = acpFileLink(range.path);
+          context.push(view.embeddedContext && link
+            ? rangedResource(link.uri, range.start, range.end, range.text)
+            : rangedText(item.path, range.start, range.end, range.text, range.truncated));
+          labels.push(mentionLabel({ path: item.path, start: range.start, end: range.end }));
+        } catch (error) {
+          setComposeError(t("acp.mentionError", { path: mentionLabel(item), error: String(error) }));
+          return;
+        }
+      }
+    }
+    const combined = uniqueLinks([...files, ...links]);
+    const ranged = labels.length - shellContexts.length;
+    if (combined.length + ranged > MAX_ACP_FILES) {
+      setFileError(true);
+      return;
+    }
+    return { text, files: combined, context, labels, restore: { files, shellRuns: shellContexts } };
+  }
+
+  async function submit(interject = false) {
+    if (shellMode) {
+      void runShell();
+      return;
+    }
+    if (editing || preparing || !hasContent) return;
+    if (draft.trim() === "@" && !files.length && !shellContexts.length) {
       void addFiles();
       return;
     }
-    if (canSend && opensAcpModelPicker(draft, hasModelConfig, availableCommands)) {
-      openModelPicker();
+    if (opensAcpModelPicker(draft, hasModelConfig, availableCommands)) {
+      if (canSend) openModelPicker();
       return;
     }
-    if (canSend && clearCommand) {
-      setDraft("");
-      setCommandsOpen(false);
-      setSkipHandoff(undefined);
-      setHandoffChanged(false);
+    if (sendsNow && clearCommand) {
+      resetComposer();
       void clearAcpConversation(id).then((cleared) => {
         if (cleared) jumpToLatest();
       });
       return;
     }
-    const result = sendAcpPrompt(id, draft, {
-      handoff: handoff && skipHandoff !== handoffKey ? handoff : null,
-      files,
-    });
-    if (result.ok) {
-      setDraft("");
-      setCommandsOpen(false);
-      setFiles([]);
-      setFileError(false);
-      setSkipHandoff(undefined);
-      setHandoffChanged(false);
-      jumpToLatest();
-    } else if (result.reason === "handoff_changed") {
-      setHandoffChanged(true);
+    const text = draft;
+    setPreparing(true);
+    setComposeError(undefined);
+    let payload: AcpPromptPayload | undefined;
+    try {
+      payload = await preparePayload(text);
+    } finally {
+      setPreparing(false);
     }
+    if (!payload) return;
+    const current = getAcpView(id);
+    if (current.phase !== "ready") return;
+    if (!current.busy && !current.permission && !current.configPending) {
+      const result = sendAcpPrompt(id, payload.text, {
+        handoff: handoff && skipHandoff !== handoffKey ? handoff : null,
+        files: payload.files, context: payload.context, labels: payload.labels,
+      });
+      if (result.ok) {
+        resetComposer();
+        jumpToLatest();
+      } else if (result.reason === "handoff_changed") {
+        setHandoffChanged(true);
+      }
+      return;
+    }
+    // 執行中：Enter 排隊（取代原本那則），Ctrl+Enter 插話（先取消本輪）。
+    if (queueAcpPrompt(id, payload, interject && current.busy)) resetComposer();
+  }
+
+  async function runShell() {
+    const command = draft.trim();
+    const cwd = view.cwd;
+    if (!command || !cwd || editing) return;
+    const shellId = addAcpShellEntry(id, command, cwd);
+    if (!shellId) return;
+    setDraft("");
+    setShellMode(false);
+    jumpToLatest();
+    setShellRunning((count) => count + 1);
+    try {
+      const result = await composerRunShell(cwd, command, defaultShell);
+      finishAcpShellEntry(id, shellId, {
+        exitCode: result.exitCode, output: shellOutputText(result), truncated: result.truncated, timedOut: result.timedOut,
+      });
+      setShellContexts((list) => addShellContext(list, { id: shellId, command, cwd, ...result }));
+    } catch (error) {
+      finishAcpShellEntry(id, shellId, { failed: true, output: String(error) });
+    } finally {
+      setShellRunning((count) => count - 1);
+    }
+  }
+
+  async function openEditor() {
+    if (editing || !canCompose) return;
+    const token = ++editToken.current;
+    setEditing(true);
+    setComposeError(undefined);
+    try {
+      const result = await composerEditText(draft, acpEditor, view.cwd);
+      if (editToken.current !== token) return;
+      if (result.returnedEarly) setComposeError(t("acp.editorReturnedEarly"));
+      else {
+        const text = normalizeEditedText(result.text);
+        setDraft(text);
+        setCommandsOpen(isAcpCommandPrefix(text));
+        setMention(undefined);
+      }
+    } catch (error) {
+      if (editToken.current !== token) return;
+      setComposeError(String(error) === "no_editor" ? t("acp.editorMissing") : t("acp.editorError", { error: String(error) }));
+    } finally {
+      if (editToken.current === token) {
+        setEditing(false);
+        requestAnimationFrame(() => input.current?.focus());
+      }
+    }
+  }
+
+  function stopEditor() {
+    editToken.current++;
+    setEditing(false);
+    input.current?.focus();
+  }
+
+  function showCycleResult(result: AcpCycleResult, switchedKey: string) {
+    const text = result.ok ? t(switchedKey, { name: result.name })
+      : result.reason === "busy" ? t("acp.switchBusy")
+        : result.reason === "unavailable" ? t("acp.switchUnavailable") : undefined;
+    // 序號讓同一段文字連續出現時也會重新計時。
+    if (text) setFlash({ text, at: ++flashSeq.current });
+  }
+
+  function updateMention(value: string, caret: number | null) {
+    const token = caret === null ? undefined : activeMention(value, caret);
+    setMention((previous) => previous?.start === token?.start && previous?.query === token?.query && previous?.end === token?.end
+      ? previous : token);
+    if (token?.query !== mention?.query) setMentionIndex(0);
+  }
+
+  function completeMentionWith(path: string) {
+    if (!mention) return;
+    const next = completeMention(draft, mention, path);
+    setDraft(next.draft);
+    setMention(undefined);
+    requestAnimationFrame(() => {
+      const element = input.current;
+      if (!element) return;
+      element.focus();
+      // 這一格之間已經又打了字時不要把游標拉回去。
+      if (element.value === next.draft) element.setSelectionRange(next.caret, next.caret);
+    });
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return;
+    const inInput = event.target === input.current;
+    const plain = !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+    if (event.key === "F2" && plain && canCompose) {
+      event.preventDefault();
+      void cycleAcpModel(id).then((result) => showCycleResult(result, "acp.modelSwitched"));
+      return;
+    }
+    if (inInput && event.key === "Tab" && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && modeCount >= 2) {
+      event.preventDefault();
+      void cycleAcpMode(id).then((result) => showCycleResult(result, "acp.modeSwitched"));
+      return;
+    }
+    if (inInput && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "e") {
+      event.preventDefault();
+      void openEditor();
+      return;
+    }
     if (showCommands && handleDismissKey(event, () => setCommandsOpen(false))) return;
-    if (event.target === input.current && selected && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+    if (showMentions && handleDismissKey(event, () => setMention(undefined))) return;
+    if (inInput && shellMode && (event.key === "Escape" || (event.key === "Backspace" && !draft))) {
+      event.preventDefault();
+      event.stopPropagation();
+      setShellMode(false);
+      return;
+    }
+    if (inInput && !shellMode && !draft && event.key === "!" && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      event.preventDefault();
+      setShellMode(true);
+      setCommandsOpen(false);
+      setMention(undefined);
+      return;
+    }
+    if (inInput && mentionSelected && plain) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        setMentionIndex((mentionSelectedIndex + step + mentionMatches.length) % mentionMatches.length);
+        return;
+      }
+      if (event.key === "Tab" || event.key === "Enter") {
+        event.preventDefault();
+        completeMentionWith(mentionSelected);
+        return;
+      }
+    }
+    if (inInput && selected && plain) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         const step = event.key === "ArrowDown" ? 1 : -1;
@@ -435,9 +721,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         return;
       }
     }
-    if (event.target === input.current && event.key === "Enter" && !event.shiftKey) {
+    if (inInput && event.key === "Enter" && !event.shiftKey && !event.altKey) {
       event.preventDefault();
-      submit();
+      void submit(event.ctrlKey || event.metaKey);
     } else if (view.busy && (
       (event.key === "Escape" && !draft) ||
       (event.ctrlKey && event.key.toLowerCase() === "c" && !window.getSelection()?.toString())
@@ -600,14 +886,40 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   if (restoreFocus) input.current?.focus();
                 }}
               />}
-              {files.length > 0 && <ul className="acp-attachments" aria-label={t("acp.attachments")}>
+              {view.queued && <div className="acp-queued" role="status" data-interject={view.queued.interject || undefined}
+                data-held={view.queued.held || undefined}>
+                <span className="acp-queued-label">{t(view.queued.held ? "acp.queueHeld." + (view.queued.heldReason ?? "failed")
+                  : view.queued.interject ? "acp.interjectPending" : "acp.queued")}</span>
+                <span className="acp-queued-text" title={queuedPreview(view.queued)}>{queuedPreview(view.queued)}</span>
+                {view.queued.held && <button type="button" className="acp-queued-action" onClick={() => {
+                  sendAcpQueued(id);
+                  input.current?.focus();
+                }}>{t("acp.sendQueued")}</button>}
+                <button type="button" className="acp-queued-action" onClick={restoreQueued}>{t("acp.restoreQueued")}</button>
+                <button type="button" onClick={() => {
+                  clearAcpQueue(id);
+                  input.current?.focus();
+                }} aria-label={t("acp.cancelQueued")} title={t("acp.cancelQueued")}>×</button>
+              </div>}
+              {(files.length > 0 || shellContexts.length > 0) && <ul className="acp-attachments" aria-label={t("acp.attachments")}>
+                {shellContexts.map((run) => <li key={run.id} className="acp-shell-chip"
+                  data-failed={run.timedOut || run.exitCode !== 0 || undefined}>
+                  <span title={cleanAcpText(run.command)}>{shellRunLabel(run)}</span>
+                  {canCompose && <button type="button" onClick={() => setShellContexts((list) => list.filter(({ id }) => id !== run.id))}
+                    aria-label={t("acp.removeAttachment", { file: shellRunLabel(run) })}>×</button>}
+                </li>)}
                 {files.map((file) => <li key={file.uri}>
                   <span title={file.uri}>{file.name}</span>
-                  {canSend && <button type="button" onClick={() => setFiles((previous) => previous.filter(({ uri }) => uri !== file.uri))}
+                  {canCompose && <button type="button" onClick={() => setFiles((previous) => previous.filter(({ uri }) => uri !== file.uri))}
                     aria-label={t("acp.removeAttachment", { file: file.name })}>×</button>}
                 </li>)}
               </ul>}
               {fileError && <div role="alert" className="acp-compose-error">{t("acp.fileError", { limit: MAX_ACP_FILES })}</div>}
+              {composeError && <div role="alert" className="acp-compose-error">{composeError}</div>}
+              {editing && <div className="acp-editing" role="status">
+                <span>{t("acp.editorWaiting")}</span>
+                <button type="button" onClick={stopEditor}>{t("acp.editorStop")}</button>
+              </div>}
               {showCommands && (selected ? <>
                 <ul className="acp-command-list" role="listbox" id={commandListId} aria-label={t("acp.commands")}>
                   {commands.map((command, index) => <li key={command.name} role="presentation">
@@ -624,46 +936,79 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                 </ul>
                 <div className="acp-command-keys" id={commandListId + "-keys"}>{t("acp.commandHelp")}</div>
               </> : <div className="acp-command-empty" role="status">{t("acp.commandEmpty")}</div>)}
-              <div className="acp-compose-field">
-                <span className="acp-compose-mark" aria-hidden="true">›</span>
+              {showMentions && (mentionSelected ? <>
+                <ul className="acp-command-list acp-mention-list" role="listbox" id={mentionListId} aria-label={t("acp.mentionFiles")}>
+                  {mentionMatches.map((path, index) => <li key={path} role="presentation">
+                    <button type="button" role="option" id={mentionListId + "-" + index} tabIndex={-1}
+                      ref={index === mentionSelectedIndex ? selectedMention : undefined}
+                      aria-selected={index === mentionSelectedIndex} data-current={index === mentionSelectedIndex ? "" : undefined}
+                      title={path}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => completeMentionWith(path)}>
+                      <code>{path.slice(path.lastIndexOf("/") + 1)}</code>
+                      <span className="acp-command-description">{path}</span>
+                    </button>
+                  </li>)}
+                </ul>
+                <div className="acp-command-keys" id={mentionListId + "-keys"}>
+                  {t(mentionList?.truncated ? "acp.mentionHelpTruncated" : "acp.mentionHelp")}
+                </div>
+              </> : <div className="acp-command-empty" role="status">
+                {t(!mentionList ? "acp.mentionLoading" : fileIndex?.failed ? "acp.mentionFailed" : "acp.mentionEmpty")}
+              </div>)}
+              <div className="acp-compose-field" data-mode={shellMode ? "shell" : undefined}>
+                <span className="acp-compose-mark" aria-hidden="true">{shellMode ? "!" : "›"}</span>
+                {shellMode && <span className="acp-shell-badge">{t("acp.shellMode")}</span>}
                 <textarea
                   data-agent-input
                   ref={input}
-                  aria-label={t("acp.prompt", { agent: agentName })}
+                  aria-label={shellMode ? t("acp.shellPrompt", { cwd }) : t("acp.prompt", { agent: agentName })}
                   aria-autocomplete="list"
-                  aria-controls={selected ? commandListId : undefined}
-                  aria-activedescendant={selected ? commandListId + "-" + selectedIndex : undefined}
-                  aria-describedby={selected ? commandListId + "-keys" : undefined}
-                  placeholder={t("acp.prompt", { agent: agentName })}
-                  disabled={!canSend}
+                  aria-controls={listboxId}
+                  aria-activedescendant={activeOption}
+                  aria-describedby={listboxId ? listboxId + "-keys" : undefined}
+                  aria-busy={editing || preparing || undefined}
+                  placeholder={shellMode ? t("acp.shellPrompt", { cwd }) : view.busy ? t("acp.promptQueue", { agent: agentName })
+                    : t("acp.prompt", { agent: agentName })}
+                  disabled={!canCompose}
+                  readOnly={editing || preparing}
                   value={draft}
                   rows={1}
                   onChange={(event) => {
-                    setDraft(event.target.value);
+                    const value = event.target.value;
+                    setDraft(value);
                     setCommandIndex(0);
-                    setCommandsOpen(isAcpCommandPrefix(event.target.value));
+                    setCommandsOpen(!shellMode && isAcpCommandPrefix(value));
                     setShowModelPicker(false);
+                    setFileError(false);
+                    if (shellMode) setMention(undefined);
+                    else updateMention(value, event.target.selectionStart);
+                  }}
+                  onSelect={(event) => {
+                    if (!shellMode) updateMention(event.currentTarget.value, event.currentTarget.selectionStart);
                   }}
                 />
               </div>
               <div className="acp-compose-footer">
                 <div className="acp-input-actions">
-                  {canSend && <>
+                  {canCompose && <>
                     <button type="button" onClick={toggleCommands} title={t("acp.commands")} aria-label={t("acp.commands")}
                       aria-expanded={showCommands} aria-controls={selected ? commandListId : undefined} aria-haspopup="listbox">/</button>
                     <button type="button" onClick={() => void addFiles()} title={t("acp.attachFile")} aria-label={t("acp.attachFile")}>@</button>
                   </>}
-                  {view.busy ? <button
+                  {view.busy && <button
                     ref={cancel}
                     className="acp-cancel"
                     data-acp-focus={view.permission ? undefined : ""}
                     type="button"
                     onClick={() => cancelAcpTurn(id)}
-                  ><span aria-hidden="true">■</span> {t("acp.cancel")}</button> :
-                    <button className="acp-primary acp-send" type="submit" disabled={!canSend || view.configPending || (!draft.trim() && !files.length)}
-                      aria-label={t("acp.send")} title={t("acp.send")}>
-                      <span aria-hidden="true">↵</span>
-                    </button>}
+                  ><span aria-hidden="true">■</span> {t("acp.cancel")}</button>}
+                  <button className="acp-primary acp-send" type="submit"
+                    disabled={!canCompose || editing || preparing || (shellMode ? !draft.trim() : !hasContent)}
+                    aria-label={shellMode ? t("acp.shellRun") : sendsNow ? t("acp.send") : t("acp.queue")}
+                    title={shellMode ? t("acp.shellRun") : sendsNow ? t("acp.send") : t("acp.queue")}>
+                    <span aria-hidden="true">{shellMode ? "$" : "↵"}</span>
+                  </button>
                 </div>
                 {settingsLabel && (canSend
                   ? <button className="acp-model" type="button" title={settingsLabel}
@@ -683,7 +1028,11 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                     ? configChoices(modeConfig).map(({ value, name }) => <option key={value} value={value}>{name}</option>)
                     : modes?.availableModes.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                 </select>}
-                {canSend && !showCommands && <span className="acp-hint">{t("acp.promptHelp")}</span>}
+                {shellRunning > 0 && <span className="acp-shell-running" role="status">{t("acp.shellRunningCount", { count: shellRunning })}</span>}
+                {flash && <span className="acp-flash" role="status" key={flash.at}>{flash.text}</span>}
+                {canCompose && !showCommands && !showMentions && !flash && <span className="acp-hint">
+                  {t(shellMode ? "acp.shellHelp" : sendsNow ? "acp.promptHelp" : "acp.promptHelpBusy")}
+                </span>}
               </div>
               {!showModelPicker && view.configError && <div className="acp-compose-error" role="alert">
                 {t("acp.modelError")} {view.configError}

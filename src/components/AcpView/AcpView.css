@@ -417,6 +417,80 @@
 .acp-compose-mark { align-self: start; padding-block: 3px; }
 .acp-compose-field:focus-within .acp-compose-mark { color: var(--accent); }
 
+/* `!` shell 模式：標記、底色與標籤都要跟一般訊息明顯不同，避免把指令誤送給 agent。 */
+.acp-compose-field[data-mode="shell"] {
+  grid-template-columns: var(--acp-marker-width) auto minmax(0, 1fr);
+  gap: 0 6px;
+  margin-inline-start: -4px;
+  padding-inline-start: 2px;
+  border-inline-start: 2px solid var(--c-yellow);
+  background: color-mix(in srgb, var(--c-yellow) 9%, transparent);
+}
+.acp-compose-field[data-mode="shell"] .acp-compose-mark { color: var(--c-yellow); font-weight: 700; }
+.acp-shell-badge {
+  align-self: start;
+  margin-block: 4px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--c-yellow) 26%, var(--acp-surface));
+  color: var(--fg);
+  font-size: .8em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 執行中排隊的訊息（只有一格）。 */
+.acp-queued {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px var(--acp-marker-width);
+  padding: 2px 4px 2px 8px;
+  border-inline-start: 2px solid var(--acp-agent-color);
+  background: var(--acp-surface);
+  font-size: .92em;
+}
+.acp-queued[data-interject] { border-inline-start-color: var(--c-yellow); }
+.acp-queued[data-held] { border-inline-start-color: var(--c-red); }
+.acp-queued[data-held] .acp-queued-label { color: var(--c-red); }
+.acp-pane .acp-queued .acp-queued-action { color: var(--fg); }
+.acp-queued-label { flex: none; color: var(--acp-dim); }
+.acp-queued-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acp-pane .acp-queued button {
+  flex: none;
+  padding: 0 5px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--acp-dim);
+}
+.acp-pane .acp-queued button:hover { background: var(--active); color: var(--fg); }
+
+.acp-attachments .acp-shell-chip { border-color: color-mix(in srgb, var(--c-yellow) 45%, var(--border)); }
+.acp-attachments .acp-shell-chip[data-failed] { border-color: color-mix(in srgb, var(--c-red) 55%, var(--border)); }
+
+.acp-editing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-start: var(--acp-marker-width);
+  color: var(--acp-dim);
+  font-size: .92em;
+}
+
+.acp-flash { color: var(--fg); }
+.acp-shell-running { color: var(--c-yellow); }
+.acp-compose-footer :is(.acp-flash, .acp-shell-running) { margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; }
+.acp-composer textarea:read-only { opacity: .75; }
+
+.acp-shell .acp-tool-mark { font-weight: 700; }
+.acp-shell-note { color: var(--acp-dim); font-size: .9em; }
+
 .acp-composer textarea {
   box-sizing: border-box;
   width: 100%;
@@ -551,6 +625,10 @@
 
 .acp-pane .acp-command-list :is([data-current], [aria-selected="true"]) {
   box-shadow: inset 2px 0 var(--acp-agent-color);
+}
+
+.acp-pane .acp-mention-list :is(button, [role="option"]) {
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
 }
 
 .acp-pane .acp-model-options button {
