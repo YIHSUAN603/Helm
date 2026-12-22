@@ -134,13 +134,17 @@ export interface GitDiffResult {
   truncated: boolean;
 }
 
-/** Read-only diff of one file against HEAD. Returns a status instead of
+export type GitDiffScope = "all" | "staged" | "unstaged";
+
+/** Read-only diff of one file. The default compares HEAD to the worktree.
+ *  An explicit scope addresses a repo-relative path in the selected worktree.
+ *  Returns a status instead of
  *  throwing: a pure-browser environment (`npm run dev`) rejects every invoke,
  *  and the viewer should render a state rather than an unhandled rejection. */
 export async function gitDiffFile(args: {
   baseDir?: string;
   path: string;
-  scope?: "staged" | "unstaged";
+  scope?: GitDiffScope;
 }): Promise<GitDiffResult> {
   try {
     return await invoke<GitDiffResult>("git_diff_file", args);

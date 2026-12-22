@@ -3,6 +3,7 @@
 import assert from "node:assert";
 import {
   DIGITS_LABEL,
+  LAZYGIT_COMMAND_ID,
   PREFIX_TABLE,
   isPrefixKey,
   prefixLabel,
@@ -73,6 +74,7 @@ function runId(armed: boolean, e: KeyEventLike): string | null {
   );
   check("prefix w → workspace:new", runId(true, ev({ key: "w", code: "KeyW" })) === "workspace:new");
   check("prefix g → focus:sidebar", runId(true, ev({ key: "g", code: "KeyG" })) === "focus:sidebar");
+  check("prefix l toggles LazyGit", runId(true, ev({ key: "l", code: "KeyL" })) === LAZYGIT_COMMAND_ID);
   check(
     "prefix N（Shift+n）→ reject-active，與小寫 n 區分",
     runId(true, ev({ key: "N", code: "KeyN", shiftKey: true })) === "approval:reject-active",
@@ -84,6 +86,20 @@ function runId(armed: boolean, e: KeyEventLike): string | null {
     "prefix ?（Shift+/）→ shortcuts help",
     runId(true, ev({ key: "?", code: "Slash", shiftKey: true })) === "help:shortcuts",
   );
+}
+
+{
+  const popupKey = (armed: boolean, partial: Partial<KeyEventLike>) =>
+    resolvePrefixInput(armed, ev(partial), LAZYGIT_COMMAND_ID);
+  check("Ctrl+A arms the popup toggle", popupKey(false, { key: "a", ctrlKey: true }).type === "arm");
+  const toggle = popupKey(true, { key: "l" });
+  check("prefix l closes the popup", toggle.type === "run" && toggle.commandId === LAZYGIT_COMMAND_ID);
+  for (const key of ["Escape", "Tab", "q", "g", "l"]) {
+    check(`LazyGit receives plain ${key}`, popupKey(false, { key }).type === "pass");
+  }
+  for (const key of ["Escape", "Tab", "q", "g"]) {
+    check(`LazyGit receives ${key} even after the prefix`, popupKey(true, { key }).type === "pass");
+  }
 }
 
 // armed：Ctrl 壓在第二鍵 = 整個 workspace 的審批變體（與單一 session 版本互不干擾）

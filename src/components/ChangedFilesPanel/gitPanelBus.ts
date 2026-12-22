@@ -11,6 +11,7 @@
 export type GitPanelCommand =
   | "refresh"
   | "focus-commit"
+  | "focus-review"
   | "commit"
   | "push"
   | "pull"

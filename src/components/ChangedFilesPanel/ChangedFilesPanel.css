@@ -181,8 +181,10 @@ body:has(.files-resizer[data-dragging="true"]) * {
   background: var(--hover);
 }
 
-.files-open-worktree {
-  justify-self: start;
+.files-worktree-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .files-panel :is(.files-button, .files-icon-button)[aria-disabled="true"] {

@@ -422,7 +422,7 @@ static LOGIN_PATH: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::
 /// 使用者 login shell 的 PATH，整個 app 生命週期只探測一次（profile 可能很慢）。
 /// 探測失敗為 None，呼叫端退回繼承的 PATH。Windows 的 GUI app 本來就繼承完整的
 /// 使用者 PATH，不探測。
-fn login_path() -> Option<OsString> {
+pub(crate) fn login_path() -> Option<OsString> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;

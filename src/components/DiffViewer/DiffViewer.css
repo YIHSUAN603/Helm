@@ -1,5 +1,4 @@
-/* Read-only diff overlay. Sized for code (~90 columns), unlike the 300px
-   changed-files list it opens from. */
+/* Leave space for a click outside the review overlay, even in split view. */
 .diff-overlay {
   position: fixed;
   inset: 0;
@@ -17,12 +16,13 @@
   top: max(16px, 6%);
   left: 50%;
   transform: translateX(-50%);
-  width: min(900px, 92vw);
+  width: min(1480px, 95vw);
   max-height: calc(100vh - max(16px, 6%) - 16px);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   background: var(--sidebar-bg);
+  color: var(--fg);
   border: 1px solid var(--border);
   border-radius: 8px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
@@ -69,58 +69,152 @@
   color: var(--c-red);
 }
 
+.diff-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.diff-choices {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.diff-choices:last-child {
+  margin-left: auto;
+}
+
+.diff-choices button {
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 3px 9px;
+}
+
+.diff-choices button:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.diff-choices button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.diff-card button:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
 .diff-baseline {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 /* Only the body scrolls, so the header stays put on long diffs. */
 .diff-body {
   flex: 1 1 auto;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 4px 0;
   font-family: "SF Mono", Menlo, monospace;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.6;
 }
 
 .diff-row {
   display: flex;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   tab-size: 4;
 }
 
-.diff-row.kind-add {
-  background: color-mix(in srgb, var(--c-green) 20%, transparent);
+.diff-cell {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  box-sizing: border-box;
+  border-left: 2px solid transparent;
 }
 
-.diff-row.kind-del {
-  background: color-mix(in srgb, var(--c-red) 20%, transparent);
+.diff-cell + .diff-cell {
+  box-shadow: -1px 0 var(--border);
+}
+
+.diff-empty {
+  background: var(--hover);
+}
+
+.diff-cell.kind-add {
+  background: color-mix(in srgb, var(--c-green) 12%, transparent);
+  border-left-color: var(--c-green);
+}
+
+.diff-cell.kind-del {
+  background: color-mix(in srgb, var(--c-red) 12%, transparent);
+  border-left-color: var(--c-red);
 }
 
 .diff-gutter {
   flex: 0 0 auto;
-  width: 44px;
+  min-width: 5ch;
+  white-space: nowrap;
   padding-right: 8px;
   text-align: right;
   color: var(--muted);
-  opacity: 0.6;
   /* Copying a diff should yield the code, not the line numbers. */
   user-select: none;
 }
 
 .diff-text {
+  min-width: 0;
   flex: 1 1 auto;
   padding-right: 10px;
 }
 
-.diff-row.kind-add .diff-text {
+.diff-sign {
+  white-space: pre;
+  padding-right: 5px;
+  user-select: none;
+}
+
+.kind-add .diff-sign {
   color: var(--c-green);
 }
 
-.diff-row.kind-del .diff-text {
+.kind-del .diff-sign {
   color: var(--c-red);
+}
+
+.diff-text :is(.hljs-keyword, .hljs-tag, .hljs-selector-tag, .hljs-meta) {
+  color: var(--c-blue);
+}
+
+.diff-text :is(.hljs-string, .hljs-regexp, .hljs-attribute, .hljs-selector-class) {
+  color: color-mix(in srgb, var(--c-green) 75%, var(--fg));
+}
+
+.diff-text :is(.hljs-literal, .hljs-number, .hljs-built_in, .hljs-type) {
+  color: color-mix(in srgb, var(--c-peach) 75%, var(--fg));
+}
+
+.diff-text :is(.hljs-title, .hljs-name, .hljs-attr) {
+  color: color-mix(in srgb, var(--c-yellow) 65%, var(--fg));
+}
+
+.diff-text .hljs-comment {
+  color: var(--muted);
+  font-style: italic;
 }
 
 .diff-hunk {
@@ -178,6 +272,6 @@
   padding: 4px 10px;
   font-size: 12px;
   background: var(--hover);
-  color: var(--text);
+  color: var(--fg);
   border-bottom: 1px solid var(--border);
 }

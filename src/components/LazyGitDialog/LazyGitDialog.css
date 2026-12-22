@@ -1,0 +1,65 @@
+.lazygit-dialog {
+  box-sizing: border-box;
+  width: 94vw;
+  height: 90vh;
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  color: var(--fg);
+  background: var(--term-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+}
+
+.lazygit-dialog[open] {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.lazygit-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.lazygit-dialog > header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 12px;
+  font-size: 12px;
+  background: var(--sidebar-bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.lazygit-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "SF Mono", Menlo, monospace;
+  color: var(--muted);
+}
+
+.lazygit-exit {
+  color: var(--c-red);
+}
+
+.lazygit-message {
+  padding: 16px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.lazygit-dialog .icon-btn {
+  width: 26px;
+  height: 26px;
+  font-size: 18px;
+}
+
+.lazygit-dialog .icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+}

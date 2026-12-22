@@ -311,7 +311,7 @@ pub async fn git_worktrees(base_dir: String) -> Result<GitResult<GitWorktrees>, 
 }
 
 // A stale worktree path must never fall back to a containing repository.
-fn selected_root(base_dir: &str) -> Result<PathBuf, String> {
+pub(crate) fn selected_root(base_dir: &str) -> Result<PathBuf, String> {
     match in_repo(base_dir, |root| validate_root(base_dir, root))? {
         GitResult::Ok(path) => Ok(path),
         GitResult::NoGit => Err("Git is unavailable".into()),
@@ -1000,6 +1000,7 @@ fn existing_ancestor(path: &Path) -> Option<PathBuf> {
 #[derive(Clone, Copy, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DiffScope {
+    All,
     Staged,
     Unstaged,
 }
@@ -1071,22 +1072,33 @@ fn read_diff(
         "--find-renames",
         "--unified=3",
     ];
+    let scope = scope.unwrap_or(DiffScope::All);
     match scope {
-        Some(DiffScope::Staged) => diff_args.push("--cached"),
-        Some(DiffScope::Unstaged) => {}
-        None => diff_args.push("HEAD"),
+        DiffScope::All => diff_args.push("HEAD"),
+        DiffScope::Staged => diff_args.push("--cached"),
+        DiffScope::Unstaged => {}
     }
     let (mut patch, mut truncated, ok) =
         run_diff_capped(&root, &diff_args, &rel).map_err(|e| format!("git diff failed: {e}"))?;
     if !ok {
-        if scope.is_some() {
+        if scope != DiffScope::All || checked_git(&root, &["rev-parse", "--verify", "HEAD"]).is_ok()
+        {
             return Err("git diff failed".into());
         }
-        // Preserve the combined viewer's fallback for a repository without HEAD.
+        // With no first commit yet, compare the working copy to an empty tree.
+        // Git knows its empty tree without writing an object; ask for its ID
+        // so repositories using different object formats work equally well.
+        let empty_tree = checked_git(&root, &["hash-object", "-t", "tree", "--stdin"])?;
+        let tree = std::str::from_utf8(&empty_tree).map_err(|e| e.to_string())?;
         diff_args.pop();
-        diff_args.push("--cached");
-        (patch, truncated, _) = run_diff_capped(&root, &diff_args, &rel)
+        diff_args.push(tree.trim_end());
+        let (combined_patch, combined_truncated, ok) = run_diff_capped(&root, &diff_args, &rel)
             .map_err(|e| format!("git diff failed: {e}"))?;
+        if !ok {
+            return Err("git diff failed".into());
+        }
+        patch = combined_patch;
+        truncated = combined_truncated;
     }
 
     if !patch.is_empty() {
@@ -1100,7 +1112,7 @@ fn read_diff(
     }
 
     // Empty patch: either untracked, unchanged, or gone.
-    if scope != Some(DiffScope::Staged)
+    if scope != DiffScope::Staged
         && status_files(&root, Some(&rel))?
             .iter()
             .any(|file| file.path == rel && file.unstaged == Some("untracked"))
@@ -1210,9 +1222,19 @@ mod tests {
         let diff = |scope| read_diff(Some(root), format!("./{file}"), Some(scope)).unwrap();
         assert!(diff(DiffScope::Staged).patch.contains("+one"));
         assert_eq!(diff(DiffScope::Unstaged).status, "unchanged");
+        std::fs::write(dir.join(file), "working copy\n").unwrap();
+        let combined = diff(DiffScope::All).patch;
+        assert!(combined.contains("+working copy"));
+        assert_eq!(
+            combined,
+            read_diff(Some(root), file.into(), None).unwrap().patch
+        );
+        assert!(diff(DiffScope::Staged).patch.contains("+one"));
+        std::fs::write(dir.join(file), "one\n").unwrap();
         stage_file(root, file, false).unwrap();
         assert_eq!(diff(DiffScope::Staged).status, "unchanged");
         assert_eq!(diff(DiffScope::Unstaged).status, "untracked");
+        assert_eq!(diff(DiffScope::All).status, "untracked");
         stage_file(root, file, true).unwrap();
         assert!(commit_staged(root, "  ", Some("topic"), None).is_err());
         assert!(commit_staged(root, "stale", Some("other"), None).is_err());
@@ -1276,6 +1298,7 @@ mod tests {
         assert!(patch(Some(DiffScope::Staged)).contains("-base\n+index"));
         assert!(patch(Some(DiffScope::Unstaged)).contains("-index\n+disk"));
         assert!(patch(None).contains("-base\n+disk"));
+        assert_eq!(patch(Some(DiffScope::All)), patch(None));
         commit_staged(selected, "partial", Some("topic"), None).unwrap();
         assert_eq!(
             checked_git(&linked, &["show", "HEAD:file.txt"]).unwrap(),

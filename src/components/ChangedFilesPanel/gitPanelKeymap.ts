@@ -13,6 +13,7 @@ export type GitPanelShortcut =
   | "focus-worktree"
   | "focus-branch"
   | "open-worktree"
+  | "open-lazygit"
   | "push"
   | "pull"
   | "refresh";
@@ -47,7 +48,7 @@ export interface KeyBinding<Action extends string> {
   titleKey: string;
 }
 
-/** List navigation (j/k/g/G) and Enter/Space are handled by focus/listNav. */
+/** List navigation (j/k/Home/End/G) and Enter/Space are handled by focus/listNav. */
 export const GIT_PANEL_TABLE: KeyBinding<GitPanelShortcut>[] = [
   { keys: ["s"], action: "stage", scope: "row", titleKey: "shortcut.git.stage" },
   { keys: ["u"], action: "unstage", scope: "row", titleKey: "shortcut.git.unstage" },
@@ -58,6 +59,7 @@ export const GIT_PANEL_TABLE: KeyBinding<GitPanelShortcut>[] = [
   { keys: ["w"], action: "focus-worktree", scope: "panel", titleKey: "shortcut.git.focusWorktree" },
   { keys: ["b"], action: "focus-branch", scope: "panel", titleKey: "shortcut.git.focusBranch" },
   { keys: ["o"], action: "open-worktree", scope: "panel", titleKey: "shortcut.git.openWorktree" },
+  { keys: ["g"], action: "open-lazygit", scope: "panel", titleKey: "shortcut.git.openLazyGit" },
   { keys: ["p"], action: "pull", scope: "panel", titleKey: "shortcut.git.pull" },
   { keys: ["P"], action: "push", scope: "panel", titleKey: "shortcut.git.push" },
   { keys: ["R", "F5"], action: "refresh", scope: "panel", titleKey: "shortcut.git.refresh" },

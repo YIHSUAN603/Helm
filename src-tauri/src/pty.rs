@@ -2,7 +2,7 @@
 // 設計為多 session（id -> PtySession 的 map），Phase 1 可直接沿用。
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -84,6 +84,14 @@ impl<S> Registry<S> {
         self.sessions.get(id).map(|(_, s)| s)
     }
 
+    #[cfg(windows)]
+    fn get_generation_mut(&mut self, id: &str, generation: u64) -> Option<&mut S> {
+        self.sessions
+            .get_mut(id)
+            .filter(|(registered, _)| *registered == generation)
+            .map(|(_, session)| session)
+    }
+
     /// pty_kill：移出表外，但保留 latest，讓這一代的讀取執行緒仍會 emit exit。
     pub(crate) fn remove(&mut self, id: &str) -> Option<S> {
         self.sessions.remove(id).map(|(_, s)| s)
@@ -122,12 +130,19 @@ fn reap(mut session: PtySession) {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PtyProgram {
+    LazyGit,
+}
+
+#[derive(Deserialize)]
 pub struct SpawnOptions {
     pub id: String,
     pub cols: u16,
     pub rows: u16,
     /// 啟動的 shell / 指令；None 則用使用者預設 shell。
     pub shell: Option<String>,
+    pub program: Option<PtyProgram>,
     /// 工作目錄；None 則用使用者 home。
     pub cwd: Option<String>,
     /// Workspace recipe 帶來的額外環境變數（見 workspaceGroups.ts）。
@@ -188,12 +203,35 @@ fn prepend_ctl_dir_to_path(cmd: &mut CommandBuilder, dir: &Path) {
     }
 }
 
-/// 在 PATH 中尋找可執行檔（Windows 預設 shell 偵測用）。
 fn find_on_path(exe: &str) -> bool {
     let Ok(path) = std::env::var("PATH") else {
         return false;
     };
     std::env::split_paths(&path).any(|dir| dir.join(exe).is_file())
+}
+
+fn lazygit_on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let exe = if cfg!(windows) {
+        "lazygit.exe"
+    } else {
+        "lazygit"
+    };
+    // Pass an absolute executable to portable-pty. Its Unix lookup checks
+    // the working directory first, which is the repository being reviewed.
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(exe))
+        .find(|candidate| {
+            candidate.metadata().is_ok_and(|metadata| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                }
+                #[cfg(not(unix))]
+                metadata.is_file()
+            })
+        })
 }
 
 /// 預設 shell（程式 + 參數）。解析順序：HELM_SHELL → SHELL → 平台預設。
@@ -229,6 +267,49 @@ pub fn pty_spawn(
     options: SpawnOptions,
     on_output: Channel<InvokeResponseBody>,
 ) -> Result<(), String> {
+    let utility = options.program.is_some();
+    let mut cmd = match options.program {
+        Some(PtyProgram::LazyGit) => {
+            let cwd = options
+                .cwd
+                .as_deref()
+                .ok_or_else(|| "LazyGit worktree folder is unavailable".to_string())?;
+            crate::git::selected_root(cwd)?;
+            let path = crate::acp::login_path()
+                .or_else(|| std::env::var_os("PATH"))
+                .unwrap_or_default();
+            let executable = lazygit_on_path(&path).ok_or("lazygit_not_found")?;
+            let mut cmd = CommandBuilder::new(executable);
+            cmd.env("PATH", path);
+            // portable-pty falls back to home if cwd disappears just before
+            // spawn. An explicit path keeps LazyGit bound to the selected worktree.
+            cmd.args(["--path", cwd]);
+            for key in [
+                "GIT_DIR",
+                "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_WORK_TREE",
+                "GIT_INDEX_FILE",
+                "HELM_SESSION_ID",
+                "HELM_EVENT_PORT",
+                "HELM_EVENT_TOKEN",
+                "HELM_CTL_TOKEN",
+            ] {
+                cmd.env_remove(key);
+            }
+            cmd
+        }
+        None => {
+            let (program, args) = match options.shell {
+                Some(shell) => (shell, vec![]),
+                None => default_shell_command(),
+            };
+            let mut cmd = CommandBuilder::new(program);
+            cmd.args(&args);
+            cmd
+        }
+    };
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -239,17 +320,10 @@ pub fn pty_spawn(
         })
         .map_err(|e| format!("openpty failed: {e}"))?;
 
-    // 使用者指定的 shell 視為單一程式（無參數）；未指定才用平台預設（可含參數）。
-    let (program, args) = match options.shell {
-        Some(shell) => (shell, vec![]),
-        None => default_shell_command(),
-    };
-    let mut cmd = CommandBuilder::new(program);
-    cmd.args(&args);
     // Workspace recipe 的環境變數先套用，Helm 自己的隨後覆蓋上去。
     // 保留 key 已在上面濾掉，此處的順序是第二道保險：即使濾網有漏，
     // 後寫的 HELM_SESSION_ID / HELM_EVENT_TOKEN / TERM 仍然贏。
-    if let Some(env) = &options.env {
+    if let Some(env) = options.env.as_ref().filter(|_| !utility) {
         for (key, value) in env {
             if is_valid_env_key(key) && !is_reserved_env_key(key) {
                 cmd.env(key, value);
@@ -260,10 +334,12 @@ pub fn pty_spawn(
     // Agent hook 整合：CLI spawn 的 hook 程序繼承這兩個變數，把事件精準對回
     // 本 session（見 hookserver.rs）。port = 0 代表 hook server 沒起來，不注入。
     // token 與 port 成對注入：沒有 token 的轉發會被 server 丟棄。
-    cmd.env("HELM_SESSION_ID", &options.id);
+    if !utility {
+        cmd.env("HELM_SESSION_ID", &options.id);
+    }
     let hook_server = app.state::<crate::hookserver::HookServer>();
     let hook_port = hook_server.port();
-    if hook_port > 0 {
+    if !utility && hook_port > 0 {
         cmd.env("HELM_EVENT_PORT", hook_port.to_string());
         if let Some(token) = hook_server.token() {
             cmd.env("HELM_EVENT_TOKEN", token);
@@ -273,7 +349,7 @@ pub fn pty_spawn(
     // 與 hook 共用 listener，所以 port = 0 時不注入——沒有 server 可連，給了 token
     // 也只是讓 helm-ctl 連線失敗。拿不到亂數時同樣不啟用，而不是讓 PTY 開不起來。
     let ctl = app.state::<CtlState>();
-    let ctl_token = if options.ctl.unwrap_or(true) && hook_port > 0 {
+    let ctl_token = if !utility && options.ctl.unwrap_or(true) && hook_port > 0 {
         ctl.register(&options.id).ok()
     } else {
         None
@@ -298,12 +374,6 @@ pub fn pty_spawn(
         cmd.cwd(home);
     }
 
-    let child = pair
-        .slave
-        .spawn_command(cmd)
-        .map_err(|e| format!("spawn failed: {e}"))
-        .map_err(unregister_on_err)?;
-
     // 先取得讀取端 clone，再把 master 收進 session。
     let mut reader = pair
         .master
@@ -314,6 +384,11 @@ pub fn pty_spawn(
         .master
         .take_writer()
         .map_err(|e| format!("take writer failed: {e}"))
+        .map_err(unregister_on_err)?;
+    let child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| format!("spawn failed: {e}"))
         .map_err(unregister_on_err)?;
 
     // 讀取端 slave 已被 spawn 使用；drop 掉本地 slave handle 讓 EOF 能被偵測。
@@ -340,6 +415,36 @@ pub fn pty_spawn(
     // 64KB reads keep the message rate bounded under floods (the kernel PTY
     // buffer batches producer writes between reads).
     let id = options.id.clone();
+    let exit_status = Arc::new(Mutex::new(None::<u32>));
+    #[cfg(windows)]
+    if utility {
+        let app = app.clone();
+        let id = id.clone();
+        let exit_status = Arc::clone(&exit_status);
+        // The ConPTY master keeps its output pipe open after the executable
+        // exits. Drop that master while the reader is still draining output.
+        std::thread::spawn(move || loop {
+            let removed = {
+                let manager = app.state::<PtyManager>();
+                let mut sessions = lock_sessions(&manager.sessions);
+                let Some(session) = sessions.get_generation_mut(&id, generation) else {
+                    break;
+                };
+                if let Ok(Some(status)) = session.child.try_wait() {
+                    *exit_status.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(status.exit_code());
+                    sessions.remove(&id)
+                } else {
+                    None
+                }
+            };
+            if removed.is_some() {
+                drop(removed);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        });
+    }
     std::thread::spawn(move || {
         let exit_event = format!("pty://exit/{id}");
         let mut buf = vec![0u8; 65536];
@@ -364,8 +469,19 @@ pub fn pty_spawn(
         // 這裡拿到 None（見 Registry）。
         let manager = app.state::<PtyManager>();
         let exit = lock_sessions(&manager.sessions).on_reader_exit(&id, generation);
-        if let Some(session) = exit.reap {
-            reap(session);
+        let mut code = *exit_status.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut session) = exit.reap {
+            if utility {
+                code = session
+                    .child
+                    .try_wait()
+                    .ok()
+                    .flatten()
+                    .map(|s| s.exit_code());
+            }
+            if code.is_none() {
+                reap(session);
+            }
         }
         // PTY 結束後 token 失效。用 unregister_if：同一個 id 若已重新 spawn，
         // map 裡是新 token，這裡不能把它刪掉。
@@ -374,7 +490,7 @@ pub fn pty_spawn(
         }
         // 已被同一個 id 的新 PTY 取代時不 emit：前端聽的是新 PTY 的 exit。
         if exit.emit_exit {
-            let _ = app.emit(&exit_event, ());
+            let _ = app.emit(&exit_event, code);
         }
     });
 

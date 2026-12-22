@@ -19,6 +19,7 @@ import {
   ptyResize,
   ptySpawn,
   ptyWrite,
+  type PtyProgram,
 } from "../../ipc/pty";
 import { openExternalUrl } from "../../ipc/opener";
 import { resolveXtermTheme, useThemeStore } from "../../store/theme";
@@ -44,7 +45,7 @@ import { SYMBOLS_NERD_FONT, withSymbolsFallback } from "../../store/fontFamily";
 import { useUiStore } from "../../store/ui";
 import { TerminalSearchBar } from "./TerminalSearchBar";
 import { focusActiveTerminal } from "../../focus/focusUtils";
-import { t } from "../../i18n";
+import { t, useT } from "../../i18n";
 import "./Terminal.css";
 
 // Agent-scan debounce. Hidden panes still scan (their approvals surface via
@@ -74,6 +75,7 @@ interface TerminalProps {
   visible: boolean;
   cwd?: string;
   shell?: string;
+  program?: PtyProgram;
   /** Workspace recipe 快照下來的額外環境變數（建立時決定，之後不變）。 */
   env?: Record<string, string>;
   /** 啟動後送進 PTY 的指令（例如啟動某個 agent）。 */
@@ -88,7 +90,7 @@ interface TerminalProps {
   onProgramStatus?: (status: ProgramStatus) => void;
   onBusy?: () => void;
   onIdle?: () => void;
-  onExit?: () => void;
+  onExit?: (code: number | null) => void;
   /** PTY 完全開不起來（連退回 home 都失敗）；此 pane 沒有任何行程。 */
   onSpawnError?: () => void;
   /** Reports whether the requested cwd started, before any startup command is sent. */
@@ -137,6 +139,7 @@ function TerminalImpl({
   visible,
   cwd,
   shell,
+  program,
   env,
   launchCommand,
   streamEnabled,
@@ -151,12 +154,14 @@ function TerminalImpl({
   onScan,
   onStream,
 }: TerminalProps) {
+  const translate = useT();
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   // State (not a ref): the search bar must re-render once the addon exists.
   const [searchAddon, setSearchAddon] = useState<SearchAddon | null>(null);
   const [replayHistory, setReplayHistory] = useState<string | null>(null);
+  const [utilityError, setUtilityError] = useState<{ detail?: string } | null>(null);
   const themeName = useThemeStore((s) => s.name);
   const customThemes = useThemeStore((s) => s.customThemes);
   // 有自訂背景圖時終端底色改為透明，讓背景圖透出（見 resolveXtermTheme / App.css）。
@@ -288,7 +293,9 @@ function TerminalImpl({
     }
     fitRef.current = fitAddon;
     let writesPending = 0;
-    registerScrollbackSource(id, term, () => readNormalBuffer(term), () => writesPending > 0);
+    if (!program) {
+      registerScrollbackSource(id, term, () => readNormalBuffer(term), () => writesPending > 0);
+    }
 
     // PTY 尺寸的唯一同步點:任何 fit() 路徑(ResizeObserver、alt-screen 切換、
     // 字型載入/變更、visible/focus refit)只要實際改變格子數就會經 onResize
@@ -435,7 +442,7 @@ function TerminalImpl({
     };
 
     const effectiveShell = shell ?? (settings.defaultShell || undefined);
-    const effectiveCwd = cwd ?? (settings.defaultCwd || undefined);
+    const effectiveCwd = program ? cwd : cwd ?? (settings.defaultCwd || undefined);
     // Only *report* spawn failures under Tauri: in browser-only `npm run dev`
     // every invoke rejects, and painting three error lines into every pane
     // would be pure noise. Deliberately not an early return before spawning —
@@ -451,6 +458,7 @@ function TerminalImpl({
           rows: term.rows,
           cwd: spawnCwd,
           shell: effectiveShell,
+          program,
           env: envRef.current,
           ctl: settings.ctlEnabled,
         },
@@ -461,7 +469,7 @@ function TerminalImpl({
           if (disposed) return;
           writesPending++;
           term.write(bytes, () => { writesPending--; });
-          onOutput();
+          if (!program) onOutput();
           // 串流解碼供逐行擷取（stream:true 處理跨 chunk 的多位元組字元），
           // 只在需要時做：無 agent 的 session 解碼結果會被 handleStream 丟棄。
           // 旗標升起（被動偵測到 agent）時重建 decoder，丟棄停用期間可能殘留
@@ -482,11 +490,15 @@ function TerminalImpl({
     (async () => {
       // A listen() rejection means "no Tauri runtime", not a spawn failure —
       // it must not divert us into the error path below.
-      unlistenExit = await onPtyExit(id, () => {
+      unlistenExit = await onPtyExit(id, (code) => {
+        if (disposed) return;
         term.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
-        cbRef.current.onExit?.();
+        cbRef.current.onExit?.(code);
       }).catch(() => undefined);
-      if (disposed) return;
+      if (disposed) {
+        unlistenExit?.();
+        return;
+      }
 
       // 重播前必須先等 pane 真的有尺寸。還原時只有 active session 的 pane 在版面
       // 內，其餘是 data-in-layout="false"（display:none）→ 容器 0×0，而 open() 之
@@ -503,9 +515,11 @@ function TerminalImpl({
       // 是有序的，所以之後的 PTY 位元組不可能插進重播區塊；而重播用裸 write，
       // 不經過 onOutput，因此 onBusy/onIdle/onScan/onStream 與 OSC handler 全都
       // 不會被這些歷史文字觸發。
-      scanFloor = await replayScrollback(term, id, (text) => {
-        if (!disposed) setReplayHistory(text);
-      });
+      if (!program) {
+        scanFloor = await replayScrollback(term, id, (text) => {
+          if (!disposed) setReplayHistory(text);
+        });
+      }
       if (disposed) return;
 
       // A persisted workspace folder can point at an unmounted volume or a
@@ -518,7 +532,7 @@ function TerminalImpl({
         await spawnPty(effectiveCwd);
       } catch (err) {
         if (disposed) return;
-        if (!effectiveCwd) throw err;
+        if (program || !effectiveCwd) throw err;
         if (reportErrors) {
           term.write(`\r\n\x1b[33m${t("terminal.cwdFailed", { cwd: effectiveCwd })}\x1b[0m\r\n`);
           term.write(`\x1b[2m${String(err)}\x1b[0m\r\n`);
@@ -526,7 +540,10 @@ function TerminalImpl({
         launched = false;
         await spawnPty(undefined);
       }
-      if (disposed) return;
+      if (disposed) {
+        if (program) void ptyKill(id);
+        return;
+      }
       // 權威同步:spawn（IPC 往返）期間的格子變化此前送不進 PTY,現在補上。
       spawned = true;
       try {
@@ -537,6 +554,7 @@ function TerminalImpl({
       void ptyResize(id, term.cols, term.rows);
       cbRef.current.onSpawned?.(launched);
       // 啟動 agent：把指令當作使用者輸入送進 PTY（保留完整 shell 環境）。
+      if (program) return;
       if (launchCommand && launched) {
         await ptyWrite(id, `${launchCommand}\r`);
       } else if (launchCommand && reportErrors) {
@@ -548,8 +566,12 @@ function TerminalImpl({
       if (disposed) return;
       cbRef.current.onSpawned?.(false);
       if (!reportErrors) return;
-      term.write(`\r\n\x1b[31m${t("terminal.spawnFailed")}\x1b[0m\r\n`);
-      term.write(`\x1b[2m${String(err)}\x1b[0m\r\n`);
+      if (program) {
+        setUtilityError(err === "lazygit_not_found" ? {} : { detail: String(err) });
+      } else {
+        term.write(`\r\n\x1b[31m${t("terminal.spawnFailed")}\x1b[0m\r\n`);
+        term.write(`\x1b[2m${String(err)}\x1b[0m\r\n`);
+      }
       cbRef.current.onSpawnError?.();
     });
 
@@ -611,7 +633,7 @@ function TerminalImpl({
       void ptyKill(id);
       disposeTerminal();
     };
-  }, [id, cwd, shell, launchCommand]);
+  }, [id, cwd, shell, program, launchCommand]);
 
   // focus 時聚焦輸入並 refit（版面剛變動時尺寸可能剛更新）。
   useEffect(() => {
@@ -691,6 +713,12 @@ function TerminalImpl({
   return (
     <div className="terminal-pane">
       <div className="terminal-host" ref={containerRef} />
+      {utilityError && (
+        <div className="terminal-launch-error" role="alert">
+          <div>{translate(utilityError.detail ? "terminal.lazygitSpawnFailed" : "terminal.lazygitNotFound")}</div>
+          {utilityError.detail && <div>{utilityError.detail}</div>}
+        </div>
+      )}
       {replayHistory && <ReplayHistory text={replayHistory} />}
       {searchOpen && (
         <TerminalSearchBar search={searchAddon} onClose={closeSearch} />
@@ -714,6 +742,7 @@ export const Terminal = memo(
     prev.visible === next.visible &&
     prev.cwd === next.cwd &&
     prev.shell === next.shell &&
+    prev.program === next.program &&
     prev.launchCommand === next.launchCommand &&
     prev.streamEnabled === next.streamEnabled,
   // env 刻意不比：它只在 spawn 當下經 envRef 讀取，而 session 的 env 建立後就

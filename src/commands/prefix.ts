@@ -10,6 +10,7 @@ import type { KeyEventLike } from "./types";
 
 /** Armed mode auto-expires after this long (which-key overlay lifetime). */
 export const PREFIX_TIMEOUT_MS = 3000;
+export const LAZYGIT_COMMAND_ID = "git:open-lazygit";
 
 export interface PrefixBinding {
   /** Exact, case-sensitive e.key match ('"', '%', 'N', 'Tab', 'ArrowLeft'…). */
@@ -50,6 +51,7 @@ export const PREFIX_TABLE: PrefixBinding[] = [
   { key: "g", commandId: "focus:sidebar" },
   { key: "w", commandId: "workspace:new" },
   { key: "f", commandId: "view:toggle-files" },
+  { key: "l", commandId: LAZYGIT_COMMAND_ID },
   { key: "e", commandId: "view:toggle-sidebar" },
   { key: "b", commandId: "view:toggle-notifications" },
   { key: "m", commandId: "view:toggle-brief" },
@@ -104,18 +106,23 @@ function bindingMatches(b: PrefixBinding, e: KeyEventLike): boolean {
 
 /**
  * Decide what a keydown means for the prefix state machine.
- * Callers swallow the event for every action except "pass".
+ * When a popup reserves one command, unmatched keys pass back to its terminal.
  */
-export function resolvePrefixInput(armed: boolean, e: KeyEventLike): PrefixAction {
+export function resolvePrefixInput(
+  armed: boolean,
+  e: KeyEventLike,
+  onlyCommandId?: string,
+): PrefixAction {
   if (!armed) return isPrefixKey(e) ? { type: "arm" } : { type: "pass" };
   // A lone modifier keydown (user is composing Ctrl+arrow etc.) keeps waiting.
   if (MODIFIER_KEYS.has(e.key)) return { type: "ignore" };
-  if (e.key === "Escape") return { type: "cancel" };
-  if (e.metaKey || e.altKey) return { type: "cancel" };
-  for (const b of PREFIX_TABLE) {
-    if (bindingMatches(b, e)) return { type: "run", commandId: b.commandId };
+  if (e.key !== "Escape" && !e.metaKey && !e.altKey) {
+    for (const b of PREFIX_TABLE) {
+      if (onlyCommandId && b.commandId !== onlyCommandId) continue;
+      if (bindingMatches(b, e)) return { type: "run", commandId: b.commandId };
+    }
   }
-  return { type: "cancel" };
+  return onlyCommandId ? { type: "pass" } : { type: "cancel" };
 }
 
 const NAMED_LABELS: Record<string, string> = {

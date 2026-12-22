@@ -18,6 +18,8 @@ import { cycleFocusRegion, focusActiveTerminal, focusRegion } from "../focus/foc
 import { dispatchGitPanelCommand, type GitPanelCommand } from "../components/ChangedFilesPanel/gitPanelBus";
 import { useLanguageStore } from "../store/language";
 import { t } from "../i18n";
+import { LAZYGIT_COMMAND_ID } from "./prefix";
+import { toggleWorktreeLazyGit } from "./workspaceFolder";
 import {
   activateSession,
   canResumeActiveAgent,
@@ -126,6 +128,13 @@ function gitCommands(): Command[] {
     git("git:focus-branch", t("command.gitFocusBranch"), "focus-branch", "git branch 分支 選擇"),
     git("git:switch-branch", t("command.gitSwitchBranch"), "switch-branch", "git branch switch checkout 切換 分支"),
     git("git:open-worktree", t("command.gitOpenWorktree"), "open-worktree", "git worktree open 開啟"),
+    {
+      id: LAZYGIT_COMMAND_ID,
+      title: t("command.gitOpenLazyGit"),
+      category: t("category.git"),
+      keywords: "lazygit git worktree popup open 開啟",
+      run: toggleWorktreeLazyGit,
+    },
   ];
 }
 

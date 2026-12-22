@@ -160,20 +160,23 @@ function focusFirstListItem(panel: HTMLElement | null): void {
 const BUS_RETRY_FRAMES = 60;
 
 const PANEL_COMMANDS: GitPanelCommand[] = [
-  "focus-commit", "commit", "pull", "push", "focus-worktree", "focus-branch", "switch-branch", "open-worktree",
+  "focus-commit", "focus-review", "commit", "pull", "push", "focus-worktree", "focus-branch", "switch-branch",
+  "open-worktree",
 ];
 
 interface ChangedFilesPanelProps {
   onOpenWorktree: (path: string, branch?: string) => string | null | void;
+  onOpenLazyGit: (path: string) => void;
 }
 
-export function ChangedFilesPanel({ onOpenWorktree }: ChangedFilesPanelProps) {
+export function ChangedFilesPanel({ onOpenWorktree, onOpenLazyGit }: ChangedFilesPanelProps) {
   const open = useUiStore((s) => s.filesOpen);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   if (!open) return null;
   return (
     <ChangedFilesPanelContent
       onOpenWorktree={onOpenWorktree}
+      onOpenLazyGit={onOpenLazyGit}
       drafts={drafts}
       updateDraft={(path, value) => setDrafts((previous) => ({ ...previous, [path]: value }))}
     />
@@ -182,6 +185,7 @@ export function ChangedFilesPanel({ onOpenWorktree }: ChangedFilesPanelProps) {
 
 function ChangedFilesPanelContent({
   onOpenWorktree,
+  onOpenLazyGit,
   drafts,
   updateDraft,
 }: ChangedFilesPanelProps & {
@@ -241,6 +245,7 @@ function ChangedFilesPanelContent({
   const canFetch = !!repo?.hasRemotes && !busy;
   const [width, setWidth] = useState(loadGitPanelWidth);
   const panelRef = useRef<HTMLElement>(null);
+  const reviewFocus = useRef<{ root: string; path: string; scope?: string } | undefined>(undefined);
   // Set when a stage change starts from a focused row (or its +/- button):
   // once the refresh lands, focus moves to `target` (or the list entry).
   const stageFocus = useRef<{ root: string; target: StageFocusTarget | null } | null>(null);
@@ -255,10 +260,14 @@ function ChangedFilesPanelContent({
   }, []);
   useEffect(() => {
     const fallback = openFocus.current;
-    if (!hasListItems || !fallback) return;
-    openFocus.current = null;
-    if (document.activeElement === fallback) focusRegion("files");
-  }, [hasListItems]);
+    if ((!hasListItems && !selected) || !fallback) return;
+    if (document.activeElement !== fallback) {
+      openFocus.current = null;
+      return;
+    }
+    focusRegion("files");
+    openFocus.current = hasListItems ? null : document.activeElement;
+  }, [hasListItems, selected]);
   useEffect(() => {
     const pending = stageFocus.current;
     const panel = panelRef.current;
@@ -369,6 +378,7 @@ function ChangedFilesPanelContent({
     const target = e.target as HTMLElement;
     if (
       !hasNonShiftModifier(e)
+      && e.key !== "g"
       && target.matches(LIST_ITEM_SELECTOR)
       && handleListKey(e.key, target.closest(".files-list"), LIST_ITEM_SELECTOR)
     ) {
@@ -404,6 +414,9 @@ function ChangedFilesPanelContent({
       case "open-worktree":
         if (selected) openInSpace(selected);
         break;
+      case "open-lazygit":
+        if (selected && !e.repeat) onOpenLazyGit(selected.path);
+        break;
       case "push":
         push();
         break;
@@ -438,6 +451,17 @@ function ChangedFilesPanelContent({
       switch (command) {
         case "focus-commit":
           return focusById("git-commit-message");
+        case "focus-review": {
+          const review = reviewFocus.current;
+          const rows = panelRef.current?.querySelectorAll<HTMLElement>(".file-row[data-file-path][data-scope]");
+          const matches = review && review.root === selected?.path && rows
+            ? Array.from(rows).filter((row) => row.dataset.filePath === review.path)
+            : [];
+          const row = matches.find((item) => item.dataset.scope === review?.scope) ?? matches[0];
+          if (row) row.focus();
+          else focusRegion("files");
+          return true;
+        }
         case "focus-worktree":
           return focusById("git-worktree");
         case "focus-branch":
@@ -509,6 +533,11 @@ function ChangedFilesPanelContent({
       aria-labelledby="workspace-changes-heading"
       data-focus-region="files"
       onKeyDown={onPanelKeyDown}
+      onFocusCapture={(event) => {
+        const row = (event.target as HTMLElement).closest<HTMLElement>(".file-row[data-scope]");
+        const path = row?.dataset.filePath;
+        if (selected && path) reviewFocus.current = { root: selected.path, path, scope: row?.dataset.scope };
+      }}
     >
       <GitPanelResizer panelRef={panelRef} width={width} onWidthChange={setWidth} />
       <header className="files-header">
@@ -549,7 +578,7 @@ function ChangedFilesPanelContent({
             className="files-select"
             id="git-worktree"
             title={`${t("files.worktree")} (w)`}
-            data-region-entry={!hasListItems && hasWorktrees ? "" : undefined}
+            data-region-entry={!hasListItems && !selected && hasWorktrees ? "" : undefined}
             value={selected?.path ?? ""}
             disabled={!hasWorktrees}
             onChange={(event) => selectWorktree(event.target.value)}
@@ -567,14 +596,25 @@ function ChangedFilesPanelContent({
                 <dt>{t("files.path")}</dt>
                 <dd title={selected.path}>{displayFolderPath(selected.path, 44)}</dd>
               </dl>
-              <button
-                type="button"
-                className="files-button files-open-worktree"
-                title={`${t("files.openWorktree")} (o)`}
-                onClick={() => openInSpace(selected)}
-              >
-                {t("files.openWorktree")}
-              </button>
+              <div className="files-worktree-actions">
+                <button
+                  type="button"
+                  className="files-button"
+                  title={`${t("files.openWorktree")} (o)`}
+                  onClick={() => openInSpace(selected)}
+                >
+                  {t("files.openWorktree")}
+                </button>
+                <button
+                  type="button"
+                  className="files-button"
+                  data-region-entry={!hasListItems ? "" : undefined}
+                  title={`${t("files.openLazyGit")} (g)`}
+                  onClick={() => onOpenLazyGit(selected.path)}
+                >
+                  {t("files.openLazyGit")}
+                </button>
+              </div>
             </>
           )}
         </div>
