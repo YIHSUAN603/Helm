@@ -408,10 +408,10 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | `PageUp` | Scroll up one page |
 | `g · Home` | Scroll to the top |
 | `G · End` | Scroll to the bottom |
-| `n` | Next file |
-| `p` | Previous file |
-| `]` | Jump to the next hunk |
-| `[` | Jump to the previous hunk |
+| `n` | Jump to the next hunk |
+| `p` | Jump to the previous hunk |
+| `[` | Previous file |
+| `]` | Next file |
 | `d` | Cycle the comparison range |
 | `v` | Toggle unified / side-by-side |
 | `b` | Show / hide the file tree |
