@@ -33,7 +33,8 @@ export async function acpWrite(id, line) {
   window.__acpWrites.push({ id, ...request, processId: id });
   const { deliver } = process;
   const reply = (result) => deliver({ id: request.id, result });
-  const sessionId = "session-" + id + (window.__switchTest ? "-" + process.command : "");
+  const originalSessionId = "session-" + id + (window.__switchTest ? "-" + process.command : "");
+  const sessionId = process.replacingSession ? originalSessionId + "-replacement" : originalSessionId;
   const update = (data) => deliver({ method: "session/update", params: { sessionId, update: data } });
   if (request.method === "initialize") {
     const initialized = () => reply({
@@ -72,6 +73,12 @@ export async function acpWrite(id, line) {
     }
   }
   if (request.method === "session/load") {
+    if (process.command === "codex-acp" && request.params.sessionId === window.__missingCodexSession) {
+      process.replacingSession = true;
+      deliver({ id: request.id, error: { code: -32603, message: "Internal error",
+        data: { details: "no rollout found for thread id " + request.params.sessionId } } });
+      return;
+    }
     update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Original project task" } });
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Completed an initial pass." } });
     reply({ configOptions: configOptions() });
@@ -529,6 +536,16 @@ def main():
         expect(prompt).to_be_enabled()
         expect(active_pane.get_by_text("已開啟新的 Codex 工作階段")).to_be_visible()
         expect(transcript.get_by_text("Completed an initial pass.", exact=True)).to_be_visible()
+        page.evaluate("id => window.__missingCodexSession = 'session-' + id + '-codex-acp'", switching)
+        header.get_by_role("button", name="切換代理程式").click()
+        header.get_by_role("menuitem", name="Claude Code (ACP)").click()
+        expect(active_pane.get_by_text("已接續 Claude Code 原本的工作階段")).to_be_visible()
+        header.get_by_role("button", name="切換代理程式").click()
+        header.get_by_role("menuitem", name="Codex (ACP)").click()
+        expect(active_pane.get_by_text("原工作階段無法接續，已開啟新的 Codex 工作階段")).to_be_visible()
+        expect(active_pane.get_by_role("alert")).to_have_count(0)
+        expect(prompt).to_be_enabled()
+        expect(transcript.get_by_text("Completed an initial pass.", exact=True)).to_have_count(1)
         prompt.fill("/review spec.txt")
         expect(active_pane.get_by_text("執行斜線指令時，交接內容會保留到下一則訊息。")).to_be_visible()
         prompt.press("Enter")
@@ -546,6 +563,11 @@ def main():
           x.params?.prompt?.some(block => block.text === 'Continue the project task')).params.prompt""", switching)
         r.check("the next prompt receives bounded prior context", "Original project task" in handoff[0]["text"])
         r.eq("the current prompt is a distinct block", handoff[-1]["text"], "Continue the project task")
+        r.eq("an unpersisted Codex session is replaced and the next prompt uses its new ID", page.evaluate(
+            """id => window.__acpWrites.find(x => x.processId === id &&
+              x.params?.prompt?.some(block => block.text === 'Continue the project task')).params.sessionId""",
+            switching,
+        ), "session-" + switching + "-codex-acp-replacement")
         header.get_by_role("button", name="切換代理程式").click()
         header.get_by_role("menuitem", name="Claude Code (ACP)").click()
         expect(header.locator(claude_mark)).to_be_visible()
@@ -558,7 +580,7 @@ def main():
         ))
         r.eq("all switched processes keep the same workspace directory", page.evaluate(
             "id => window.__acpSpawns.filter(x => x.id === id).map(x => x.cwd)", switching,
-        ), ["/repo", "/repo", "/repo"])
+        ), ["/repo"] * 5)
 
         page.evaluate("window.__missingAcpCommand = 'codex-acp'")
         header.get_by_role("button", name="切換代理程式").click()
@@ -571,9 +593,10 @@ def main():
         expect(transcript.get_by_text("Completed an initial pass.", exact=True)).to_have_count(1)
         expect(transcript.get_by_text("Picked up the work.", exact=True)).to_be_visible()
         r.eq("rollback reconnects to the same Claude ACP ID", page.evaluate(
-            """id => window.__acpWrites.filter(x => x.processId === id && x.method === 'session/load')
+            """id => window.__acpWrites.filter(x => x.processId === id && x.method === 'session/load' &&
+                x.params.sessionId.endsWith('-claude-agent-acp'))
               .map(x => x.params.sessionId)""", switching,
-        ), ["session-" + switching + "-claude-agent-acp"] * 2)
+        ), ["session-" + switching + "-claude-agent-acp"] * 3)
 
         active_pane.get_by_role("checkbox", name="只送出這則訊息").check()
         active_pane.get_by_role("button", name="附加檔案").click()

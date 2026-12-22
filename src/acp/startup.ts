@@ -12,6 +12,18 @@ export class AcpStartupTimeout extends Error {
   }
 }
 
+export function isAcpSessionMissing(error: AcpRequestError, sessionId: string): boolean {
+  if (error.code === -32002 ||
+      /(unknown|missing|no such|not found).*session|session.*(unknown|not found|does not exist)/i.test(error.message)) {
+    return true;
+  }
+  // Codex persists the thread on its first prompt. Restarting the adapter before that
+  // point can return a generic internal error with the actual cause in error.data.
+  const { data } = error;
+  return error.code === -32603 && typeof data === "object" && data !== null && "details" in data &&
+    typeof data.details === "string" && data.details.trim() === `no rollout found for thread id ${sessionId}`;
+}
+
 export function classifyAcpStartupFailure({
   error, details, profileId, authMethods, loginInProgress,
 }: {

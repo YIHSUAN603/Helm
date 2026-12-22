@@ -14,7 +14,7 @@ import {
 import { createAcpLaunch } from "./launch";
 import { selectWorkspaceMcp } from "./mcp";
 import { isAcpSlashCommand, type AcpFileLink } from "./promptInput";
-import { AcpStartupTimeout, classifyAcpStartupFailure, type AcpStartupFailure } from "./startup";
+import { AcpStartupTimeout, classifyAcpStartupFailure, isAcpSessionMissing, type AcpStartupFailure } from "./startup";
 import { cleanAcpText, truncateDisplayText } from "./decode";
 import { deriveAcpAgentState, initialTurnState, reduceTurn, shouldMarkInterrupted, type TurnEvent } from "./stateMap";
 import {
@@ -379,10 +379,7 @@ async function setupSession(controller: Controller, session: Session, cwd: strin
       // or missing session can use the current connection to create a fresh ID.
       if (!(error instanceof AcpRequestError)) throw error;
       if (error.code === -32601) continue;
-      if (error.code !== -32002 &&
-          !/(unknown|missing|no such|not found).*session|session.*(unknown|not found|does not exist)/i.test(error.message)) {
-        throw error;
-      }
+      if (!isAcpSessionMissing(error, previous)) throw error;
       break;
     }
   }
