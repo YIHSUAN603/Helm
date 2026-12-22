@@ -12,7 +12,7 @@ import {
   matchesAcpLauncher, restoreAcpHistory, saveAcpHistory, reconcileAcpReplay, updateAcpPeer,
 } from "./conversation";
 import { createAcpLaunch } from "./launch";
-import { selectWorkspaceMcp } from "./mcp";
+import { selectWorkspaceMcp, type AcpMcpServer } from "./mcp";
 import { isAcpSlashCommand, type AcpFileLink } from "./promptInput";
 import { AcpStartupTimeout, classifyAcpStartupFailure, isAcpSessionMissing, type AcpStartupFailure } from "./startup";
 import { cleanAcpText, truncateDisplayText } from "./decode";
@@ -86,6 +86,10 @@ interface Controller {
   authMethods?: readonly AgentAuthMethod[];
   loginMethodId?: string;
   loginInProgress?: boolean;
+  /** MCP servers the adapter accepted at setup; /clear passes the same set to the fresh session. */
+  mcpServers?: readonly AcpMcpServer[];
+  /** Set while /clear waits for session/new, so the new session's early updates are buffered. */
+  clearing?: boolean;
 }
 
 const blank: AcpViewState = { phase: "idle", busy: false, transcript: createTranscript(), notices: [] };
@@ -363,6 +367,7 @@ async function setupSession(controller: Controller, session: Session, cwd: strin
   if (config.invalid) notice(controller, { key: "acp.mcpInvalid" });
   const { supported, unsupported } = selectWorkspaceMcp(config.servers, agentCapabilities.mcpCapabilities);
   if (unsupported.length) notice(controller, { key: "acp.mcpUnsupported", detail: cleanAcpText(unsupported.join(", ")) });
+  controller.mcpServers = supported;
 
   const previous = session.acp?.sessionId;
   const methods: ("session/load" | "session/resume")[] = [];
@@ -442,7 +447,7 @@ function startController(
           controller.replay.transcript = applyUpdate(controller.replay.transcript, update);
         } else if (controller.sessionId === sessionId) {
           updateSession(controller, update);
-        } else if (controller.view.phase === "starting" && (
+        } else if ((controller.view.phase === "starting" || controller.clearing) && (
           update.sessionUpdate === "available_commands_update" ||
           update.sessionUpdate === "config_option_update" ||
           update.sessionUpdate === "current_mode_update"
@@ -622,6 +627,61 @@ export function sendAcpPrompt(id: string, text: string, options?: {
 export function cancelAcpTurn(id: string): void {
   const controller = controllers.get(id);
   if (controller?.view.busy && controller.sessionId) controller.client.cancel(controller.sessionId);
+}
+
+/**
+ * /clear: open a fresh session on the running adapter and drop everything tied to the old one —
+ * transcript, saved history (so no handoff replays it), other peers' session IDs (switching back
+ * must not resume a conversation that was cleared), and the brief and usage derived from it.
+ */
+export async function clearAcpConversation(id: string): Promise<boolean> {
+  const controller = controllers.get(id);
+  const cwd = controller?.view.cwd;
+  if (controller?.view.phase !== "ready" || !controller.sessionId || !cwd) return false;
+  if (controller.view.busy || controller.view.permission || controller.view.configPending) return false;
+  const isCurrent = () => controllers.get(id) === controller && !controller.closing && controller.view.phase === "ready";
+  controller.clearing = true;
+  controller.setupUpdates = [];
+  publish(controller, { configPending: true, configError: undefined });
+  try {
+    const result = await controller.client.newSession(cwd, controller.mcpServers ?? []);
+    if (!isCurrent()) return false;
+    const previous = controller.view.transcript;
+    let transcript: Transcript = {
+      ...createTranscript(result),
+      configOptions: result.configOptions ?? previous.configOptions,
+      modes: result.modes ?? previous.modes,
+      currentModeId: result.modes?.currentModeId ?? previous.currentModeId,
+      availableCommands: previous.availableCommands,
+    };
+    for (const message of controller.setupUpdates) {
+      if (message.sessionId === result.sessionId) transcript = applyUpdate(transcript, message.update);
+    }
+    controller.sessionId = result.sessionId;
+    controller.seenRevision = controller.revision;
+    controller.localRevision = controller.revision;
+    if (controller.previousAgent) {
+      controller.previousAgent = {
+        ...controller.previousAgent,
+        launch: { ...controller.previousAgent.launch, sessionId: undefined },
+      };
+    }
+    controller.turn = initialTurnState;
+    const store = useSessionStore.getState();
+    store.setAcpSessionId(id, result.sessionId);
+    store.resetAcpConversation(id, { ...EMPTY_CONVERSATION, activeKey: controller.key, revision: controller.revision });
+    store.clearApproval(id);
+    publish(controller, { transcript, notices: [], connection: "new", turnStartedAt: undefined });
+    persistConversation(controller);
+    return true;
+  } catch (error) {
+    if (isCurrent()) notice(controller, { key: "acp.clearError", detail: truncateDisplayText(cleanAcpText(String(error)), 1_000) });
+    return false;
+  } finally {
+    controller.clearing = false;
+    controller.setupUpdates = [];
+    if (isCurrent()) publish(controller, { configPending: false });
+  }
 }
 
 export function selectAcpPermission(id: string, permission: PermissionView, optionId: string): boolean {

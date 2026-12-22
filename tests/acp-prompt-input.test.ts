@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  acpFileLink, isAcpCommandPrefix, isAcpSlashCommand, matchAcpCommands, opensAcpModelPicker,
+  acpFileLink, isAcpClearCommand, isAcpCommandPrefix, isAcpSlashCommand, matchAcpCommands, opensAcpModelPicker,
 } from "../src/acp/promptInput.ts";
 
 test("ACP file links escape reserved characters and preserve native paths", () => {
@@ -50,4 +50,21 @@ test("ACP shows the local model shortcut only with settings and keeps advertised
   assert.equal(opensAcpModelPicker("/model fast", true, [model]), false);
   assert.equal(isAcpSlashCommand("/model fast", [model]), true);
   assert.equal(isAcpSlashCommand("/model fast", []), false);
+});
+
+test("ACP lists Helm's /clear once, replacing an adapter's own entry", () => {
+  const clear = { name: "clear", description: "Agent clear", input: { hint: "scope" } };
+  assert.deepEqual(matchAcpCommands("/cl", [], undefined, "Clear"), [{ name: "clear", description: "Clear" }]);
+  assert.deepEqual(matchAcpCommands("/", [clear], undefined, "Clear"), [{ name: "clear", description: "Clear" }]);
+  assert.deepEqual(matchAcpCommands("/x", [], undefined, "Clear"), []);
+  assert.deepEqual(matchAcpCommands("/", [clear]), [clear]);
+  assert.deepEqual(matchAcpCommands("/", [], "Settings", "Clear").map(({ name }) => name), ["model", "clear"]);
+});
+
+test("ACP treats only a bare /clear as the local clear command", () => {
+  assert.equal(isAcpClearCommand("/clear"), true);
+  assert.equal(isAcpClearCommand("  /clear \n"), true);
+  assert.equal(isAcpClearCommand("/clear all"), false);
+  assert.equal(isAcpClearCommand("/clearance"), false);
+  assert.equal(isAcpClearCommand("please /clear"), false);
 });

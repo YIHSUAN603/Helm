@@ -31,6 +31,7 @@ export function matchAcpCommands(
   draft: string,
   commands: readonly AvailableCommand[],
   modelShortcut?: string,
+  clearShortcut?: string,
 ): AvailableCommand[] {
   if (!isAcpCommandPrefix(draft)) return [];
   const prefix = draft.slice(1).toLowerCase();
@@ -43,6 +44,10 @@ export function matchAcpCommands(
     // Keep the adapter's argument hint when bare /model opens Helm settings.
     matches.set("model", { ...matches.get("model"), name: "model", description: modelShortcut });
   }
+  if (clearShortcut && "clear".startsWith(prefix)) {
+    // Helm handles /clear itself, so an adapter's own /clear entry is replaced rather than listed twice.
+    matches.set("clear", { name: "clear", description: clearShortcut });
+  }
   const exact = matches.get(draft.slice(1));
   if (!exact) return [...matches.values()];
   matches.delete(exact.name);
@@ -51,6 +56,14 @@ export function matchAcpCommands(
 
 export function opensAcpModelPicker(draft: string, hasConfig: boolean, commands: readonly AvailableCommand[]): boolean {
   return draft.trim() === "/model" && (hasConfig || !isAcpSlashCommand("/model", commands));
+}
+
+/**
+ * Bare /clear starts a fresh ACP session instead of reaching the agent: the protocol has no
+ * "clear context" request, and an adapter's own /clear would leave Helm's transcript and handoff intact.
+ */
+export function isAcpClearCommand(draft: string): boolean {
+  return draft.trim() === "/clear";
 }
 
 export function isAcpSlashCommand(text: string, commands: readonly AvailableCommand[]): boolean {
