@@ -18,7 +18,8 @@ import { cycleFocusRegion, focusActiveTerminal, focusRegion } from "../focus/foc
 import { dispatchGitPanelCommand, type GitPanelCommand } from "../components/ChangedFilesPanel/gitPanelBus";
 import { useLanguageStore } from "../store/language";
 import { t } from "../i18n";
-import { LAZYGIT_COMMAND_ID, REVIEW_COMMAND_ID } from "./prefix";
+import { ACP_DRAWER_COMMAND_ID, LAZYGIT_COMMAND_ID, REVIEW_COMMAND_ID } from "./prefix";
+import { activeIsAcp, toggleActiveAcpDrawer } from "./acpDrawer";
 import { toggleWorktreeLazyGit } from "./workspaceFolder";
 import { toggleReview } from "./review";
 import {
@@ -290,6 +291,14 @@ function staticCommands(): Command[] {
       category: t("category.view"),
       keywords: "review diff changes files tree commit main 審閱 變更 差異",
       run: toggleReview,
+    },
+    {
+      id: ACP_DRAWER_COMMAND_ID,
+      title: t("command.toggleAcpDrawer"),
+      category: t("category.view"),
+      keywords: "acp terminal drawer shell panel 終端機 抽屜",
+      enabled: activeIsAcp,
+      run: toggleActiveAcpDrawer,
     },
     ...gitCommands(),
     {

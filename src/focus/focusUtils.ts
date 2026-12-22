@@ -84,7 +84,8 @@ function regionOf(el: Element | null): FocusRegion {
 function entryPoint(region: FocusRegion): HTMLElement | null {
   if (region === "terminal") {
     return document.querySelector<HTMLElement>(
-      '.pane[data-active="true"] :is(.xterm-helper-textarea, [data-agent-input]:not(:disabled), [data-acp-focus])',
+      // ACP 終端機抽屜（收起時仍掛載）不算 pane 的入口：入口是 ACP 輸入框。
+      '.pane[data-active="true"] :is(.xterm-helper-textarea, [data-agent-input]:not(:disabled), [data-acp-focus]):not([data-acp-drawer] *)',
     ) ?? document.querySelector<HTMLElement>('[data-focus-region="terminal"] [data-region-entry]');
   }
   const host = document.querySelector<HTMLElement>(`[data-focus-region="${region}"]`);

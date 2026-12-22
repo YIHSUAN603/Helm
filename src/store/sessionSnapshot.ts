@@ -151,6 +151,8 @@ function toSession(s: SnapshotSession, launchCommand: string | undefined): Sessi
     note: s.note,
     briefPinned: s.briefPinned,
     pinned: s.pinned,
+    // 只還原開關與高度：抽屜原本是開的，掛載時就開一條全新的 shell。
+    acpDrawer: s.acpDrawer,
     launchCommand,
     // 接續中的 pane 先視為 agent 仍在跑：在偵測到 agent 之前又關掉 Helm 時，
     // 下次啟動仍會接續。接續失敗或 agent 結束時照常被清掉。

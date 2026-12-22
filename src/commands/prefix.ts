@@ -12,6 +12,8 @@ import type { KeyEventLike } from "./types";
 export const PREFIX_TIMEOUT_MS = 3000;
 export const LAZYGIT_COMMAND_ID = "git:open-lazygit";
 export const REVIEW_COMMAND_ID = "view:review-changes";
+// ACP 窗格的終端機抽屜（實作在 commands/acpDrawer.ts）。
+export const ACP_DRAWER_COMMAND_ID = "view:toggle-acp-drawer";
 
 export interface PrefixBinding {
   /** Exact, case-sensitive e.key match ('"', '%', 'N', 'Tab', 'ArrowLeft'…). */
@@ -54,6 +56,7 @@ export const PREFIX_TABLE: PrefixBinding[] = [
   { key: "f", commandId: "view:toggle-files" },
   { key: "l", commandId: LAZYGIT_COMMAND_ID },
   { key: "v", commandId: REVIEW_COMMAND_ID },
+  { key: "d", commandId: ACP_DRAWER_COMMAND_ID },
   { key: "e", commandId: "view:toggle-sidebar" },
   { key: "b", commandId: "view:toggle-notifications" },
   { key: "m", commandId: "view:toggle-brief" },

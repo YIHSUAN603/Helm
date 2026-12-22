@@ -1,0 +1,56 @@
+/* ACP 窗格底部的終端機抽屜。高度由 inline style 給（使用者拖曳的值），
+   min/max 再依 pane 大小夾住：上方至少留 160px 給對話紀錄與輸入框
+   （與 acp/drawer.ts 的 DRAWER_MIN_CONVERSATION 相同）。 */
+.acp-drawer {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 80px;
+  max-height: calc(100% - 160px);
+  border-top: 1px solid var(--border);
+  background: var(--term-bg);
+}
+
+/* 收起只是隱藏：Terminal 保持掛載，PTY 繼續跑。 */
+.acp-drawer[data-open="false"] {
+  display: none;
+}
+
+.acp-drawer .terminal-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* 分隔線疊在抽屜上緣，hit area 跨過邊框（同 .split-resizer.column）。 */
+.acp-drawer-resizer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -4px;
+  height: 7px;
+  z-index: 2;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.acp-drawer-resizer::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 2px;
+  height: 3px;
+  background: transparent;
+  transition: background 0.1s;
+}
+
+.acp-drawer-resizer:hover::after,
+.acp-drawer-resizer.dragging::after,
+.acp-drawer-resizer:focus-visible::after {
+  background: var(--accent, var(--c-blue));
+}
+
+.acp-drawer-resizer:focus-visible {
+  outline: none;
+}

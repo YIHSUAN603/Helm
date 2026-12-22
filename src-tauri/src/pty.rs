@@ -156,6 +156,57 @@ pub struct SpawnOptions {
     /// 不產生 token、不注入 HELM_CTL_TOKEN、不前置 PATH（契約 §11.1）。
     #[serde(default)]
     pub ctl: Option<bool>,
+    /// 這條 PTY 是否屬於一個 session（注入 HELM_SESSION_ID，hook server 起來時再注入
+    /// HELM_EVENT_PORT／HELM_EVENT_TOKEN 並登記 hook token）；缺省視為 true。
+    /// false 給不在 session 列表裡的附屬終端機（ACP 窗格的終端機抽屜）：hook 事件
+    /// 沒有 session 可以對回，所以不注入也不登記，並移除從 Helm 自己環境繼承來的
+    /// 同名變數。已安裝的 hook 轉發腳本缺 HELM_EVENT_PORT 時直接略過。
+    #[serde(default)]
+    pub hooks: Option<bool>,
+}
+
+/// 一條 PTY 要接上哪些 Helm 整合（純判斷，給單元測試用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Integrations {
+    /// 注入 HELM_SESSION_ID。false 時另外移除繼承來的 Helm 變數。
+    pub(crate) session_id: bool,
+    /// 產生並登記這條 PTY 的 hook token（HELM_EVENT_TOKEN）。
+    pub(crate) hook_token: bool,
+    /// 產生並登記 helm-ctl token（HELM_CTL_TOKEN），並把 helm-ctl 目錄前置到 PATH。
+    pub(crate) ctl: bool,
+    /// 注入 HELM_EVENT_PORT：hook 轉發與 helm-ctl CLI 都靠它連線。
+    pub(crate) event_port: bool,
+}
+
+/// `utility` = 指定了 program（LazyGit 等工具程式）；`hooks`／`ctl` 是前端的選項；
+/// `hook_port` 為 0 代表 hook server 沒起來（沒有 listener，token 給了也沒用）。
+pub(crate) fn plan_integrations(utility: bool, hooks: bool, ctl: bool, hook_port: u16) -> Integrations {
+    let served = hook_port > 0;
+    let session_id = !utility && hooks;
+    let hook_token = session_id && served;
+    let ctl = !utility && ctl && served;
+    Integrations {
+        session_id,
+        hook_token,
+        ctl,
+        event_port: hook_token || ctl,
+    }
+}
+
+/// 從 Helm 自己環境繼承來、不屬於 session 的 PTY 必須移除的變數（同 acp.rs 的
+/// INHERITED_HELM_KEYS）：Helm 從 Helm 終端機啟動（開發時）會繼承外層 PTY 的值，
+/// 留著會把 hook 事件送到外層 session，或讓 helm-ctl 冒用外層的身分。
+const INHERITED_HELM_KEYS: [&str; 4] = [
+    "HELM_SESSION_ID",
+    "HELM_EVENT_PORT",
+    "HELM_EVENT_TOKEN",
+    "HELM_CTL_TOKEN",
+];
+
+fn strip_inherited_helm_env(cmd: &mut CommandBuilder) {
+    for key in INHERITED_HELM_KEYS {
+        cmd.env_remove(key);
+    }
 }
 
 /// PTY 環境變數中屬於 Helm 自己、recipe 不得覆寫的 key。
@@ -322,6 +373,20 @@ pub fn pty_spawn(
         })
         .map_err(|e| format!("openpty failed: {e}"))?;
 
+    let hook_server = app.state::<crate::hookserver::HookServer>();
+    let hook_port = hook_server.port();
+    let integrations = plan_integrations(
+        utility,
+        options.hooks.unwrap_or(true),
+        options.ctl.unwrap_or(true),
+        hook_port,
+    );
+    // 不屬於 session 的 PTY：先移除繼承來的 Helm 變數，之後要注入的（helm-ctl）
+    // 才寫上去。必須在任何 cmd.env 之前，env_remove 會蓋掉先前寫入的值。
+    if !integrations.session_id {
+        strip_inherited_helm_env(&mut cmd);
+    }
+
     // Workspace recipe 的環境變數先套用，Helm 自己的隨後覆蓋上去。
     // 保留 key 已在上面濾掉，此處的順序是第二道保險：即使濾網有漏，
     // 後寫的 HELM_SESSION_ID / HELM_EVENT_TOKEN / TERM 仍然贏。
@@ -338,28 +403,26 @@ pub fn pty_spawn(
     // HELM_EVENT_TOKEN 每條 PTY 一組，server 由它反查 session——不是 HELM_SESSION_ID，
     // 那只是給轉發腳本帶在 query 的舊欄位。拿不到亂數時不注入 token（這條 PTY 的
     // hook 轉發會被丟棄），PTY 照常開啟。token 在子行程成功啟動後才登記。
-    if !utility {
+    if integrations.session_id {
         cmd.env("HELM_SESSION_ID", &options.id);
     }
-    let hook_server = app.state::<crate::hookserver::HookServer>();
-    let hook_port = hook_server.port();
     let hook_tokens = hook_server.tokens().clone();
-    let hook_token = if !utility && hook_port > 0 {
+    let hook_token = if integrations.hook_token {
         crate::hookserver::generate_token().ok()
     } else {
         None
     };
-    if !utility && hook_port > 0 {
+    if integrations.event_port {
         cmd.env("HELM_EVENT_PORT", hook_port.to_string());
-        if let Some(token) = &hook_token {
-            cmd.env("HELM_EVENT_TOKEN", token);
-        }
+    }
+    if let Some(token) = &hook_token {
+        cmd.env("HELM_EVENT_TOKEN", token);
     }
     // helm-ctl：每條 PTY 一組自己的 token，server 由 token 反查呼叫者（見 ctl.rs）。
     // 與 hook 共用 listener，所以 port = 0 時不注入——沒有 server 可連，給了 token
     // 也只是讓 helm-ctl 連線失敗。拿不到亂數時同樣不啟用，而不是讓 PTY 開不起來。
     let ctl = app.state::<CtlState>();
-    let ctl_token = if !utility && options.ctl.unwrap_or(true) && hook_port > 0 {
+    let ctl_token = if integrations.ctl {
         ctl.register(&options.id).ok()
     } else {
         None
@@ -720,6 +783,103 @@ mod tests {
         assert_eq!(r.get("b"), Some(&2));
         assert_eq!(r.on_reader_exit("b", gb).reap, Some(2));
         assert_eq!(r.get("a"), Some(&1));
+    }
+
+    // 一般 session：hook 與 helm-ctl 全開（與加入 hooks 選項之前的行為相同）。
+    #[test]
+    fn integrations_for_a_session_pty() {
+        assert_eq!(
+            plan_integrations(false, true, true, 4242),
+            Integrations {
+                session_id: true,
+                hook_token: true,
+                ctl: true,
+                event_port: true
+            }
+        );
+        // 設定關掉 helm-ctl：hook 照常，port 仍給 hook 轉發用。
+        assert_eq!(
+            plan_integrations(false, true, false, 4242),
+            Integrations {
+                session_id: true,
+                hook_token: true,
+                ctl: false,
+                event_port: true
+            }
+        );
+    }
+
+    // ACP 抽屜（hooks = false、ctl = false）：不是 session，什麼都不注入。
+    #[test]
+    fn integrations_for_a_detached_pty_inject_nothing() {
+        assert_eq!(
+            plan_integrations(false, false, false, 4242),
+            Integrations {
+                session_id: false,
+                hook_token: false,
+                ctl: false,
+                event_port: false
+            }
+        );
+    }
+
+    // 不屬於 session 但要 helm-ctl：CLI 需要 HELM_EVENT_PORT 才連得上，所以 port 仍注入，
+    // 但沒有 HELM_SESSION_ID 與 hook token。
+    #[test]
+    fn integrations_ctl_without_hooks_still_get_the_port() {
+        assert_eq!(
+            plan_integrations(false, false, true, 4242),
+            Integrations {
+                session_id: false,
+                hook_token: false,
+                ctl: true,
+                event_port: true
+            }
+        );
+    }
+
+    // hook server 沒起來（port 0）：只剩 HELM_SESSION_ID；工具程式（LazyGit）一律不注入。
+    #[test]
+    fn integrations_without_server_or_for_utilities() {
+        assert_eq!(
+            plan_integrations(false, true, true, 0),
+            Integrations {
+                session_id: true,
+                hook_token: false,
+                ctl: false,
+                event_port: false
+            }
+        );
+        assert_eq!(
+            plan_integrations(true, true, true, 4242),
+            Integrations {
+                session_id: false,
+                hook_token: false,
+                ctl: false,
+                event_port: false
+            }
+        );
+    }
+
+    // 不屬於 session 的 PTY 會移除繼承來的 Helm 變數；其他變數不受影響。
+    #[test]
+    fn detached_pty_strips_inherited_helm_env() {
+        let mut cmd = CommandBuilder::new("shell");
+        for key in INHERITED_HELM_KEYS {
+            cmd.env(key, "outer");
+        }
+        cmd.env("KEEP_ME", "1");
+        strip_inherited_helm_env(&mut cmd);
+        for key in INHERITED_HELM_KEYS {
+            assert_eq!(cmd.get_env(key), None, "{key} should be removed");
+        }
+        assert_eq!(cmd.get_env("KEEP_ME"), Some(std::ffi::OsStr::new("1")));
+        // 移除之後再寫入（helm-ctl 啟用時）仍然有效。
+        cmd.env("HELM_CTL_TOKEN", "own");
+        assert_eq!(
+            cmd.get_env("HELM_CTL_TOKEN"),
+            Some(std::ffi::OsStr::new("own"))
+        );
     }
 
     #[test]

@@ -22,6 +22,12 @@ export interface SpawnOptions {
    * true（§11.1）；設定「啟用 helm-ctl」關閉時傳 false。
    */
   ctl?: boolean;
+  /**
+   * 這條 PTY 是否屬於一個 session（注入 HELM_SESSION_ID 與每條 PTY 的 hook token）。
+   * 缺省視為 true；不在 session 列表裡的附屬終端機（ACP 抽屜）傳 false，pty.rs
+   * 就不注入、不登記 token，並移除繼承來的 Helm 變數。
+   */
+  hooks?: boolean;
 }
 
 /**

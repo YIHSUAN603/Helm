@@ -92,3 +92,13 @@
   right: 6px;
   z-index: 40;
 }
+
+/* ACP 終端機抽屜切換：開著時維持高亮，與其他 hover 才明顯的按鈕區分。 */
+.pane-actions .pane-drawer-toggle {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 10.5px;
+}
+
+.pane-actions .pane-drawer-toggle[aria-pressed="true"] {
+  color: var(--accent, var(--c-blue));
+}

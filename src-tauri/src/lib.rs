@@ -42,6 +42,7 @@ struct MenuLabels {
     palette: &'static str,
     toggle_files: &'static str,
     review_changes: &'static str,
+    toggle_acp_drawer: &'static str,
     toggle_notifications: &'static str,
     toggle_sidebar: &'static str,
     toggle_theme: &'static str,
@@ -69,6 +70,7 @@ const LABELS_ZH_TW: MenuLabels = MenuLabels {
     palette: "命令面板",
     toggle_files: "Git 面板",
     review_changes: "審閱變更",
+    toggle_acp_drawer: "ACP 終端機抽屜",
     toggle_notifications: "通知中心",
     toggle_sidebar: "切換側欄",
     toggle_theme: "切換主題",
@@ -96,6 +98,7 @@ const LABELS_EN: MenuLabels = MenuLabels {
     palette: "Command Palette",
     toggle_files: "Git Panel",
     review_changes: "Review Changes",
+    toggle_acp_drawer: "ACP Terminal Drawer",
     toggle_notifications: "Notifications",
     toggle_sidebar: "Toggle Sidebar",
     toggle_theme: "Toggle Theme",
@@ -155,6 +158,7 @@ fn build_menu(app: &AppHandle, language: &str) -> tauri::Result<Menu<tauri::Wry>
         .build(app)?;
     let toggle_files = item("view:toggle-files", l.toggle_files, "f")?;
     let review_changes = item("view:review-changes", l.review_changes, "v")?;
+    let toggle_acp_drawer = item("view:toggle-acp-drawer", l.toggle_acp_drawer, "d")?;
     let toggle_notifications = item("view:toggle-notifications", l.toggle_notifications, "b")?;
     let toggle_sidebar = item("view:toggle-sidebar", l.toggle_sidebar, "e")?;
     let toggle_theme = item("theme:toggle", l.toggle_theme, "t")?;
@@ -163,6 +167,7 @@ fn build_menu(app: &AppHandle, language: &str) -> tauri::Result<Menu<tauri::Wry>
             &palette,
             &toggle_files,
             &review_changes,
+            &toggle_acp_drawer,
             &toggle_notifications,
             &toggle_sidebar,
             &toggle_theme,
