@@ -219,6 +219,12 @@ const DiffViewer = lazy(() =>
   })),
 );
 
+const ReviewViewer = lazy(() =>
+  import("./components/ReviewViewer/ReviewViewer").then((m) => ({
+    default: m.ReviewViewer,
+  })),
+);
+
 const WorkspaceLazyGit = lazy(() =>
   import("./components/LazyGitDialog/WorkspaceLazyGit").then((m) => ({
     default: m.WorkspaceLazyGit,
@@ -242,6 +248,7 @@ function LazyOverlays() {
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const diffOpen = useUiStore((s) => s.diffTarget !== null);
   const lazyGitOpen = useUiStore((s) => s.lazyGitTarget !== null);
+  const reviewOpen = useUiStore((s) => s.reviewTarget !== null);
   const shortcutsOpen = useUiStore((s) => s.shortcutsOpen);
   const recipeWorkspaceId = useUiStore((s) => s.recipeWorkspaceId);
   const setRecipeWorkspaceId = useUiStore((s) => s.setRecipeWorkspaceId);
@@ -250,6 +257,7 @@ function LazyOverlays() {
       {paletteOpen && <CommandPalette />}
       {settingsOpen && <SettingsDialog />}
       {diffOpen && <DiffViewer />}
+      {reviewOpen && <ReviewViewer />}
       {lazyGitOpen && <WorkspaceLazyGit />}
       {shortcutsOpen && <ShortcutsHelp />}
       {recipeWorkspaceId && (

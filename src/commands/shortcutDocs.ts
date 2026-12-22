@@ -1,6 +1,7 @@
 // Single source for the shortcut reference: the in-app help dialog and the
 // README section are both generated from here, so neither can drift from the
-// tables that actually resolve keys (PREFIX_TABLE, KEYMAP, SIDEBAR_TABLE).
+// tables that actually resolve keys (PREFIX_TABLE, KEYMAP, SIDEBAR_TABLE,
+// GIT_PANEL_TABLE, GIT_DIFF_TABLE, REVIEW_TABLE).
 // Pure module (no stores / DOM), so scripts and node tests can call it.
 //
 // Rows carry i18n keys rather than resolved text. For prefix/direct rows the
@@ -8,8 +9,9 @@
 // so wording lives in exactly one place.
 import { SIDEBAR_TABLE } from "../components/SessionSidebar/sidebarKeymap.ts";
 import { GIT_DIFF_TABLE, GIT_PANEL_TABLE } from "../components/ChangedFilesPanel/gitPanelKeymap.ts";
+import { REVIEW_TABLE } from "../components/ReviewViewer/reviewKeymap.ts";
 import { KEYMAP, shortcutLabel } from "./keymap.ts";
-import { DIGITS_LABEL, LAZYGIT_COMMAND_ID, whichKeyHints } from "./prefix.ts";
+import { DIGITS_LABEL, LAZYGIT_COMMAND_ID, REVIEW_COMMAND_ID, whichKeyHints } from "./prefix.ts";
 
 export interface ShortcutRow {
   /** Already platform-formatted, e.g. "Ctrl+A %" or "j · k · ↑ · ↓". */
@@ -59,6 +61,7 @@ const COMMAND_TITLE_KEYS: Record<string, string> = {
   "workspace:new": "command.newWorkspace",
   "view:toggle-files": "command.toggleFiles",
   [LAZYGIT_COMMAND_ID]: "command.gitOpenLazyGit",
+  [REVIEW_COMMAND_ID]: "command.reviewChanges",
   "view:toggle-notifications": "command.toggleNotifications",
   "view:toggle-brief": "command.toggleBrief",
   "view:toggle-approval": "command.toggleApproval",
@@ -168,6 +171,15 @@ function diffSection(): ShortcutSection {
   return { titleKey: "shortcut.section.diff", rows };
 }
 
+/** 多檔審閱檢視：它的按鍵表，加上 Esc（關閉）。 */
+function reviewSection(): ShortcutSection {
+  const rows: ShortcutRow[] = [
+    ...REVIEW_TABLE.map((b) => ({ keys: keyList(b.keys), titleKey: b.titleKey })),
+    { keys: "Esc", titleKey: "shortcut.panels.dismiss" },
+  ];
+  return { titleKey: "shortcut.section.review", rows };
+}
+
 // The remaining two sections describe per-component handlers that have no
 // table to read from; they are hand-maintained, but at least in one place.
 const PANEL_ROWS: ShortcutRow[] = [
@@ -193,6 +205,7 @@ export function buildShortcutDocs(isMac: boolean): ShortcutSection[] {
     sidebarSection(),
     gitPanelSection(),
     diffSection(),
+    reviewSection(),
     { titleKey: "shortcut.section.panels", rows: PANEL_ROWS },
     { titleKey: "shortcut.section.terminal", rows: TERMINAL_ROWS },
   ];

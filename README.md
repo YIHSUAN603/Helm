@@ -304,6 +304,7 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | `w` | New Workspace |
 | `f` | Git Panel |
 | `l` | Git: Open LazyGit |
+| `v` | Review Changes (multi-file diff) |
 | `e` | Toggle Sidebar |
 | `b` | Notifications |
 | `m` | Session brief |
@@ -390,6 +391,29 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | `]` | Next changed file |
 | `s` | Stage the current file |
 | `u` | Unstage the current file |
+| `R` | Reload the diff |
+| `a` | Show every line past the limit |
+| `v` | Toggle unified / side-by-side |
+| `Esc` | Close the panel or overlay, restoring focus |
+
+### Review viewer
+
+| Key | Action |
+| --- | --- |
+| `j · ↓` | Scroll down one line |
+| `k · ↑` | Scroll up one line |
+| `PageDown · Space` | Scroll down one page |
+| `PageUp` | Scroll up one page |
+| `g · Home` | Scroll to the top |
+| `G · End` | Scroll to the bottom |
+| `n` | Next file |
+| `p` | Previous file |
+| `]` | Jump to the next hunk |
+| `[` | Jump to the previous hunk |
+| `d` | Cycle the comparison range |
+| `v` | Toggle unified / side-by-side |
+| `b` | Show / hide the file tree |
+| `m` | Mark / unmark as reviewed |
 | `R` | Reload the diff |
 | `a` | Show every line past the limit |
 | `Esc` | Close the panel or overlay, restoring focus |

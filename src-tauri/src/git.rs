@@ -869,20 +869,27 @@ fn synth_untracked_patch(rel: &str, bytes: &[u8], complete: bool) -> String {
 /// extra byte to distinguish an exact fit from a truncated file, even if the
 /// file grows while it is being read.
 fn read_untracked_patch(rel: &str, reader: impl Read) -> std::io::Result<(String, bool)> {
+    read_untracked_patch_capped(rel, reader, PATCH_CAP)
+}
+
+/// 同 `read_untracked_patch`，但上限由呼叫端決定（審閱檢視共用一個總額度）。
+fn read_untracked_patch_capped(
+    rel: &str,
+    reader: impl Read,
+    cap: usize,
+) -> std::io::Result<(String, bool)> {
     let mut bytes = Vec::new();
-    reader
-        .take((PATCH_CAP + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    let source_cut = bytes.len() > PATCH_CAP;
+    reader.take((cap + 1) as u64).read_to_end(&mut bytes)?;
+    let source_cut = bytes.len() > cap;
     // Sniff before dropping a partial final line: that line may contain the
     // NUL which identifies a binary file.
     if bytes[..bytes.len().min(BINARY_SNIFF)].contains(&0) {
         let (patch, patch_cut) =
-            truncate_at_line(&synth_untracked_patch(rel, &bytes, !source_cut), PATCH_CAP);
+            truncate_at_line(&synth_untracked_patch(rel, &bytes, !source_cut), cap);
         return Ok((patch, source_cut || patch_cut));
     }
     if source_cut {
-        bytes.truncate(PATCH_CAP);
+        bytes.truncate(cap);
         // Prefer complete lines; keep a bounded prefix for a single long line.
         if let Some(end) = bytes.iter().rposition(|b| *b == b'\n') {
             bytes.truncate(end + 1);
@@ -893,7 +900,7 @@ fn read_untracked_patch(rel: &str, reader: impl Read) -> std::io::Result<(String
         }
     }
     let (patch, patch_cut) =
-        truncate_at_line(&synth_untracked_patch(rel, &bytes, !source_cut), PATCH_CAP);
+        truncate_at_line(&synth_untracked_patch(rel, &bytes, !source_cut), cap);
     Ok((patch, source_cut || patch_cut))
 }
 
@@ -935,10 +942,16 @@ fn git(dir: &Path) -> Command {
 /// stderr goes to null on purpose: a capped read of stdout while stderr fills
 /// its own pipe is the classic deadlock.
 fn run_diff_capped(dir: &Path, args: &[&str], rel: &str) -> std::io::Result<(String, bool, bool)> {
+    let mut full = args.to_vec();
+    full.extend(["--", rel]);
+    run_capped(dir, &full, PATCH_CAP)
+}
+
+/// 執行 git 並最多讀取 `cap` 位元組的 stdout；回傳（內容、是否截斷、是否成功）。
+/// 呼叫端自行在 args 裡放 `--` 與路徑。
+fn run_capped(dir: &Path, args: &[&str], cap: usize) -> std::io::Result<(String, bool, bool)> {
     let mut child = git(dir)
         .args(args)
-        .arg("--")
-        .arg(rel)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
@@ -946,16 +959,16 @@ fn run_diff_capped(dir: &Path, args: &[&str], rel: &str) -> std::io::Result<(Str
     let mut buf = Vec::new();
     if let Some(stdout) = child.stdout.take() {
         // cap + 1 so we can tell "exactly at the cap" from "there was more".
-        stdout.take((PATCH_CAP + 1) as u64).read_to_end(&mut buf)?;
+        stdout.take((cap + 1) as u64).read_to_end(&mut buf)?;
     }
     // Stop git early when it has more to say than we will show.
-    let over = buf.len() > PATCH_CAP;
+    let over = buf.len() > cap;
     if over {
         let _ = child.kill();
     }
     let ok = child.wait()?.success();
     let text = String::from_utf8_lossy(&buf).into_owned();
-    let (patch, truncated) = truncate_at_line(&text, PATCH_CAP);
+    let (patch, truncated) = truncate_at_line(&text, cap);
     // A killed child reports failure; that is a truncation, not an error.
     Ok((patch, truncated || over, ok || over))
 }
@@ -1086,12 +1099,9 @@ fn read_diff(
             return Err("git diff failed".into());
         }
         // With no first commit yet, compare the working copy to an empty tree.
-        // Git knows its empty tree without writing an object; ask for its ID
-        // so repositories using different object formats work equally well.
-        let empty_tree = checked_git(&root, &["hash-object", "-t", "tree", "--stdin"])?;
-        let tree = std::str::from_utf8(&empty_tree).map_err(|e| e.to_string())?;
+        let tree = empty_tree(&root)?;
         diff_args.pop();
-        diff_args.push(tree.trim_end());
+        diff_args.push(&tree);
         let (combined_patch, combined_truncated, ok) = run_diff_capped(&root, &diff_args, &rel)
             .map_err(|e| format!("git diff failed: {e}"))?;
         if !ok {
@@ -1145,6 +1155,259 @@ fn read_diff(
         patch: String::new(),
         truncated: false,
     })
+}
+
+/// git 已知空樹的 ID（不寫入物件）。向 git 詢問而不寫死，
+/// 不同物件格式（SHA-1／SHA-256）的儲存庫都能用。
+fn empty_tree(root: &Path) -> Result<String, String> {
+    let out = checked_git(root, &["hash-object", "-t", "tree", "--stdin"])?;
+    let tree = std::str::from_utf8(&out).map_err(|e| e.to_string())?;
+    Ok(tree.trim_end().to_owned())
+}
+
+// ---- 多檔審閱檢視 ----
+// 與上方單檔 diff 相同的安全性質：只執行唯讀指令（rev-parse／merge-base／
+// diff／ls-files／不加 -w 的 hash-object），diff 一律帶 --no-ext-diff
+// --no-textconv，未追蹤檔以合成 patch 呈現（不 `git add -N`），輸出有總量上限。
+
+/// 審閱檢視整份 patch 的上限（已追蹤的 diff 與未追蹤檔的合成 patch 共用）。
+const REVIEW_PATCH_CAP: usize = 2 * 1024 * 1024;
+/// 審閱檢視最多列出的檔案數（已追蹤與未追蹤合計）。
+const REVIEW_FILE_CAP: usize = 500;
+/// 「和 main 比較」的 base 候選，依序取第一個存在的：(ref, 顯示名稱)。
+const REVIEW_BASE_REFS: [(&str, &str); 3] = [
+    ("refs/heads/main", "main"),
+    ("refs/heads/master", "master"),
+    ("refs/remotes/origin/HEAD", "origin/HEAD"),
+];
+
+#[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReviewRange {
+    /// 工作樹對 HEAD（含已暫存與未追蹤）。
+    Uncommitted,
+    /// HEAD~1..HEAD；root commit 時與空樹比較。
+    LastCommit,
+    /// merge-base(base, HEAD) 到工作樹（含未追蹤）。
+    Base,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewFileStat {
+    path: String,
+    /// 二進位檔為 None（numstat 回 `-`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed: Option<u32>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewUntracked {
+    path: String,
+    /// 總額度用完時為 None：檔案仍列出，但不附內容。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    patch: Option<String>,
+    truncated: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitReview {
+    repo_root: String,
+    has_head: bool,
+    /// 找得到的 base 顯示名稱；None 表示「和 main 比較」不可用。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_ref: Option<String>,
+    /// 這個範圍無法計算時的原因（"noHead" | "noBase"），此時其餘欄位為空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unavailable: Option<&'static str>,
+    files: Vec<ReviewFileStat>,
+    untracked: Vec<ReviewUntracked>,
+    /// 檔案數超過 REVIEW_FILE_CAP，後面的檔案沒有列出。
+    files_truncated: bool,
+    /// 已追蹤檔的合併 patch（--no-renames，依 `diff --git` 分段）。
+    patch: String,
+    truncated: bool,
+}
+
+fn rev_exists(root: &Path, rev: &str) -> bool {
+    git(root)
+        .args(["rev-parse", "--verify", "--quiet", rev])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn review_base(root: &Path) -> Option<(&'static str, &'static str)> {
+    REVIEW_BASE_REFS
+        .into_iter()
+        .find(|(name, _)| rev_exists(root, &format!("{name}^{{commit}}")))
+}
+
+/// `git diff --numstat -z --no-renames` 的紀錄：`added\tremoved\tpath\0`。
+fn parse_numstat(out: &[u8], cap: usize) -> Result<(Vec<ReviewFileStat>, bool), String> {
+    let mut files = Vec::new();
+    for row in out.split(|byte| *byte == 0).filter(|row| !row.is_empty()) {
+        if files.len() == cap {
+            return Ok((files, true));
+        }
+        let text = String::from_utf8_lossy(row);
+        let mut parts = text.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err("Invalid Git numstat record".into());
+        };
+        files.push(ReviewFileStat {
+            path: path.to_owned(),
+            added: added.parse().ok(),
+            removed: removed.parse().ok(),
+        });
+    }
+    Ok((files, false))
+}
+
+fn read_review(base_dir: &str, range: ReviewRange) -> Result<GitResult<GitReview>, String> {
+    in_repo(base_dir, |root_str| {
+        let root = Path::new(root_str);
+        let has_head = rev_exists(root, "HEAD^{commit}");
+        let base = if has_head { review_base(root) } else { None };
+        let mut review = GitReview {
+            repo_root: root_str.into(),
+            has_head,
+            base_ref: base.map(|(_, label)| label.to_owned()),
+            unavailable: None,
+            files: Vec::new(),
+            untracked: Vec::new(),
+            files_truncated: false,
+            patch: String::new(),
+            truncated: false,
+        };
+        let revs: Vec<String> = match range {
+            ReviewRange::Uncommitted if has_head => vec!["HEAD".into()],
+            ReviewRange::Uncommitted => vec![empty_tree(root)?],
+            ReviewRange::LastCommit if !has_head => {
+                review.unavailable = Some("noHead");
+                return Ok(review);
+            }
+            ReviewRange::LastCommit => {
+                let parent = if rev_exists(root, "HEAD~1^{commit}") {
+                    "HEAD~1".into()
+                } else {
+                    empty_tree(root)?
+                };
+                vec![parent, "HEAD".into()]
+            }
+            ReviewRange::Base => {
+                let merge_base = base.and_then(|(name, _)| {
+                    let out = checked_git(root, &["merge-base", name, "HEAD"]).ok()?;
+                    Some(git_output_path(std::str::from_utf8(&out).ok()?).to_owned())
+                });
+                match merge_base {
+                    Some(commit) if !commit.is_empty() => vec![commit],
+                    _ => {
+                        review.unavailable = Some("noBase");
+                        return Ok(review);
+                    }
+                }
+            }
+        };
+        let revs: Vec<&str> = revs.iter().map(String::as_str).collect();
+        let common = [
+            "diff",
+            "--no-color",
+            // Same as read_diff: never run repo-configured diff programs.
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+        ];
+
+        let mut numstat = common.to_vec();
+        numstat.extend(["--numstat", "-z"]);
+        numstat.extend(&revs);
+        numstat.push("--");
+        let (files, more) = parse_numstat(&checked_git(root, &numstat)?, REVIEW_FILE_CAP)?;
+        review.files = files;
+        review.files_truncated = more;
+
+        let mut patch_args = common.to_vec();
+        patch_args.push("--unified=3");
+        patch_args.extend(&revs);
+        patch_args.push("--");
+        let (patch, truncated, ok) = run_capped(root, &patch_args, REVIEW_PATCH_CAP)
+            .map_err(|e| format!("git diff failed: {e}"))?;
+        if !ok {
+            return Err("git diff failed".into());
+        }
+        review.patch = patch;
+        review.truncated = truncated;
+
+        if range != ReviewRange::LastCommit {
+            review_untracked(root, &mut review)?;
+        }
+        Ok(review)
+    })
+}
+
+/// 把未追蹤檔附上合成 patch，額度取 REVIEW_PATCH_CAP 扣掉已追蹤 patch 的剩餘量。
+fn review_untracked(root: &Path, review: &mut GitReview) -> Result<(), String> {
+    let out = checked_git(
+        root,
+        &["ls-files", "--others", "--exclude-standard", "-z", "--"],
+    )?;
+    let mut budget = REVIEW_PATCH_CAP.saturating_sub(review.patch.len());
+    for row in out.split(|byte| *byte == 0).filter(|row| !row.is_empty()) {
+        let rel = String::from_utf8_lossy(row).into_owned();
+        // 巢狀儲存庫會以 `dir/` 出現，不是檔案。
+        if rel.ends_with('/') {
+            continue;
+        }
+        if review.files.len() + review.untracked.len() >= REVIEW_FILE_CAP {
+            review.files_truncated = true;
+            break;
+        }
+        let abs = root.join(&rel);
+        let Ok(metadata) = std::fs::symlink_metadata(&abs) else {
+            continue;
+        };
+        let read = if budget == 0 {
+            None
+        } else if metadata.is_symlink() {
+            std::fs::read_link(&abs).ok().and_then(|link| {
+                read_untracked_patch_capped(&rel, link.to_string_lossy().as_bytes(), budget).ok()
+            })
+        } else if metadata.is_file() {
+            std::fs::File::open(&abs)
+                .and_then(|file| read_untracked_patch_capped(&rel, file, budget))
+                .ok()
+        } else {
+            continue;
+        };
+        if let Some((patch, _)) = &read {
+            budget = budget.saturating_sub(patch.len());
+        }
+        let truncated = read.as_ref().is_none_or(|(_, cut)| *cut);
+        review.untracked.push(ReviewUntracked {
+            path: rel,
+            patch: read.map(|(patch, _)| patch),
+            truncated,
+        });
+    }
+    Ok(())
+}
+
+/// 多檔審閱檢視：一次取回指定比較範圍的檔案清單、增刪行數與合併 patch。
+#[tauri::command]
+pub async fn git_review_diff(
+    base_dir: String,
+    range: ReviewRange,
+) -> Result<GitResult<GitReview>, String> {
+    tauri::async_runtime::spawn_blocking(move || read_review(&base_dir, range))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -1644,6 +1907,80 @@ mod tests {
             std::fs::read(dir.join("file.txt")).unwrap(),
             b"unstaged edit\n"
         );
+    }
+
+    #[test]
+    fn review_ranges_cover_uncommitted_last_commit_and_base() {
+        let Some(repo) = TestRepo::init("review", "main") else {
+            return;
+        };
+        let dir = &repo.0;
+        let root = dir.to_str().unwrap();
+        let get = |range| match read_review(root, range).unwrap() {
+            GitResult::Ok(review) => review,
+            _ => panic!("expected a review"),
+        };
+        let paths = |files: &[ReviewFileStat]| -> Vec<String> {
+            files.iter().map(|f| f.path.clone()).collect()
+        };
+
+        // 尚無 commit：未 commit 範圍與空樹比較，另外兩個範圍不可用。
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        stage_file(root, "a.txt", true).unwrap();
+        let review = get(ReviewRange::Uncommitted);
+        assert!(!review.has_head && review.base_ref.is_none());
+        assert!(review.patch.contains("+one"));
+        assert_eq!(get(ReviewRange::LastCommit).unavailable, Some("noHead"));
+        assert_eq!(get(ReviewRange::Base).unavailable, Some("noBase"));
+
+        // root commit 的「最近一次 commit」與空樹比較。
+        commit_staged(root, "first", Some("main"), None).unwrap();
+        let review = get(ReviewRange::LastCommit);
+        assert_eq!(paths(&review.files), ["a.txt"]);
+        assert_eq!(review.files[0].added, Some(1));
+        assert!(review.patch.contains("+one"));
+
+        checked_git(dir, &["checkout", "-q", "-b", "topic"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        stage_file(root, "a.txt", true).unwrap();
+        commit_staged(root, "second", Some("topic"), None).unwrap();
+        std::fs::write(dir.join("b.txt"), "staged\n").unwrap();
+        stage_file(root, "b.txt", true).unwrap();
+        std::fs::write(dir.join("new file.txt"), "fresh\n").unwrap();
+
+        let review = get(ReviewRange::Uncommitted);
+        assert_eq!(review.base_ref.as_deref(), Some("main"));
+        assert_eq!(paths(&review.files), ["b.txt"]);
+        assert_eq!(review.untracked.len(), 1);
+        assert_eq!(review.untracked[0].path, "new file.txt");
+        assert!(review.untracked[0]
+            .patch
+            .as_deref()
+            .unwrap()
+            .contains("+fresh"));
+
+        let review = get(ReviewRange::LastCommit);
+        assert_eq!(paths(&review.files), ["a.txt"]);
+        assert!(review.patch.contains("-one") && review.patch.contains("+two"));
+        assert!(review.untracked.is_empty());
+
+        let review = get(ReviewRange::Base);
+        assert_eq!(paths(&review.files), ["a.txt", "b.txt"]);
+        assert_eq!(review.untracked.len(), 1);
+        assert!(!review.files_truncated && !review.truncated);
+    }
+
+    #[test]
+    fn review_numstat_reads_binary_rows_and_honors_the_cap() {
+        let rows = b"1\t2\tsrc/a b.ts\0-\t-\timg.png\03\t0\tc\0";
+        let (files, more) = parse_numstat(rows, 10).unwrap();
+        assert!(!more);
+        assert_eq!(files[0].path, "src/a b.ts");
+        assert_eq!((files[0].added, files[0].removed), (Some(1), Some(2)));
+        assert_eq!((files[1].added, files[1].removed), (None, None));
+        let (files, more) = parse_numstat(rows, 2).unwrap();
+        assert!(more && files.len() == 2);
+        assert!(parse_numstat(b"bad\0", 10).is_err());
     }
 
     #[test]

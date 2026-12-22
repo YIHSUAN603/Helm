@@ -40,6 +40,7 @@ struct MenuLabels {
     view: &'static str,
     palette: &'static str,
     toggle_files: &'static str,
+    review_changes: &'static str,
     toggle_notifications: &'static str,
     toggle_sidebar: &'static str,
     toggle_theme: &'static str,
@@ -66,6 +67,7 @@ const LABELS_ZH_TW: MenuLabels = MenuLabels {
     view: "檢視",
     palette: "命令面板",
     toggle_files: "Git 面板",
+    review_changes: "審閱變更",
     toggle_notifications: "通知中心",
     toggle_sidebar: "切換側欄",
     toggle_theme: "切換主題",
@@ -92,6 +94,7 @@ const LABELS_EN: MenuLabels = MenuLabels {
     view: "View",
     palette: "Command Palette",
     toggle_files: "Git Panel",
+    review_changes: "Review Changes",
     toggle_notifications: "Notifications",
     toggle_sidebar: "Toggle Sidebar",
     toggle_theme: "Toggle Theme",
@@ -150,6 +153,7 @@ fn build_menu(app: &AppHandle, language: &str) -> tauri::Result<Menu<tauri::Wry>
         .accelerator("CmdOrCtrl+Shift+P")
         .build(app)?;
     let toggle_files = item("view:toggle-files", l.toggle_files, "f")?;
+    let review_changes = item("view:review-changes", l.review_changes, "v")?;
     let toggle_notifications = item("view:toggle-notifications", l.toggle_notifications, "b")?;
     let toggle_sidebar = item("view:toggle-sidebar", l.toggle_sidebar, "e")?;
     let toggle_theme = item("theme:toggle", l.toggle_theme, "t")?;
@@ -157,6 +161,7 @@ fn build_menu(app: &AppHandle, language: &str) -> tauri::Result<Menu<tauri::Wry>
         .items(&[
             &palette,
             &toggle_files,
+            &review_changes,
             &toggle_notifications,
             &toggle_sidebar,
             &toggle_theme,
@@ -340,6 +345,7 @@ pub fn run() {
             codex_usage::codex_plan_usage,
             fonts::list_monospace_fonts,
             git::git_diff_file,
+            git::git_review_diff,
             git::git_changed_files,
             git::git_worktrees,
             git::git_switch_branch,

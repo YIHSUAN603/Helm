@@ -169,6 +169,7 @@ export function DiffViewer() {
       case "unstage": void setStaged(false); break;
       case "reload": reload(); break;
       case "show-all": showAll(); break;
+      case "toggle-layout": setSplit(!split); break;
     }
   };
 
@@ -239,8 +240,8 @@ export function DiffViewer() {
             {t(scope === "unstaged" ? "diff.baselineIndex" : scope === "staged" ? "diff.baselineStaged" : "diff.baseline")}
           </span>
           <div className="diff-choices" role="group" aria-label={t("diff.layout")}>
-            <button aria-pressed={!split} onClick={() => setSplit(false)}>{t("diff.unified")}</button>
-            <button aria-pressed={split} onClick={() => setSplit(true)}>{t("diff.split")}</button>
+            <button aria-pressed={!split} title="(v)" onClick={() => setSplit(false)}>{t("diff.unified")}</button>
+            <button aria-pressed={split} title="(v)" onClick={() => setSplit(true)}>{t("diff.split")}</button>
           </div>
         </div>
 
