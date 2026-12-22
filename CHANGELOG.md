@@ -4,6 +4,22 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.28.4](https://github.com/YIHSUAN603/Helm/releases/tag/v0.28.4) - 2026-12-22
+
+### Added
+
+- Open Agent Client Protocol (ACP) sessions for Codex, Claude Code, and custom agents. The conversation pane renders Markdown and supports slash commands, file attachments, and controls for model, reasoning effort, and permissions where available.
+- Switch agents in the same pane while keeping the working directory and transcript. Preview the conversation handoff before sending your next message.
+- Browse the ACP Registry in Helm and install supported adapters at pinned versions.
+
+### Changed
+
+- Codex and Claude Code can report status through OSC 7501 on supported versions. Helm labels the remaining agent integrations as optional and removes the Codex OSC 9 setup prompt.
+
+### Fixed
+
+- Switching back to a Codex session that has yet to save a conversation opens a fresh session in the same pane and preserves the handoff.
+
 ## [0.28.3](https://github.com/YIHSUAN603/Helm/releases/tag/v0.28.3) - 2026-12-21
 
 ### Added
