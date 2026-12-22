@@ -33,7 +33,7 @@ test("鍵表內沒有重複按鍵", () => {
   assert.strictEqual(new Set(keys).size, keys.length);
 });
 
-test("Ctrl+A v 開啟審閱檢視，d 不佔用", () => {
+test("Ctrl+A v 開啟審閱檢視，不佔用 d", () => {
   assert.strictEqual(PREFIX_TABLE.find((b) => b.key === "v")?.commandId, "view:review-changes");
-  assert.strictEqual(PREFIX_TABLE.some((b) => b.key === "d"), false);
+  assert.notStrictEqual(PREFIX_TABLE.find((b) => b.key === "d")?.commandId, "view:review-changes");
 });

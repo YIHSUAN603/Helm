@@ -485,9 +485,14 @@ export function decodeNewSessionResult(value: unknown): NewSessionResult | null 
 }
 
 export function decodePromptResult(value: unknown): PromptResult | null {
-  return read((v) => ({
-    stopReason: knownValue(record(v).stopReason, "end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled") ?? "unknown",
-  }), value);
+  return read((v) => {
+    const outputTokens = read((usage) => count(record(usage).outputTokens), record(v).usage) ?? undefined;
+    return {
+      stopReason: knownValue(record(v).stopReason, "end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled") ?? "unknown",
+      // usage 是選用欄位，格式不對時只是少了 token 數，不能讓整個回應失效。
+      ...(outputTokens !== undefined && { outputTokens }),
+    };
+  }, value);
 }
 
 export function decodeConfigResult(value: unknown): { configOptions: ConfigOption[] } | null {

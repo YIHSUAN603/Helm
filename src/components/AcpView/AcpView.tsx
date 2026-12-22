@@ -27,6 +27,10 @@ import { pickFiles } from "../../ipc/dialog";
 import { openExternalUrl } from "../../ipc/opener";
 import { useSessionStore, type Session } from "../../store/sessions";
 import { useSettingsStore } from "../../store/settings";
+import { useUiStore } from "../../store/ui";
+import { useAcpAutoApprove } from "../../store/acpAutoApprove";
+import { truncatePermissionDetails } from "../../acp/permissionText";
+import { formatTokensPerSecond, tokensPerSecond } from "../../acp/turnStats";
 import type { AcpInstallGuide } from "../../agents/types";
 import { SidebarMenu } from "../SessionSidebar/SidebarMenu";
 import { AgentMark } from "../AgentMark/AgentMark";
@@ -244,6 +248,14 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const [fileIndex, setFileIndex] = useState<{ cwd: string; list?: ComposerFileList; failed?: boolean }>();
   const selectedMention = useRef<HTMLButtonElement>(null);
   const acpEditor = useSettingsStore((state) => state.acpEditor);
+  const showThoughts = useSettingsStore((state) => state.acpShowThoughts);
+  const setShowThoughts = useSettingsStore((state) => state.setAcpShowThoughts);
+  const autoApprove = useAcpAutoApprove((state) => !!state.ids[id]);
+  const toggleAutoApprove = useAcpAutoApprove((state) => state.toggle);
+  // 審批內容太長時先截斷；展開狀態綁在那一筆請求上，換下一筆就回到截斷。
+  const [expandedPermission, setExpandedPermission] = useState<object>();
+  const jump = useUiStore((state) => state.acpJump);
+  const handledJump = useRef(useUiStore.getState().acpJump?.seq ?? 0);
   const defaultShell = useSettingsStore((state) => state.defaultShell);
   const selectedOption = useRef<HTMLButtonElement>(null);
   const picking = useRef(false);
@@ -281,6 +293,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const alternatives = acpLaunchers.filter((launcher) => launcher !== currentLauncher);
   const permission = view.permission;
   const usage = view.transcript.usage;
+  const tps = tokensPerSecond(view.lastTurnStats);
   const contextRemaining = usage && contextLeftPercent(usage.used, usage.size);
   const config = view.transcript.configOptions?.filter((item): item is SelectConfig => item.type === "select");
   const modelConfig = config?.find((item) => item.category === "model" && configChoices(item).length);
@@ -368,6 +381,23 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     element.scrollTop = element.scrollHeight;
     updateScroll();
   }, [updateScroll]);
+
+  // 時間軸選了一則訊息：捲過去並短暫高亮（只處理一次，重新掛載不會重播舊的跳轉）。
+  useEffect(() => {
+    if (!jump || jump.sessionId !== id || jump.seq === handledJump.current) return;
+    handledJump.current = jump.seq;
+    const target = history.current?.querySelector(`[data-entry-index="${jump.index}"]`);
+    if (!(target instanceof HTMLElement)) return;
+    stickToBottom.current = false;
+    target.scrollIntoView({ block: "start" });
+    updateScroll();
+    target.classList.add("acp-jump-flash");
+    const timer = window.setTimeout(() => target.classList.remove("acp-jump-flash"), 1_800);
+    return () => {
+      window.clearTimeout(timer);
+      target.classList.remove("acp-jump-flash");
+    };
+  }, [jump, id, updateScroll]);
 
   useLayoutEffect(() => {
     const element = scroll.current;
@@ -762,6 +792,23 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         {contextRemaining !== undefined && <span className="acp-context">
           {t("toolbar.contextLeftValue", { percent: Math.floor(contextRemaining) })}
         </span>}
+        {tps !== undefined && view.lastTurnStats && <span className="acp-tps"
+          title={t("acp.tokensPerSecondTitle", {
+            tokens: view.lastTurnStats.outputTokens, seconds: (view.lastTurnStats.durationMs / 1000).toFixed(1),
+          })}>
+          {t("acp.tokensPerSecond", { value: formatTokensPerSecond(tps) })}
+        </span>}
+        <button type="button" className="acp-header-toggle" aria-pressed={showThoughts}
+          title={t(showThoughts ? "acp.thoughtsHide" : "acp.thoughtsShow")}
+          onClick={() => setShowThoughts(!showThoughts)}>
+          {t("acp.thoughtsToggleLabel")}
+        </button>
+        <button type="button" className="acp-header-toggle acp-auto-toggle" role="switch" aria-checked={autoApprove}
+          data-on={autoApprove || undefined}
+          title={t(autoApprove ? "acp.autoApproveOn" : "acp.autoApproveOff")}
+          onClick={() => toggleAutoApprove(id)}>
+          {autoApprove ? "⚠ " + t("acp.autoApproveBadge") : t("acp.autoApprove")}
+        </button>
         <details className="acp-connection" onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
         }} onKeyDown={(event) => {
@@ -789,7 +836,8 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
               if (event.target instanceof Element && event.target.closest("summary")) stickToBottom.current = false;
             }}>
             <div className="acp-entries" ref={history}>
-              <TranscriptEntries entries={entries} agentName={agentName} sessionId={id} />
+              <TranscriptEntries entries={entries} agentName={agentName} sessionId={id}
+                showThoughts={showThoughts} permissionToolCallId={permission?.toolCallId} busy={view.busy} />
               {view.notices.map((entry, index) => <div className="acp-entry acp-notice" key={index}>
                 <strong role={entry.key === "acp.startError" ? "alert" : undefined}>
                   {entry.hint === "acp.hintInstall" ? t("acp.adapterMissing", { command }) :
@@ -824,11 +872,22 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         {status === "running" && view.turnStartedAt !== undefined && (
           <WorkingLine key={view.turnStartedAt} startedAt={view.turnStartedAt} active={active} />
         )}
-        {permission && <div className="acp-permission" role="group" aria-label={t("acp.approval")}>
+        {permission && <div className="acp-permission" role="group" aria-label={t("acp.approval")}
+          data-expanded={expandedPermission === permission || undefined}>
           <div className="acp-permission-prompt" data-acp-focus tabIndex={-1}>
             <strong>{cleanAcpText(permission.title)}</strong>
             {permission.locations.map((path, index) => <code key={index}>{path}</code>)}
-            {permission.details && <pre>{permission.details}</pre>}
+            {permission.details && (() => {
+              const expanded = expandedPermission === permission;
+              const preview = truncatePermissionDetails(permission.details);
+              return <>
+                <pre>{expanded ? permission.details : preview.text}</pre>
+                {preview.truncated && <button type="button" className="acp-permission-expand" aria-expanded={expanded}
+                  onClick={() => setExpandedPermission(expanded ? undefined : permission)}>
+                  {t(expanded ? "acp.permissionCollapse" : "acp.permissionExpand")}
+                </button>}
+              </>;
+            })()}
           </div>
           <div className="acp-permission-options">
             {permission.options.map((option) => <button

@@ -266,6 +266,8 @@ function SettingsDialogInner() {
   const defaultShell = useSettingsStore((s) => s.defaultShell);
   const defaultCwd = useSettingsStore((s) => s.defaultCwd);
   const acpEditor = useSettingsStore((s) => s.acpEditor);
+  const acpShowThoughts = useSettingsStore((s) => s.acpShowThoughts);
+  const setAcpShowThoughts = useSettingsStore((s) => s.setAcpShowThoughts);
   const notificationsEnabled = useSettingsStore((s) => s.notificationsEnabled);
   const notifyWaiting = useSettingsStore((s) => s.notifyWaiting);
   const notifyDone = useSettingsStore((s) => s.notifyDone);
@@ -511,6 +513,16 @@ function SettingsDialogInner() {
                   />
                 </label>
                 <p className="settings-hint" id="settings-acp-editor-hint">{t("settings.acpEditorHint")}</p>
+                <label className="settings-row">
+                  <span>{t("settings.acpShowThoughts")}</span>
+                  <input
+                    type="checkbox"
+                    checked={acpShowThoughts}
+                    aria-describedby="settings-acp-thoughts-hint"
+                    onChange={(e) => setAcpShowThoughts(e.target.checked)}
+                  />
+                </label>
+                <p className="settings-hint" id="settings-acp-thoughts-hint">{t("settings.acpShowThoughtsHint")}</p>
                 <label className="settings-row">
                   <span>{t("settings.scrollback")}</span>
                   <input

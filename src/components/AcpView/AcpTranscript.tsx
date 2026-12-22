@@ -1,6 +1,7 @@
-import { Component, lazy, memo, Suspense } from "react";
+import { Component, lazy, memo, Suspense, useState } from "react";
 import { cleanAcpText } from "../../acp/decode";
 import { changedFilesFromTool, type ShellEntry, type TranscriptEntry } from "../../acp/transcript";
+import { groupTranscript, summarizeToolGroup, toolGroupMustOpen, type ToolGroupItem } from "../../acp/toolGroups";
 import type { ContentBlock, ToolCall } from "../../acp/types";
 import { useT } from "../../i18n";
 import { useUiStore } from "../../store/ui";
@@ -112,18 +113,67 @@ function LocalShellEntry({ entry }: { entry: ShellEntry }) {
   </details>;
 }
 
+/**
+ * 連續的工具呼叫收成一組，預設收合。組內有還在跑的工具或正在等審批的工具時強制展開，
+ * 不讓需要注意的東西藏在收合的組裡。
+ */
+function ToolGroup({ group, sessionId, agentName, permissionToolCallId, busy }: {
+  group: ToolGroupItem;
+  sessionId: string;
+  agentName: string;
+  permissionToolCallId?: string;
+  busy: boolean;
+}) {
+  const t = useT();
+  const [userOpen, setUserOpen] = useState(false);
+  const summary = summarizeToolGroup(group.entries);
+  const forced = toolGroupMustOpen(group.entries, permissionToolCallId, busy);
+  const open = forced || userOpen;
+  const stats = [
+    summary.completed > 0 && t("acp.toolGroupCompleted", { count: summary.completed }),
+    summary.failed > 0 && t("acp.toolGroupFailed", { count: summary.failed }),
+    summary.active > 0 && t("acp.toolGroupActive", { count: summary.active }),
+  ].filter(Boolean).join(" · ");
+  const last = cleanAcpText(summary.last.title);
+  const label = t("acp.toolGroup", { count: summary.total });
+  return <div className="acp-entry acp-tool-group" data-open={open || undefined}
+    data-status={summary.active > 0 ? "in_progress" : summary.failed > 0 ? "failed" : "completed"}>
+    <button type="button" className="acp-tool-group-heading" aria-expanded={open}
+      aria-label={`${label} · ${stats}`} title={forced ? undefined : last}
+      onClick={() => { if (!forced) setUserOpen(!userOpen); }}>
+      <span className="acp-tool-mark" aria-hidden="true">{open ? "▾" : "▸"}</span>
+      <span className="acp-tool-group-title">{label}</span>
+      <span className="acp-tool-group-stats">{stats}</span>
+      {!open && <span className="acp-tool-title">{last}</span>}
+    </button>
+    {open && <div className="acp-tool-group-body">
+      {group.entries.map((entry, offset) => <Entry key={entry.archived ? "archived:" + (group.startIndex + offset) : entry.tool.toolCallId}
+        entry={entry} index={group.startIndex + offset} agentName={agentName} startsReply={false} sessionId={sessionId}
+        showThoughts={true} />)}
+    </div>}
+  </div>;
+}
+
 // Transcript updates replace only the streaming entry. Keep previous Markdown
 // trees intact as chunks arrive or the user types in the composer.
-const Entry = memo(function Entry({ entry, agentName, startsReply, sessionId }: {
+const Entry = memo(function Entry({ entry, index, agentName, startsReply, sessionId, showThoughts }: {
   entry: TranscriptEntry;
+  /** 在 entries 陣列的位置；使用者訊息據此讓時間軸找到捲動目標。 */
+  index: number;
   agentName: string;
   startsReply: boolean;
   sessionId: string;
+  showThoughts: boolean;
 }) {
   const t = useT();
   const author = cleanAcpText(entry.agent ?? agentName);
   if (entry.kind === "tool") return <ToolEntry tool={entry.tool} sessionId={sessionId} author={author} />;
   if (entry.kind === "shell") return <LocalShellEntry entry={entry} />;
+  if (entry.kind === "thought" && !showThoughts) {
+    return <div className="acp-entry acp-thought-hidden" role="note">
+      <span aria-hidden="true">…</span> {t("acp.thoughtHidden")}
+    </div>;
+  }
   if (entry.kind === "thought") {
     return <details className="acp-entry acp-thought">
       <summary aria-label={`${author} · ${t("acp.thought")}`}>{t("acp.thought")}</summary>
@@ -132,6 +182,7 @@ const Entry = memo(function Entry({ entry, agentName, startsReply, sessionId }: 
   }
   const isUser = entry.kind === "user";
   return <article className={"acp-entry acp-" + entry.kind} data-reply-start={startsReply || undefined}
+    data-entry-index={isUser ? index : undefined}
     aria-label={isUser ? t("acp.role.user") : author}>
     <span className="acp-message-mark" aria-hidden="true">{isUser ? "›" : startsReply ? "•" : ""}</span>
     <div className="acp-message-body">
@@ -146,20 +197,30 @@ const Entry = memo(function Entry({ entry, agentName, startsReply, sessionId }: 
   </article>;
 });
 
-export const TranscriptEntries = memo(function TranscriptEntries({ entries, agentName, sessionId }: {
+export const TranscriptEntries = memo(function TranscriptEntries({ entries, agentName, sessionId, showThoughts, permissionToolCallId, busy }: {
   entries: readonly TranscriptEntry[];
   agentName: string;
   sessionId: string;
+  showThoughts: boolean;
+  /** 正在等審批的工具呼叫；它所在的工具組不能收合。 */
+  permissionToolCallId?: string;
+  /** 本輪是否還在執行：還沒結束的工具只有在這時才強制展開所在的組。 */
+  busy: boolean;
 }) {
   let previousReply: TranscriptEntry | undefined;
-  return entries.map((entry, index) => {
+  return groupTranscript(entries).map((item) => {
+    if (item.type === "toolGroup") {
+      return <ToolGroup key={"group:" + (item.entries[0].archived ? item.startIndex : item.entries[0].tool.toolCallId)}
+        group={item} sessionId={sessionId} agentName={agentName} permissionToolCallId={permissionToolCallId} busy={busy} />;
+    }
+    const { entry, index } = item;
     if (entry.kind === "user") previousReply = undefined;
     const startsReply = entry.kind === "agent" && (!previousReply ||
       previousReply.agent !== entry.agent || previousReply.peerKey !== entry.peerKey);
     if (entry.kind === "agent") previousReply = entry;
     const key = entry.kind === "tool" && !entry.archived ? "tool:" + entry.tool.toolCallId
       : entry.kind === "shell" ? "shell:" + entry.shellId : index;
-    return <Entry key={key}
-      entry={entry} agentName={agentName} startsReply={startsReply} sessionId={sessionId} />;
+    return <Entry key={key} index={index}
+      entry={entry} agentName={agentName} startsReply={startsReply} sessionId={sessionId} showThoughts={showThoughts} />;
   });
 });

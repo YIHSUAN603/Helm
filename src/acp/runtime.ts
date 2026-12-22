@@ -6,6 +6,11 @@ import { getAcpWorkspaceMcp, listLaunchers } from "../agents/registry";
 import type { AcpLaunchSpec, AgentLauncher } from "../agents/types";
 import { useSessionStore, type Session } from "../store/sessions";
 import { useSettingsStore } from "../store/settings";
+import { isAcpAutoApprove, useAcpAutoApprove } from "../store/acpAutoApprove";
+import { useNotificationsStore } from "../store/notifications";
+import { t } from "../i18n";
+import { pickAutoApproveOption } from "./autoApprove";
+import type { TurnStats } from "./turnStats";
 import { AcpClient, AcpRequestError, type PermissionContext } from "./client";
 import {
   acpHandoffContext, acpLauncherKey, archiveAcpEntries, attributeAcpEntries, EMPTY_CONVERSATION,
@@ -35,6 +40,8 @@ interface AcpNotice {
 }
 
 interface PermissionView {
+  /** 這個請求對應的工具呼叫；對話紀錄的工具分組用它判斷哪一組正在等審批。 */
+  toolCallId: string;
   title: string;
   summary: string;
   details: string;
@@ -84,6 +91,8 @@ interface AcpViewState {
   configPending?: boolean;
   configError?: string;
   turnStartedAt?: number;
+  /** 上一輪轉接器回報的輸出 token 數與耗時；沒回報就沒有（不估算）。新的一輪開始時清掉。 */
+  lastTurnStats?: TurnStats;
   transcript: Transcript;
   notices: readonly AcpNotice[];
   cwd?: string;
@@ -240,11 +249,23 @@ function requestPermission(
     truncateDisplayText(cleanAcpText(line === undefined ? path : `${path}:${line}`), 1_000),
   );
   const summary = truncateDisplayText([title, input || locations[0]].filter(Boolean).join("\n"), 480);
+  // 自動核准：只選轉接器給的 allow_once；沒有就照常顯示審批。每次通過都記進通知中心（不發桌面通知）。
+  const autoOption = isAcpAutoApprove(controller.id) ? pickAutoApproveOption(request.options) : undefined;
+  if (autoOption) {
+    const session = useSessionStore.getState().sessions.find((item) => item.id === controller.id);
+    useNotificationsStore.getState().push({
+      kind: "script",
+      sessionId: controller.id,
+      sessionTitle: session?.title ?? controller.id,
+      text: t("acp.autoApproved", { tool: truncateDisplayText(summary.replace(/\s+/g, " "), 160) }),
+    });
+    return Promise.resolve({ outcome: "selected", optionId: autoOption.optionId });
+  }
   return new Promise((resolvePermission) => {
     const abort = () => pending.finish(CANCELLED);
     const pending: PendingPermission = {
       promptId: crypto.randomUUID(),
-      view: { title, summary, details: truncateDisplayText(input, 3_000), locations, options: request.options },
+      view: { toolCallId: request.toolCall.toolCallId, title, summary, details: truncateDisplayText(input, 16_000), locations, options: request.options },
       finish(outcome) {
         signal.removeEventListener("abort", abort);
         const wasFirst = controller.permissions[0] === pending;
@@ -504,6 +525,8 @@ function startController(
     },
   );
   const entries = priorEntries ? archiveAcpEntries(priorEntries) : restoreAcpHistory(conversation.history);
+  // 重啟、重試或換 agent 都從關閉開始：自動核准是對「這一次」agent 的授權。
+  useAcpAutoApprove.getState().set(id, false);
   const controller: Controller = {
     id, client, key, agent, revision: conversation.revision, seenRevision, localRevision, previousAgent, loginMethodId,
     view: { ...blank, transcript: { ...createTranscript(), entries } },
@@ -663,9 +686,14 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   const summary = text.trim() ? text : [...labels, ...files.map((file) => file.name)].join(", ");
   store.setGoal(id, cleanAcpText(summary), Date.now());
   controller.cancelRequested = false;
+  const turnStartedAt = Date.now();
+  publish(controller, { lastTurnStats: undefined });
   syncTurn(controller, { type: "prompt-sent" });
   void controller.client.prompt(controller.sessionId, blocks).then((result) => {
     if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
+    if (result.outputTokens !== undefined) {
+      publish(controller, { lastTurnStats: { outputTokens: result.outputTokens, durationMs: Date.now() - turnStartedAt } });
+    }
     for (const permission of [...controller.permissions]) permission.finish(CANCELLED);
     if (result.stopReason !== "cancelled" || !handoff) {
       if (!pending || handoff) controller.seenRevision = controller.revision;
@@ -992,6 +1020,7 @@ function disposeController(controller: Controller): Promise<void> {
 }
 
 export function stopAcp(id: string): void {
+  useAcpAutoApprove.getState().set(id, false);
   const controller = controllers.get(id);
   if (!controller) return;
   controllers.delete(id);

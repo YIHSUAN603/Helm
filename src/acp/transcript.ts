@@ -26,6 +26,8 @@ interface MessageEntry extends EntryOrigin {
   readonly kind: MessageKind;
   readonly messageId?: string;
   readonly local?: true;
+  /** 使用者送出的時間（毫秒，只有本機送出的訊息有；還原的歷史沒有）。 */
+  readonly at?: number;
   readonly text: string;
   readonly attachments: readonly Attachment[];
   readonly fileNames?: readonly string[];
@@ -226,7 +228,7 @@ export function appendUserPrompt(
   labels: readonly string[] = [],
 ): Transcript {
   return append(t, {
-    kind: "user", local: true, text: truncateDisplayText(text, TRANSCRIPT_TEXT_CAP), attachments: [...attachments],
+    kind: "user", local: true, at: Date.now(), text: truncateDisplayText(text, TRANSCRIPT_TEXT_CAP), attachments: [...attachments],
     // 行範圍與 shell 結果這類附件送出的是內容，對話紀錄只顯示標籤。
     ...(labels.length && { fileNames: labels.map((label) => truncateDisplayText(label, 512)) }),
   });

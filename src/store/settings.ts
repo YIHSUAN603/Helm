@@ -99,6 +99,7 @@ const KEYS = {
   defaultShell: "helm.defaultShell",
   defaultCwd: "helm.defaultCwd",
   acpEditor: "helm.acpEditor",
+  acpShowThoughts: "helm.acpShowThoughts",
   notificationsEnabled: "helm.notificationsEnabled",
   notifyWaiting: "helm.notifyWaiting",
   notifyDone: "helm.notifyDone",
@@ -139,6 +140,8 @@ interface SettingsState {
   // ACP 輸入框 Ctrl+E 用的外部編輯器指令（例如 `code --wait`）。留空時依序用 VISUAL、
   // EDITOR，Windows 再退回記事本。GUI 編輯器要帶 wait 參數，否則會立刻返回。
   acpEditor: string;
+  // ACP 窗格是否顯示 agent 的思考內容。預設隱藏（只留一行提示），全域生效。
+  acpShowThoughts: boolean;
   notificationsEnabled: boolean;
   // 桌面通知的類型開關（總開關 && 類型開關才發；通知中心不受影響、永遠記錄）。
   notifyWaiting: boolean; // 需要核准/回覆（approval / question / plan）
@@ -189,6 +192,7 @@ interface SettingsState {
   setDefaultShell: (v: string) => void;
   setDefaultCwd: (v: string) => void;
   setAcpEditor: (v: string) => void;
+  setAcpShowThoughts: (v: boolean) => void;
   setNotificationsEnabled: (v: boolean) => void;
   setNotifyWaiting: (v: boolean) => void;
   setNotifyDone: (v: boolean) => void;
@@ -276,6 +280,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   defaultShell: localStorage.getItem(KEYS.defaultShell) || "",
   defaultCwd: localStorage.getItem(KEYS.defaultCwd) || "",
   acpEditor: localStorage.getItem(KEYS.acpEditor) || "",
+  acpShowThoughts: initialBoolOff(KEYS.acpShowThoughts),
   notificationsEnabled: initialBool(KEYS.notificationsEnabled),
   notifyWaiting: initialBool(KEYS.notifyWaiting),
   notifyDone: initialBool(KEYS.notifyDone),
@@ -347,6 +352,10 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setAcpEditor: (v) => {
     localStorage.setItem(KEYS.acpEditor, v);
     set({ acpEditor: v });
+  },
+  setAcpShowThoughts: (v) => {
+    localStorage.setItem(KEYS.acpShowThoughts, String(v));
+    set({ acpShowThoughts: v });
   },
   setNotificationsEnabled: (v) => {
     localStorage.setItem(KEYS.notificationsEnabled, String(v));

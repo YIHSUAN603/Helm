@@ -14,6 +14,7 @@ export const LAZYGIT_COMMAND_ID = "git:open-lazygit";
 export const REVIEW_COMMAND_ID = "view:review-changes";
 // ACP 窗格的終端機抽屜（實作在 commands/acpDrawer.ts）。
 export const ACP_DRAWER_COMMAND_ID = "view:toggle-acp-drawer";
+export const ACP_TIMELINE_COMMAND_ID = "acp:timeline";
 
 export interface PrefixBinding {
   /** Exact, case-sensitive e.key match ('"', '%', 'N', 'Tab', 'ArrowLeft'…). */
@@ -47,6 +48,8 @@ export const PREFIX_TABLE: PrefixBinding[] = [
   { key: "r", commandId: "session:rename-active" },
   // Capital R: resume the agent conversation (lowercase r is rename).
   { key: "R", commandId: "agent:resume" },
+  // j = jump：列出這個 ACP session 送過的訊息並跳過去（只有 active 是 ACP 時可用）。
+  { key: "j", commandId: ACP_TIMELINE_COMMAND_ID },
   ...Array.from({ length: 9 }, (_, i) => ({
     code: `Digit${i + 1}`,
     commandId: `session:switch-${i + 1}`,
