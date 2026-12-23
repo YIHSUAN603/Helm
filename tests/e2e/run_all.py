@@ -30,6 +30,7 @@ SUITES = (
     "test_workspace_folder",
     "test_program_status",
     "test_acp_session",
+    "test_acp_transcript",
     "test_acp_transcript_ops",
     "test_acp_composer",
     "test_acp_config",
