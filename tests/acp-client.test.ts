@@ -283,3 +283,14 @@ check("exposes only protocol-driven authentication methods and authenticates an 
   reply({});
   assert.deepEqual(await authenticating, {});
 });
+
+check("initialize advertises prompt suggestions only when enabled", () => {
+  for (const [promptSuggestions, session] of [[true, { promptSuggestions: {} }], [false, undefined]] as const) {
+    const { client, sent } = fake();
+    void client.initialize({ promptSuggestions }).catch(() => {});
+    const params = sent[0].params as { clientCapabilities: { session?: object } };
+    assert.deepEqual(params.clientCapabilities.session, session);
+    assert.equal("session" in params.clientCapabilities, promptSuggestions);
+    client.dispose();
+  }
+});

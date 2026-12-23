@@ -165,8 +165,8 @@ function diffSection(): ShortcutSection {
   return { titleKey: "shortcut.section.diff", rows };
 }
 
-// The remaining two sections describe per-component handlers that have no
-// table to read from; they are hand-maintained, but at least in one place.
+// 其餘區段描述各元件自己的按鍵處理，沒有鍵表可讀，
+// 只能手寫維護，但至少集中在這裡。
 const PANEL_ROWS: ShortcutRow[] = [
   { keys: "Esc", titleKey: "shortcut.panels.dismiss" },
   { keys: "Tab · Shift+Tab", titleKey: "shortcut.panels.trap" },
@@ -183,6 +183,12 @@ const TERMINAL_ROWS: ShortcutRow[] = [
   { keys: "Ctrl+A", titleKey: "shortcut.terminal.selectAll" },
 ];
 
+const ACP_ROWS: ShortcutRow[] = [
+  { keys: "↑ · ↓", titleKey: "shortcut.acp.history" },
+  { keys: "Tab · →", titleKey: "shortcut.acp.suggestion" },
+  { keys: "Esc · Ctrl+C", titleKey: "shortcut.acp.cancel" },
+];
+
 export function buildShortcutDocs(isMac: boolean): ShortcutSection[] {
   return [
     prefixSection(isMac),
@@ -192,5 +198,6 @@ export function buildShortcutDocs(isMac: boolean): ShortcutSection[] {
     diffSection(),
     { titleKey: "shortcut.section.panels", rows: PANEL_ROWS },
     { titleKey: "shortcut.section.terminal", rows: TERMINAL_ROWS },
+    { titleKey: "shortcut.section.acp", rows: ACP_ROWS },
   ];
 }

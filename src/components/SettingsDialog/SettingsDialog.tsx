@@ -272,6 +272,8 @@ function SettingsDialogInner() {
   const notifyStalled = useSettingsStore((s) => s.notifyStalled);
   const notifyHiddenPanes = useSettingsStore((s) => s.notifyHiddenPanes);
   const sessionBrief = useSettingsStore((s) => s.sessionBrief);
+  const promptSuggestions = useSettingsStore((s) => s.promptSuggestions);
+  const setPromptSuggestions = useSettingsStore((s) => s.setPromptSuggestions);
   const restoreSessions = useSettingsStore((s) => s.restoreSessions);
   const restoreScrollback = useSettingsStore((s) => s.restoreScrollback);
   const backgroundImage = useSettingsStore((s) => s.backgroundImage);
@@ -518,6 +520,16 @@ function SettingsDialogInner() {
                     onChange={(e) => setSessionBrief(e.target.checked)}
                   />
                 </label>
+                <label className="settings-row">
+                  <span>{t("settings.promptSuggestions")}</span>
+                  <input
+                    type="checkbox"
+                    checked={promptSuggestions}
+                    aria-describedby="settings-prompt-suggestions-hint"
+                    onChange={(e) => setPromptSuggestions(e.target.checked)}
+                  />
+                </label>
+                <p className="settings-hint" id="settings-prompt-suggestions-hint">{t("settings.promptSuggestionsHint")}</p>
               </section>
               <section className="settings-group" aria-labelledby="settings-notifications-title">
                 <h2 className="settings-group-title" id="settings-notifications-title">

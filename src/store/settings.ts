@@ -97,6 +97,7 @@ const KEYS = {
   notifyHiddenPanes: "helm.notifyHiddenPanes",
   statusSymbols: "helm.statusSymbols",
   sessionBrief: "helm.sessionBrief",
+  promptSuggestions: "helm.promptSuggestions",
   restoreSessions: "helm.restoreSessions",
   restoreScrollback: "helm.restoreScrollback",
   backgroundImage: "helm.backgroundImage",
@@ -134,6 +135,9 @@ interface SettingsState {
   statusSymbols: boolean;
   // 離開一陣子後回到 session，自動跳出提醒卡（目標 / 離開期間的活動）。
   sessionBrief: boolean;
+  // ACP agent 的下一步提示建議（協定尚未穩定）。每回合多一次模型請求；
+  // 只在啟動 agent 時的 initialize 讀取。
+  promptSuggestions: boolean;
   // 重啟還原：session 清單 + 分割佈局（PTY 一律是新的，不會復活行程），
   // 以及每個 pane 的 scrollback 快照重播。
   restoreSessions: boolean;
@@ -169,6 +173,7 @@ interface SettingsState {
   setNotifyHiddenPanes: (v: boolean) => void;
   setStatusSymbols: (v: boolean) => void;
   setSessionBrief: (v: boolean) => void;
+  setPromptSuggestions: (v: boolean) => void;
   setRestoreSessions: (v: boolean) => void;
   setRestoreScrollback: (v: boolean) => void;
   setBackgroundImage: (v: string) => void;
@@ -244,6 +249,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   notifyHiddenPanes: initialBool(KEYS.notifyHiddenPanes),
   statusSymbols: initialBoolOff(KEYS.statusSymbols),
   sessionBrief: initialBool(KEYS.sessionBrief),
+  promptSuggestions: initialBool(KEYS.promptSuggestions),
   restoreSessions: initialBool(KEYS.restoreSessions),
   restoreScrollback: initialBool(KEYS.restoreScrollback),
   backgroundImage: localStorage.getItem(KEYS.backgroundImage) || "",
@@ -327,6 +333,10 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setSessionBrief: (v) => {
     localStorage.setItem(KEYS.sessionBrief, String(v));
     set({ sessionBrief: v });
+  },
+  setPromptSuggestions: (v) => {
+    localStorage.setItem(KEYS.promptSuggestions, String(v));
+    set({ promptSuggestions: v });
   },
   setRestoreSessions: (v) => {
     localStorage.setItem(KEYS.restoreSessions, String(v));

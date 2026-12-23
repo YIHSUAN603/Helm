@@ -21,6 +21,7 @@ export async function acpSpawn(options, receive) {
   }
   const deliver = (msg) => receive({ type: "line", line: JSON.stringify({ jsonrpc: "2.0", ...msg }) });
   processes.set(options.id, { deliver, turn: 0, command: options.command });
+  (window.__acpDeliver ??= {})[options.id] = deliver;
 }
 export async function acpKill(id) {
   processes.delete(id);
@@ -93,6 +94,15 @@ export async function acpWrite(id, line) {
   }
   if (request.method === "session/prompt") {
     process.prompt = request.id;
+    const sentText = request.params.prompt[0]?.text ?? "";
+    process.held = sentText.startsWith("hold");
+    process.cancelReason = sentText.startsWith("hold, then finish") ? "end_turn" : "cancelled";
+    process.denyCancels = sentText.startsWith("deny ends as cancelled");
+    if (process.held) return;
+    if (sentText.startsWith("echo") || sentText.startsWith("/review echo")) {
+      reply({ stopReason: "end_turn" });
+      return;
+    }
     if (window.__switchTest) {
       update({ sessionUpdate: "agent_message_chunk", content: { type: "text",
         text: request.params.prompt[0]?.text?.startsWith("/review ") ? "Review command executed." :
@@ -122,6 +132,10 @@ export async function acpWrite(id, line) {
       ],
     } });
   }
+  if (request.method === "session/cancel" && process.held) {
+    process.held = false;
+    deliver({ id: process.prompt, result: { stopReason: process.cancelReason } });
+  }
   if (request.result?.outcome) {
     if (request.result.outcome.optionId === "permit") {
       update({
@@ -134,7 +148,8 @@ export async function acpWrite(id, line) {
       });
       update({ sessionUpdate: "usage_update", used: 25, size: 100 });
     }
-    const stopReason = request.result.outcome.outcome === "cancelled" ? "cancelled" : "end_turn";
+    const stopReason = request.result.outcome.outcome === "cancelled" ||
+      (process.denyCancels && request.result.outcome.optionId === "deny") ? "cancelled" : "end_turn";
     deliver({ id: process.prompt, result: { stopReason } });
   }
 }
@@ -161,7 +176,7 @@ def main():
             ("**/src/ipc/ctl.ts", CTL),
             ("**/src/ipc/acp.ts", ACP),
             ("**/src/ipc/dialog.ts", """
-                export async function pickFiles() { return ["/repo/spec #1.txt"]; }
+                export async function pickFiles() { return window.__noPick ? [] : ["/repo/spec #1.txt"]; }
                 export async function pickFolder() { return null; }
                 export async function pickImage() { return null; }
                 export async function pickSpriteSheet() { return null; }
@@ -604,6 +619,186 @@ def main():
         page.locator(".sidebar-session-launchers").first.click()
         page.get_by_role("menuitem", name="ACP", exact=True).click()
         expect(page.get_by_role("menuitem", name="Registry Example (ACP)", exact=True)).to_be_visible()
+
+        page.evaluate("window.__switchTest = false")
+        composing = ctl("new", {"launcher": "Claude Code (ACP)", "focus": True})["result"]["id"]
+        expect(prompt).to_be_enabled()
+        cancel_turn = active_pane.get_by_role("button", name="取消本輪")
+        chips = active_pane.locator(".acp-attachments li")
+        attach = active_pane.get_by_role("button", name="附加檔案")
+        sent_count = """id => window.__acpWrites.filter(x => x.processId === id &&
+          x.method === 'session/prompt').length"""
+        caret_at_end = "e => e.selectionStart === e.value.length && e.selectionEnd === e.value.length"
+
+        def send(text):
+            prompt.fill(text)
+            prompt.press("Enter")
+            expect(prompt).to_be_enabled()
+            expect(prompt).to_have_value("")
+
+        r.check("prompt suggestions are advertised by default", page.evaluate("""id =>
+          !!window.__acpWrites.find(x => x.processId === id && x.method === 'initialize')
+            .params.clientCapabilities.session?.promptSuggestions""", composing))
+
+        attach.click()
+        send("echo one")
+        send("echo two\nsecond line")
+        send("/review echo")
+        prompt.fill("my draft")
+        attach.click()
+        prompt.press("Shift+ArrowUp")
+        expect(prompt).to_have_value("my draft")
+        prompt.evaluate("e => e.setSelectionRange(e.value.length, e.value.length)")
+        prompt.press("ArrowUp")
+        expect(prompt).to_have_value("/review echo")
+        expect(active_pane.locator(".acp-command-list")).to_have_count(0)
+        expect(chips).to_have_count(0)
+        # 取消選檔不能結束瀏覽，之後仍要走得回原本的草稿。
+        page.evaluate("window.__noPick = true")
+        attach.click()
+        expect(prompt).to_be_focused()
+        page.evaluate("window.__noPick = false")
+        prompt.press("ArrowUp")
+        expect(prompt).to_have_value("echo two\nsecond line")
+        r.check("recall puts the caret at the end", prompt.evaluate(caret_at_end))
+        # 游標在第二行，第一次按只會移動游標。
+        prompt.press("ArrowUp")
+        expect(prompt).to_have_value("echo two\nsecond line")
+        prompt.evaluate("e => e.setSelectionRange(0, 0)")
+        prompt.press("ArrowUp")
+        expect(prompt).to_have_value("echo one")
+        expect(chips).to_have_count(1)
+        prompt.press("ArrowUp")
+        expect(prompt).to_have_value("echo one")
+        prompt.press("ArrowDown")
+        prompt.press("ArrowDown")
+        expect(prompt).to_have_value("/review echo")
+        prompt.press("ArrowDown")
+        expect(prompt).to_have_value("my draft")
+        expect(chips).to_have_count(1)
+
+        prompt.fill("hold this")
+        prompt.press("Enter")
+        expect(chips).to_have_count(0)
+        cancel_turn.press("Enter")
+        expect(prompt).to_have_value("hold this")
+        expect(chips).to_have_count(1)
+        expect(prompt).to_be_focused()
+        r.check("cancel restore puts the caret at the end", prompt.evaluate(caret_at_end))
+        active_pane.get_by_role("button", name="移除 spec #1.txt").click()
+
+        def watch_restore():
+            page.evaluate("""async id => {
+              const { getAcpView, subscribeAcp } = await import('/src/acp/runtime.ts');
+              window.__restoreSeen = false;
+              const stop = subscribeAcp(id, () => {
+                if (!getAcpView(id).restore) return;
+                window.__restoreSeen = true;
+                stop();
+              });
+            }""", composing)
+
+        def settle():
+            """等回合真的結束、待還原的提示已取用，畫面也更新完。"""
+            page.evaluate("""async id => {
+              const { getAcpView } = await import('/src/acp/runtime.ts');
+              const frame = () => new Promise(requestAnimationFrame);
+              while (getAcpView(id).busy || getAcpView(id).restore) await frame();
+              await frame();
+              await frame();
+            }""", composing)
+            expect(prompt).to_be_enabled()
+
+        def cancel_ctl_turn():
+            """取消由 ctl 送出的回合，並等到待還原的提示確實出現且被取用。"""
+            ctl("send", {"target": composing, "text": "hold from ctl"})
+            expect(cancel_turn).to_be_visible()
+            watch_restore()
+            cancel_turn.press("Enter")
+            page.wait_for_function("window.__restoreSeen")
+            settle()
+
+        def expect_nothing_restored(label):
+            settle()
+            r.eq(label, [page.evaluate("window.__restoreSeen"), prompt.input_value(), chips.count()],
+                 [False, "", 0])
+
+        prompt.fill("deny ends as cancelled")
+        watch_restore()
+        prompt.press("Enter")
+        decline = active_pane.locator(".acp-permission").get_by_role("button", name="Decline this edit")
+        decline.press("Enter")
+        expect_nothing_restored("a rejected permission ending as cancelled restores nothing")
+
+        prompt.fill("hold, then finish anyway")
+        watch_restore()
+        prompt.press("Enter")
+        cancel_turn.press("Enter")
+        expect_nothing_restored("a cancel answered with end_turn restores nothing")
+
+        prompt.fill("unsent draft")
+        cancel_ctl_turn()
+        expect(prompt).to_have_value("unsent draft")
+
+        prompt.fill("")
+        attach.click()
+        expect(chips).to_have_count(1)
+        cancel_ctl_turn()
+        r.eq("a files-only composer is not overwritten", [prompt.input_value(), chips.count()], ["", 1])
+        active_pane.get_by_role("button", name="移除 spec #1.txt").click()
+
+        send("echo completed")
+        r.eq("a completed turn restores nothing", [prompt.input_value(), chips.count()], ["", 0])
+
+        def suggest(*texts, target_id=None):
+            page.evaluate("""([id, suggestions]) => window.__acpDeliver[id]({ method: "session/update", params: {
+              sessionId: "session-" + id,
+              update: { sessionUpdate: "prompt_suggestions_update", suggestions },
+            } })""", [target_id or composing, [{"prompt": [{"type": "text", "text": text}]} for text in texts]])
+
+        fill_button = active_pane.get_by_role("button", name="填入建議的提示")
+        suggest("Run the tests")
+        expect(prompt).to_have_attribute("placeholder", "Run the tests")
+        before = page.evaluate(sent_count, composing)
+        prompt.press("Enter")
+        prompt.press("Shift+Tab")
+        expect(prompt).not_to_be_focused()
+        expect(prompt).to_have_value("")
+        prompt.focus()
+        prompt.press("Tab")
+        expect(prompt).to_have_value("Run the tests")
+        expect(prompt).to_be_focused()
+        expect(fill_button).to_have_count(0)
+        r.eq("filling a suggestion sends nothing", page.evaluate(sent_count, composing), before)
+        prompt.fill("")
+        prompt.press("ArrowRight")
+        expect(prompt).to_have_value("Run the tests")
+        prompt.fill("")
+        suggest("/rev")
+        fill_button.click()
+        expect(prompt).to_have_value("/rev")
+        expect(prompt).to_be_focused()
+        expect(active_pane.locator(".acp-command-list")).to_have_count(0)
+        prompt.fill("")
+        suggest()
+        expect(fill_button).to_have_count(0)
+        suggest("Stale suggestion")
+        expect(fill_button).to_be_visible()
+        send("echo clears the suggestion")
+        expect(fill_button).to_have_count(0)
+
+        set_suggestions = """async on => (await import('/src/store/settings.ts'))
+          .useSettingsStore.getState().setPromptSuggestions(on)"""
+        page.evaluate(set_suggestions, False)
+        suggest("Still on for this connection")
+        expect(fill_button).to_be_visible()
+        muted = ctl("new", {"launcher": "Claude Code (ACP)", "focus": True})["result"]["id"]
+        expect(prompt).to_be_enabled()
+        page.evaluate(set_suggestions, True)
+        suggest("Ignored by this connection", target_id=muted)
+        r.check("a connection started with suggestions off ignores them", page.evaluate(
+            "async id => !(await import('/src/acp/runtime.ts')).getAcpView(id).suggestions", muted))
+        expect(fill_button).to_have_count(0)
 
         ctx.close()
         browser.close()

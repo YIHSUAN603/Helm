@@ -200,6 +200,9 @@ export function applyUpdate(t: Transcript, update: SessionUpdate): Transcript {
       return { ...t, usage: { used: update.used, size: update.size, cost: update.cost } };
     case "session_info_update":
       return update.title === undefined ? t : { ...t, title: update.title ?? undefined };
+    case "prompt_suggestions_update":
+      // 只屬於輸入框的即時狀態；重播的建議在此丟棄。
+      return t;
   }
 }
 

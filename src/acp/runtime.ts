@@ -13,6 +13,7 @@ import {
 } from "./conversation";
 import { createAcpLaunch } from "./launch";
 import { selectWorkspaceMcp } from "./mcp";
+import type { RecalledPrompt } from "./promptHistory";
 import { isAcpSlashCommand, type AcpFileLink } from "./promptInput";
 import { AcpStartupTimeout, classifyAcpStartupFailure, type AcpStartupFailure } from "./startup";
 import { cleanAcpText, truncateDisplayText } from "./decode";
@@ -21,7 +22,9 @@ import {
   appendUserPrompt, applyUpdate, changedFilesFromTool, contextLeftPercent, createTranscript,
   lastAgentReply, planToTasks, TRANSCRIPT_ENTRY_CAP, usdCost, type Transcript,
 } from "./transcript";
-import type { AgentAuthMethod, ContentBlock, PermissionOption, PermissionOutcome, PermissionRequest, SessionUpdate } from "./types";
+import type {
+  AgentAuthMethod, ContentBlock, PermissionOption, PermissionOutcome, PermissionRequest, PromptSuggestion, SessionUpdate,
+} from "./types";
 
 interface AcpNotice {
   key: string;
@@ -51,6 +54,9 @@ interface AcpViewState {
   notices: readonly AcpNotice[];
   cwd?: string;
   permission?: PermissionView;
+  /** 已取消、等著放回輸入框的提示；由 takeAcpRestore 取用。 */
+  restore?: RecalledPrompt;
+  suggestions?: readonly PromptSuggestion[];
 }
 
 interface PendingPermission {
@@ -83,6 +89,10 @@ interface Controller {
   seenRevision: number;
   localRevision: number;
   previousAgent?: PreviousAgent;
+  /** 本輪送出的提示原文；對話紀錄裡的版本經過清理與截短。 */
+  sent?: RecalledPrompt & { cancelRequested?: boolean };
+  /** 這條連線在 initialize 時使用的設定值；連線中途改設定不影響它。 */
+  promptSuggestions?: boolean;
   authMethods?: readonly AgentAuthMethod[];
   loginMethodId?: string;
   loginInProgress?: boolean;
@@ -156,6 +166,10 @@ function persistConversation(controller: Controller): void {
 function updateSession(controller: Controller, update: SessionUpdate): void {
   const { id } = controller;
   if (update.sessionUpdate === "user_message_chunk" && controller.view.busy) return;
+  if (update.sessionUpdate === "prompt_suggestions_update") {
+    if (controller.promptSuggestions) publish(controller, { suggestions: update.suggestions });
+    return;
+  }
   const transcript = attributeAcpEntries(applyUpdate(controller.view.transcript, update), controller.agent, controller.key, controller.revision);
   publish(controller, { transcript });
   const store = useSessionStore.getState();
@@ -231,8 +245,10 @@ async function endProcess(controller: Controller, error: unknown): Promise<void>
   const store = useSessionStore.getState();
   if (shouldMarkInterrupted(controller.turn)) store.markInterrupted(id);
   controller.turn = reduceTurn(controller.turn, { type: "process-exited" });
+  controller.sent = undefined;
   publish(controller, {
     phase: "exited", busy: false, configPending: false, permission: undefined, turnStartedAt: undefined,
+    restore: undefined, suggestions: undefined,
   });
   controller.client.dispose(message);
   store.clearApproval(id);
@@ -343,7 +359,10 @@ async function launch(controller: Controller): Promise<void> {
 }
 
 async function setupSession(controller: Controller, session: Session, cwd: string) {
-  const { agentCapabilities, authMethods } = await controller.client.initialize();
+  controller.promptSuggestions = useSettingsStore.getState().promptSuggestions;
+  const { agentCapabilities, authMethods } = await controller.client.initialize({
+    promptSuggestions: controller.promptSuggestions,
+  });
   controller.authMethods = authMethods;
   if (controller.loginMethodId) {
     controller.loginInProgress = true;
@@ -592,11 +611,18 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   const transcript = attributeAcpEntries(
     appendUserPrompt(controller.view.transcript, cleanAcpText(text), files), controller.agent, controller.key, controller.revision,
   );
-  publish(controller, { transcript });
+  const sent: NonNullable<Controller["sent"]> = { text, files: [...files] };
+  controller.sent = sent;
+  publish(controller, { transcript, restore: undefined, suggestions: undefined });
   persistConversation(controller);
   store.setGoal(id, cleanAcpText(text.trim() ? text : files.map((file) => file.name).join(", ")), Date.now());
   syncTurn(controller, { type: "prompt-sent" });
+  // 回合結束就放掉原文；只清自己這一輪的值。
+  const release = () => {
+    if (controller.sent === sent) controller.sent = undefined;
+  };
   void controller.client.prompt(controller.sessionId, blocks).then((result) => {
+    release();
     if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
     for (const permission of [...controller.permissions]) permission.finish(CANCELLED);
     if (result.stopReason !== "cancelled" || !handoff) {
@@ -606,8 +632,12 @@ export function sendAcpPrompt(id: string, text: string, options?: {
     persistConversation(controller);
     store.setLastReply(id, lastAgentReply(controller.view.transcript), Date.now());
     syncTurn(controller, { type: "prompt-finished", stopReason: result.stopReason });
+    if (sent.cancelRequested && result.stopReason === "cancelled") {
+      publish(controller, { restore: { text: sent.text, files: sent.files } });
+    }
     if (controller.turn.errorMessage) notice(controller, { key: "acp.turnError", detail: controller.turn.errorMessage });
   }, (error) => {
+    release();
     if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
     for (const permission of [...controller.permissions]) permission.finish(CANCELLED);
     persistConversation(controller);
@@ -620,7 +650,17 @@ export function sendAcpPrompt(id: string, text: string, options?: {
 
 export function cancelAcpTurn(id: string): void {
   const controller = controllers.get(id);
-  if (controller?.view.busy && controller.sessionId) controller.client.cancel(controller.sessionId);
+  if (!controller?.view.busy || !controller.sessionId) return;
+  if (controller.sent) controller.sent.cancelRequested = true;
+  controller.client.cancel(controller.sessionId);
+}
+
+/** 已取消的提示只交出一次，重新渲染或重新掛載都不會再放回。 */
+export function takeAcpRestore(id: string): RecalledPrompt | undefined {
+  const controller = controllers.get(id);
+  const restore = controller?.view.restore;
+  if (controller && restore) publish(controller, { restore: undefined });
+  return restore;
 }
 
 export function selectAcpPermission(id: string, permission: PermissionView, optionId: string): boolean {
