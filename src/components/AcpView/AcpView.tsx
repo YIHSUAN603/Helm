@@ -299,6 +299,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const modelConfig = config?.find((item) => item.category === "model" && configChoices(item).length);
   const effortConfig = config?.find((item) => item.category === "thought_level" && configChoices(item).length);
   const modeConfig = config?.find((item) => item.category === "mode");
+  const toggles = view.transcript.configOptions?.filter((item) => item.type === "boolean") ?? [];
   const modes = !modeConfig && view.transcript.modes
     ? { ...view.transcript.modes, currentModeId: view.transcript.currentModeId ?? view.transcript.modes.currentModeId }
     : undefined;
@@ -1087,6 +1088,15 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                     ? configChoices(modeConfig).map(({ value, name }) => <option key={value} value={value}>{name}</option>)
                     : modes?.availableModes.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                 </select>}
+                {toggles.length > 0 && <span className="acp-toggles">
+                  {toggles.map((option) => <button key={option.id} type="button" className="acp-toggle" role="switch"
+                    aria-checked={option.currentValue} title={option.description || option.name}
+                    disabled={!canSend || view.configPending}
+                    onClick={() => void setAcpSessionConfig(id, option.id, !option.currentValue)}>
+                    <span aria-hidden="true">{option.currentValue ? "●" : "○"}</span>
+                    <span className="acp-toggle-name">{option.name}</span>
+                  </button>)}
+                </span>}
                 {shellRunning > 0 && <span className="acp-shell-running" role="status">{t("acp.shellRunningCount", { count: shellRunning })}</span>}
                 {flash && <span className="acp-flash" role="status" key={flash.at}>{flash.text}</span>}
                 {canCompose && !showCommands && !showMentions && !flash && <span className="acp-hint">

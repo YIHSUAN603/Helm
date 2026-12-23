@@ -689,6 +689,26 @@
   text-overflow: ellipsis;
 }
 
+/* agent 的 boolean 設定開關；放不下時整組換行，名稱過長則截斷。 */
+.acp-compose-footer:has(.acp-toggles) { flex-wrap: wrap; }
+.acp-toggles { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%; }
+.acp-pane .acp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 18ch;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--acp-dim);
+}
+.acp-pane .acp-toggle[aria-checked="true"] {
+  border-color: var(--acp-agent-color);
+  color: var(--acp-agent-color);
+}
+.acp-toggle-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .acp-hint, .acp-command-keys { color: var(--acp-dim); font-size: .94em; }
 .acp-command-keys { padding: 2px 0 1px 8px; font-size: .82em; }
 .acp-compose-footer .acp-hint { margin-inline-start: auto; }
@@ -775,7 +795,7 @@
   .acp-header { padding-block: 3px; }
   .acp-composer { padding-bottom: 4px; }
   .acp-compose-field { padding-block: 3px; }
-  .acp-compose-footer :is(.acp-model, .acp-mode, .acp-hint) { display: none; }
+  .acp-compose-footer :is(.acp-model, .acp-mode, .acp-toggles, .acp-hint) { display: none; }
   .acp-compose-footer { padding-top: 0; }
   .acp-working { padding-block: 2px; }
   .acp-composer textarea { min-height: 24px; max-height: max(40px, calc(1lh + 6px)); }

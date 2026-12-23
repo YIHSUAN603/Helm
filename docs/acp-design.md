@@ -65,6 +65,8 @@
 
 ### 2.3 Client 能力：v1 刻意全部不宣告
 
+（例外：`session.configOptions.boolean: {}` 只表示能顯示布林開關，不開放任何代理操作，所以有宣告。設定布林值時送 `{ sessionId, configId, type: "boolean", value }`。）
+
 `fs.readTextFile`、`fs.writeTextFile`、`terminal` 宣告後，agent 會改由 Helm 代讀寫檔、代開終端機。不宣告的理由：
 
 - **安全面最小**：Helm 不必替 agent 做路徑檢查、不必執行它要求的指令——規格明說 client 必須自己驗證路徑與指令，不能因為 agent 問過權限就跳過。不宣告就沒有這整塊攻擊面。
@@ -184,7 +186,7 @@ acp?: {
 | `refusal`／`max_tokens`／`max_turn_requests`、JSON-RPC error | `error` |
 | 行程結束且這一輪仍在進行 | `markInterrupted`（同 PTY 的 `onExit`） |
 
-`waiting` 優先於其他狀態；權限請求回覆後依剩下的 tool call 重新推導。不需要 `TOOL_HOLD_MS`、`programScanVerdict` 等掃描補丁，也不執行 `onScan`／`onTitle`。通知走 `detectAgentEvent` 的邊緣判斷，所以 `done`／`error`／`stalled`／`interrupted` 與 PTY session 行為一致。
+`waiting` 優先於其他狀態；權限請求回覆後依剩下的 tool call 重新推導。不需要 `TOOL_HOLD_MS`、`programScanVerdict` 等掃描補丁，也不執行 `onScan`／`onTitle`。通知走 `detectAgentEvent` 的邊緣判斷，所以 `done`／`error`／`stalled`／`interrupted` 與 PTY session 行為一致。`stalled` 的心跳由 ACP runtime 自己記（送出 prompt、`session/update`、權限請求與回覆後）；等待審批期間停止倒數，避免把使用者的沉默當成 agent 卡住。
 
 ### 5.2 審批
 

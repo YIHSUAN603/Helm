@@ -70,6 +70,7 @@ export class AcpClient {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        session: { configOptions: { boolean: {} } },
       },
       clientInfo: this.clientInfo,
     }, decodeInitializeResult);
@@ -102,7 +103,9 @@ export class AcpClient {
   }
 
   setConfigOption(sessionId: string, configId: string, value: string | boolean) {
-    return this.request("session/set_config_option", { sessionId, configId, value }, decodeConfigResult, CONFIG_TIMEOUT_MS);
+    // 規格要求 boolean 值要帶 type；select 維持原本的格式。
+    const params = { sessionId, configId, ...(typeof value === "boolean" && { type: "boolean" }), value };
+    return this.request("session/set_config_option", params, decodeConfigResult, CONFIG_TIMEOUT_MS);
   }
 
   setMode(sessionId: string, modeId: string) {
