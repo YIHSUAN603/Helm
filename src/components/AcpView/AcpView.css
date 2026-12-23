@@ -923,6 +923,12 @@
   .acp-history-label { display: none; }
   .acp-pane .acp-history-open { padding-inline: 6px; }
 }
+/* 標頭放不下時，「歷史」改由 ACP 選單進入，狀態文字才不會被擠掉。 */
+.acp-connection .acp-history-menu { display: none; }
+@container (max-width: 420px) {
+  .acp-pane .acp-history-open { display: none; }
+  .acp-connection .acp-history-menu { display: revert; }
+}
 /* 接續時先前內容不完整的說明，放在對話最上方。 */
 .acp-replay-gap { color: var(--acp-dim); font-size: .88em; font-style: italic; }
 .acp-auto-toggle[data-on] {

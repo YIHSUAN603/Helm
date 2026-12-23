@@ -893,6 +893,13 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             <strong>{t("acp.connection")}</strong>
             {command && <code className="acp-adapter">{command}</code>}
             <code>{cwd}</code>
+            <button type="button" className="acp-history-menu" onClick={(event) => {
+              const details = event.currentTarget.closest("details");
+              if (details) details.open = false;
+              // 對話框關閉後焦點要回到看得見的地方。
+              details?.querySelector("summary")?.focus();
+              useUiStore.getState().setHistorySessionId(id);
+            }}>{t("acp.historyLabel")}</button>
             {[{ label: "acp.search.open", run: openSearch }, { label: "acp.export.action", run: () => void exportAcpConversation(id) }]
               .map(({ label, run }) => <button type="button" key={label} onClick={(event) => {
                 const details = event.currentTarget.closest("details");

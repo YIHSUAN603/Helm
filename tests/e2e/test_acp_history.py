@@ -302,6 +302,18 @@ def main():
         page.keyboard.press("Escape")
         if shots:
             page.screenshot(path=shots + "/history-pane-narrow.png")
+        # 窄窗格的標頭放不下按鈕，改由 ACP 選單進入；狀態文字仍看得到。
+        header = page.locator('.pane[data-active="true"] .acp-header')
+        expect(header.locator(".acp-history-open")).to_be_hidden()
+        r.check("the narrow header does not overflow", header.evaluate("el => el.scrollWidth <= el.clientWidth"))
+        r.check("the narrow header keeps its status text",
+                header.locator(".acp-status-label").evaluate("el => el.getBoundingClientRect().width > 1"))
+        header.locator(".acp-connection > summary").click()
+        header.locator(".acp-history-menu").click()
+        expect(options).to_have_count(10)
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        expect(header.locator(".acp-connection > summary")).to_be_focused()
         page.set_viewport_size({"width": 1400, "height": 900})
         page.evaluate("async () => (await import('/src/store/ui.ts')).useUiStore.getState().setSidebarHidden(false)")
 
