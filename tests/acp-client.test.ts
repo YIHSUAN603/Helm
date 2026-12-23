@@ -45,7 +45,8 @@ check("initialize, new session and prompt round trip with capability restriction
   assert.equal(params.clientInfo.name, "helm");
   assert.deepEqual(params.clientCapabilities, {
     fs: { readTextFile: false, writeTextFile: false }, terminal: false,
-    session: { configOptions: { boolean: {} } },
+    session: { configOptions: { boolean: {} }, compaction: {}, notices: {} }, subagents: {},
+    _meta: { terminal_output: true, terminal_output_delta: true },
   });
   reply({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
   assert.equal((await initializing).agentCapabilities.loadSession, true);

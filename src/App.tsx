@@ -245,13 +245,26 @@ const AcpTimeline = lazy(() =>
   })),
 );
 
+const AcpHistory = lazy(() =>
+  import("./components/AcpHistory/AcpHistory").then((m) => ({
+    default: m.AcpHistory,
+  })),
+);
+
 const WorkspaceRecipeDialog = lazy(() =>
   import("./components/WorkspaceRecipeDialog/WorkspaceRecipeDialog").then((m) => ({
     default: m.WorkspaceRecipeDialog,
   })),
 );
 
+const NewWorktreeDialog = lazy(() =>
+  import("./components/NewWorktreeDialog/NewWorktreeDialog").then((m) => ({
+    default: m.NewWorktreeDialog,
+  })),
+);
+
 function LazyOverlays() {
+  const worktreeWorkspaceId = useUiStore((s) => s.worktreeWorkspaceId);
   const paletteOpen = useUiStore((s) => s.paletteOpen);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const diffOpen = useUiStore((s) => s.diffTarget !== null);
@@ -259,6 +272,7 @@ function LazyOverlays() {
   const reviewOpen = useUiStore((s) => s.reviewTarget !== null);
   const shortcutsOpen = useUiStore((s) => s.shortcutsOpen);
   const timelineSessionId = useUiStore((s) => s.timelineSessionId);
+  const historySessionId = useUiStore((s) => s.historySessionId);
   const recipeWorkspaceId = useUiStore((s) => s.recipeWorkspaceId);
   const setRecipeWorkspaceId = useUiStore((s) => s.setRecipeWorkspaceId);
   return (
@@ -270,6 +284,8 @@ function LazyOverlays() {
       {lazyGitOpen && <WorkspaceLazyGit />}
       {shortcutsOpen && <ShortcutsHelp />}
       {timelineSessionId && <AcpTimeline sessionId={timelineSessionId} />}
+      {historySessionId && <AcpHistory sessionId={historySessionId} />}
+      {worktreeWorkspaceId && <NewWorktreeDialog workspaceId={worktreeWorkspaceId} />}
       {recipeWorkspaceId && (
         <WorkspaceRecipeDialog
           workspaceId={recipeWorkspaceId}

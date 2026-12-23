@@ -917,6 +917,20 @@
   white-space: nowrap;
 }
 .acp-header-toggle[aria-pressed="true"] { color: var(--fg); border-color: var(--acp-agent-color); }
+.acp-header-toggle[aria-disabled="true"] { opacity: .55; cursor: default; }
+.acp-history-label { margin-inline-start: 4px; }
+@container (max-width: 460px) {
+  .acp-history-label { display: none; }
+  .acp-pane .acp-history-open { padding-inline: 6px; }
+}
+/* 標頭放不下時，「歷史」改由 ACP 選單進入，狀態文字才不會被擠掉。 */
+.acp-connection .acp-history-menu { display: none; }
+@container (max-width: 420px) {
+  .acp-pane .acp-history-open { display: none; }
+  .acp-connection .acp-history-menu { display: revert; }
+}
+/* 接續時先前內容不完整的說明，放在對話最上方。 */
+.acp-replay-gap { color: var(--acp-dim); font-size: .88em; font-style: italic; }
 .acp-auto-toggle[data-on] {
   color: var(--c-yellow);
   border-color: var(--c-yellow);
@@ -943,3 +957,12 @@
 @container (max-width: 300px) {
   .acp-header .acp-tps { display: none; }
 }
+
+.acp-terminal-output {
+  max-height: 240px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.acp-terminal-exit { color: var(--acp-dim); font-size: .85em; margin-block: 2px 6px; }
+.acp-terminal-exit[data-failed] { color: var(--c-red); }

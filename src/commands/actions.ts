@@ -9,6 +9,7 @@ import { markApprovalAnswered } from "../store/approvalSuppress";
 import { readApprovalDetails } from "../store/promptNotifications";
 import { clearHookWaiting, hasHookWaiting } from "../store/scanState";
 import { useFolderStatusStore } from "../store/folderStatus";
+import { useSettingsStore } from "../store/settings";
 import {
   isResumeFailed,
   markResumeAttempt,
@@ -109,6 +110,8 @@ export interface NewSessionOptions {
   title?: string;
   /** false：不跑 recipe 的 command（env 照樣套用，理由見 startupForWorkspace）。 */
   recipe?: boolean;
+  /** cwd 是 Helm 剛建立的 git worktree 時，它的分支名（pane 標題列顯示）。 */
+  worktreeBranch?: string;
 }
 
 /** Create an ungrouped session (optionally from a launcher) and focus its terminal. */
@@ -125,7 +128,7 @@ export function newSession(
     targetWs,
     options.cwd ?? folderForWorkspace(targetWs),
     startupForWorkspace(targetWs, options.recipe !== false),
-    { activate: focus },
+    { activate: focus, worktreeBranch: options.worktreeBranch },
   );
   if (options.title !== undefined) store.renameSession(id, options.title);
   // 不搶焦點時也不去展開側欄的 workspace：展開狀態會持久化，腳本不該改動它。
@@ -135,6 +138,28 @@ export function newSession(
   expandWorkspace(targetWs);
   requestAnimationFrame(() => focusActiveTerminal());
   return id;
+}
+
+/**
+ * 「在新的 git worktree 中開啟」要從哪個目錄找 repo：該 workspace 裡 active
+ * session 的目錄 → workspace 資料夾 → 預設目錄。
+ */
+export function worktreeBaseDir(workspaceId: string): string | undefined {
+  const { sessions, activeId } = useSessionStore.getState();
+  const active = sessions.find((s) => s.id === activeId && s.workspaceId === workspaceId);
+  return active?.cwd || folderForWorkspace(workspaceId) || useSettingsStore.getState().defaultCwd || undefined;
+}
+
+/** 在建立好的 worktree 裡開 session；workspace 已被刪除時 throw。 */
+export function openWorktreeSession(
+  launcher: AgentLauncher | undefined,
+  workspaceId: string,
+  options: { cwd: string; title: string; worktreeBranch: string },
+): string {
+  if (!useWorkspaceStore.getState().workspaces.some((w) => w.id === workspaceId)) {
+    throw new Error("The workspace no longer exists");
+  }
+  return newSession(launcher, workspaceId, options);
 }
 
 /**

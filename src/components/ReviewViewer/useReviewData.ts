@@ -1,7 +1,7 @@
 // 審閱檢視的資料來源：git 範圍走 Rust 的 git_review_diff，「上一輪」由 ACP
 // 對話紀錄在前端組出。重新整理時保留舊內容直到新結果回來，避免畫面閃成載入中。
 import { useEffect, useMemo, useState } from "react";
-import { getAcpView } from "../../acp/runtime";
+import { getAcpTurnEntries } from "../../acp/runtime";
 import { lastTurnFiles, reviewFilesFromGit, type ReviewFile, type ReviewRangeId } from "../../diff/review";
 import { gitReviewDiff, type GitReviewResult } from "../../ipc/git";
 import { useSessionStore } from "../../store/sessions";
@@ -42,7 +42,7 @@ export function useReviewData(target: ReviewTarget, range: ReviewRangeId, revisi
   const turnFiles = useMemo(() => {
     if (range !== "lastTurn" || !isAcp || !target.sessionId) return [];
     void revision;
-    return lastTurnFiles(getAcpView(target.sessionId).transcript.entries, session?.cwd);
+    return lastTurnFiles(getAcpTurnEntries(target.sessionId), session?.cwd);
   }, [range, isAcp, target.sessionId, session?.cwd, revision]);
 
   const git = range === "lastTurn" ? undefined : fetched?.key === key ? fetched.result : undefined;

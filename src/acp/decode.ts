@@ -1,6 +1,6 @@
 import type {
   AgentAuthMethod, AvailableCommand, ConfigOption, ContentBlock, InitializeResult, NewSessionResult,
-  PermissionRequest, PlanEntry, PromptResult, SessionModeState, SessionUpdate,
+  PermissionRequest, PlanEntry, PromptResult, SessionModeState, SessionUpdate, SubagentWorkState, TerminalEvent,
   ToolCallContent, ToolCallUpdate, UsageCost,
 } from "./types.ts";
 import { MAX_IMAGE_BASE64 } from "./images.ts";
@@ -270,6 +270,8 @@ function toolContent(value: unknown): ToolCallContent | undefined {
       return { type, path: path(item.path), oldText: optional(text, item.oldText) ?? null, newText: text(item.newText) };
     case "terminal":
       return { type, terminalId: id(item.terminalId) };
+    case "session":
+      return { type, sessionId: id(item.sessionId) };
     default:
       return undefined;
   }
@@ -278,6 +280,36 @@ function toolContent(value: unknown): ToolCallContent | undefined {
 function location(value: unknown) {
   const item = record(value);
   return { path: path(item.path), line: optional(count, item.line) };
+}
+
+const MAX_TERMINAL_DATA = 512 * 1024;
+
+// 終端機輸出保留控制碼：跳脫序列可能被切在兩個 chunk，由 TerminalBuffer 增量處理。
+// 格式不對的欄位只忽略該欄位，不讓整則工具更新失效。
+function terminalEvents(value: unknown): TerminalEvent[] {
+  const meta = read(record, value);
+  if (!meta) return [];
+  const events: TerminalEvent[] = [];
+  for (const [name, replace] of [["terminal_output", true], ["terminal_output_delta", false]] as const) {
+    const event = read((v) => {
+      const item = record(v);
+      if (typeof item.data !== "string") throw INVALID;
+      return { terminalId: id(item.terminal_id), data: item.data.slice(-MAX_TERMINAL_DATA), replace };
+    }, meta[name]);
+    if (event) events.push(event);
+  }
+  const exit = read((v) => {
+    const item = record(v);
+    return {
+      terminalId: id(item.terminal_id),
+      exit: {
+        code: read(integer, item.exit_code),
+        signal: typeof item.signal === "string" ? truncateDisplayText(cleanAcpText(item.signal), 64) : null,
+      },
+    };
+  }, meta.terminal_exit);
+  if (exit) events.push(exit);
+  return events;
 }
 
 function toolCall(item: Fields): ToolCallUpdate {
@@ -292,6 +324,8 @@ function toolCall(item: Fields): ToolCallUpdate {
   if (item.locations != null) tool.locations = validItems(location, item.locations);
   if (item.rawInput !== undefined) tool.rawInput = opaque(item.rawInput);
   if (item.rawOutput !== undefined) tool.rawOutput = opaque(item.rawOutput);
+  const terminal = terminalEvents(item._meta);
+  if (terminal.length) tool.terminal = terminal;
   return tool;
 }
 
@@ -363,15 +397,69 @@ function cost(value: unknown): UsageCost {
   return { amount: nonnegative(item.amount), currency: id(item.currency) };
 }
 
+/** patch 欄位：省略與格式不對都是「不變」（schema 的 default-on-error），null 是清除。 */
+function patch<T>(decode: Decoder<T>, value: unknown): T | null | undefined {
+  return value === null ? null : value === undefined ? undefined : read(decode, value) ?? undefined;
+}
+
+/** 選填欄位格式不對時當成沒有。 */
+function lenient<T>(decode: Decoder<T>, value: unknown): T | undefined {
+  return patch(decode, value) ?? undefined;
+}
+
+function absolutePath(value: unknown): string {
+  const result = path(value);
+  if (!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(result)) throw INVALID;
+  return result;
+}
+
+function workState(value: unknown): SubagentWorkState {
+  const item = record(value);
+  const error = lenient((v) => label(record(v).message), item.error);
+  const stopReason = lenient(id, item.stopReason);
+  return { state: id(item.state), ...(stopReason && { stopReason }), ...(error && { error }) };
+}
+
+function requiredBlock(value: unknown): ContentBlock {
+  const content = contentBlock(value);
+  if (!content) throw INVALID;
+  return content;
+}
+
 function sessionUpdate(item: Fields): SessionUpdate {
   const sessionUpdate = item.sessionUpdate;
   switch (sessionUpdate) {
     case "user_message_chunk":
     case "agent_message_chunk":
-    case "agent_thought_chunk": {
-      const content = contentBlock(item.content);
-      if (!content) throw INVALID;
-      return { sessionUpdate, content, messageId: optional(id, item.messageId) };
+    case "agent_thought_chunk":
+      return { sessionUpdate, content: requiredBlock(item.content), messageId: optional(id, item.messageId) };
+    case "subagent_update":
+      return {
+        sessionUpdate, sessionId: id(item.sessionId),
+        title: patch(label, item.title), description: patch(label, item.description),
+        // cancel 只有「是物件」才算支援。
+        capabilities: patch((v) => ({ cancel: lenient(record, record(v).cancel) !== undefined }), item.capabilities),
+        state: patch(workState, item.state), cwd: patch(absolutePath, item.cwd),
+      };
+    case "session_message":
+      return {
+        sessionUpdate, messageId: id(item.messageId),
+        senderSessionId: patch(id, item.senderSessionId), recipientSessionId: patch(id, item.recipientSessionId),
+        content: patch((v) => validItems(contentBlock, v), item.content),
+      };
+    case "session_message_chunk":
+      return { sessionUpdate, messageId: id(item.messageId), content: requiredBlock(item.content) };
+    case "compaction_update":
+      return {
+        sessionUpdate, compactionId: id(item.compactionId), status: id(item.status),
+        summary: patch((v) => validItems(contentBlock, v), item.summary), error: patch(label, item.error),
+      };
+    case "compaction_summary_chunk":
+      return { sessionUpdate, compactionId: id(item.compactionId), content: requiredBlock(item.content) };
+    case "notice": {
+      const title = label(item.title).trim();
+      if (!title) throw INVALID;
+      return { sessionUpdate, severity: id(item.severity), title, description: lenient(label, item.description) };
     }
     case "tool_call":
       return { sessionUpdate, ...toolCall(item), title: label(item.title) };

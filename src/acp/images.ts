@@ -104,7 +104,7 @@ export function capImages(entries: readonly TranscriptEntry[], budget = IMAGE_ME
   // 由新到舊處理，再轉回原順序。
   const newestFirst = <T, R>(list: readonly T[], map: (item: T) => R): R[] => [...list].reverse().map(map).reverse();
   const result = newestFirst(entries, (entry): TranscriptEntry => {
-    if (entry.kind === "shell") return entry;
+    if (entry.kind === "shell" || entry.kind === "subagent") return entry;
     if (entry.kind !== "tool") {
       if (!entry.attachments.some((block) => block.type === "image")) return entry;
       return { ...entry, attachments: newestFirst(entry.attachments, keep) };

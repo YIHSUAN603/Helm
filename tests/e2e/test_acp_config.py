@@ -90,7 +90,8 @@ def main():
 
         # ── boolean 開關 ──
         r.eq("the client advertises boolean config options",
-             writes("initialize")[0]["clientCapabilities"].get("session"), {"configOptions": {"boolean": {}}})
+             writes("initialize")[0]["clientCapabilities"].get("session"),
+             {"configOptions": {"boolean": {}}, "compaction": {}, "notices": {}})
         toggles = pane.locator(".acp-compose-footer").get_by_role("switch")
         r.eq("toggles follow the agent's order", toggles.all_inner_texts() and
              [t.split()[-2] for t in toggles.all_inner_texts()], ["Fast", "Web"])

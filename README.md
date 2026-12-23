@@ -141,6 +141,17 @@ which opens a new conversation with the saved launcher settings.
 If a Space's folder is unavailable, Helm shows its path struck through and
 starts new shells there in your home directory.
 
+### Parallel work with git worktrees
+
+Choose **Open in a new git worktree…** from the launcher menu (▾) or the command palette to start a terminal or ACP agent on its own branch and folder, so several agents can change one repository without stepping on each other. Uncommitted changes are not carried over, and Helm installs nothing and copies no untracked files.
+
+Closing the session never deletes the worktree. Clean up yourself when you are done:
+
+```bash
+git worktree remove ../<repo>-<name>
+git branch -d feature/<name>
+```
+
 ## Split groups
 
 Each session controls its own layout. A session normally fills the whole
@@ -320,7 +331,7 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | `Tab` | Cycle Focus Region |
 | `Shift+Tab` | Cycle Focus Region (Backward) |
 | `i` | Back to Terminal |
-| `/` | Find in Terminal |
+| `/` | Find in Terminal or ACP Conversation |
 | `?` | Keyboard Shortcuts |
 | `a` | Send Ctrl+A to Terminal |
 
@@ -445,6 +456,8 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | `Ctrl+E` | Edit the draft in an external editor |
 | `Shift+Tab` | Cycle agent modes (when there are two or more) |
 | `F2` | Cycle recently used models |
+| `Ctrl+F · ⌘F` | Find in the conversation |
+| `Enter · Shift+Enter · Esc` | In the find bar: next, previous, close |
 
 ### Terminal
 

@@ -26,6 +26,9 @@ import {
 } from "./prefix";
 import { activeIsAcp, toggleActiveAcpDrawer } from "./acpDrawer";
 import { useAcpAutoApprove } from "../store/acpAutoApprove";
+import { exportAcpConversation } from "./acpExport";
+import { focusAcpSearch } from "../components/AcpView/AcpSearch";
+import { openTrafficViewer } from "../acp/traffic";
 import { toggleWorktreeLazyGit } from "./workspaceFolder";
 import { toggleReview } from "./review";
 import {
@@ -249,6 +252,13 @@ function staticCommands(): Command[] {
       run: () => newSession(),
     },
     {
+      id: "session:new-worktree",
+      title: t("command.newWorktreeSession"),
+      category: t("category.session"),
+      keywords: "new session git worktree branch parallel 平行 分支",
+      run: () => useUiStore.getState().setWorktreeWorkspaceId(focusedWorkspaceId(useSessionStore.getState())),
+    },
+    {
       id: "session:next",
       title: t("command.nextSession"),
       category: t("category.session"),
@@ -276,6 +286,18 @@ function staticCommands(): Command[] {
       },
     },
     {
+      // agent 不支援或尚未啟動時照樣開啟：由對話框說明原因（面板會直接隱藏停用的命令）。
+      id: "acp:history",
+      title: t("command.acpHistory"),
+      category: t("category.session"),
+      keywords: "acp history conversations resume load continue previous 歷史 對話 接續 繼續",
+      enabled: () => activeAcpId() !== null,
+      run: () => {
+        const id = activeAcpId();
+        if (id) useUiStore.getState().setHistorySessionId(id);
+      },
+    },
+    {
       // 只有命令面板入口，沒有快捷鍵，也不開放給 helm-ctl：agent 不能透過 Helm 讓自己免審批。
       id: "acp:toggle-auto-approve",
       title: t("command.toggleAcpAutoApprove"),
@@ -285,6 +307,28 @@ function staticCommands(): Command[] {
       run: () => {
         const id = activeAcpId();
         if (id) useAcpAutoApprove.getState().toggle(id);
+      },
+    },
+    {
+      id: "acp:export-markdown",
+      title: t("command.acpExport"),
+      category: t("category.session"),
+      keywords: "acp export markdown save conversation 匯出 對話 存檔",
+      enabled: () => activeAcpId() !== null,
+      run: () => {
+        const id = activeAcpId();
+        if (id) void exportAcpConversation(id);
+      },
+    },
+    {
+      id: "acp:traffic-log",
+      title: t("command.acpTrafficLog"),
+      category: t("category.session"),
+      keywords: "acp traffic json-rpc debug log 流量 記錄 除錯",
+      enabled: () => activeAcpId() !== null,
+      run: () => {
+        const id = activeAcpId();
+        if (id) openTrafficViewer(id);
       },
     },
     {
@@ -405,11 +449,14 @@ function staticCommands(): Command[] {
       id: "terminal:search",
       title: t("command.terminalSearch"),
       category: t("category.view"),
-      keywords: "search find buffer scrollback text",
+      keywords: "search find buffer scrollback text acp conversation 搜尋 尋找 對話",
       enabled: hasActive,
       run: () => {
         const activeId = useSessionStore.getState().activeId;
-        if (activeId) useUiStore.getState().setSearchSessionId(activeId);
+        if (!activeId) return;
+        useUiStore.getState().setSearchSessionId(activeId);
+        // ACP 搜尋列已開啟時把焦點帶回去（終端機的搜尋列沒有這個元素）。
+        focusAcpSearch(document.querySelector('.pane[data-active="true"]'));
       },
     },
     {

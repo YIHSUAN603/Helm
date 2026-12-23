@@ -1,0 +1,137 @@
+/* 新 worktree 對話框：幾何與色票比照 WorkspaceRecipeDialog，讓覆蓋層看起來一致。 */
+.worktree-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+}
+
+.worktree-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.worktree-dialog {
+  position: absolute;
+  top: max(16px, 8%);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, 94vw);
+  max-height: calc(100vh - max(16px, 8%) - 16px);
+  box-sizing: border-box;
+  display: flex;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+  color: var(--fg);
+}
+
+.worktree-dialog form {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+}
+
+.worktree-header {
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.worktree-header h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.worktree-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 16px 12px;
+}
+
+.worktree-body label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.worktree-dialog input,
+.worktree-dialog select {
+  min-width: 0;
+  padding: 6px 8px;
+  background: var(--app-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.worktree-dialog input:focus,
+.worktree-dialog select:focus {
+  border-color: var(--active);
+}
+
+.worktree-dialog input[aria-invalid="true"] {
+  border-color: var(--c-red);
+}
+
+.worktree-hint,
+.worktree-unavailable,
+.worktree-warning,
+.worktree-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.worktree-hint {
+  color: var(--muted);
+}
+
+.worktree-unavailable,
+.worktree-warning {
+  color: var(--c-peach);
+}
+
+.worktree-error {
+  color: var(--c-red);
+}
+
+.worktree-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.worktree-footer button {
+  padding: 5px 12px;
+  background: var(--app-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.worktree-footer button.primary {
+  background: var(--active);
+}
+
+.worktree-footer button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}

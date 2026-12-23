@@ -30,10 +30,14 @@ SUITES = (
     "test_workspace_folder",
     "test_program_status",
     "test_acp_session",
+    "test_acp_transcript_ops",
     "test_acp_composer",
     "test_acp_config",
     "test_acp_attachments",
     "test_acp_elicitation",
+    "test_acp_history",
+    "test_acp_subagents",
+    "test_acp_terminal",
     "test_notification_actions",
     "test_toolbar_usage",
     "test_workspace_changes",
@@ -41,6 +45,7 @@ SUITES = (
     "test_compact_ui",
     "test_settings",
     "test_space_acceptance",
+    "test_new_worktree",
 )
 
 
