@@ -51,18 +51,10 @@ check("skips truncated and empty entries, and recalls only text from restored on
   assert.deepEqual(promptHistory(restored), [{ text: "kept", files: [] }]);
 });
 
-check("recalls only visible link fields, deduplicated and capped", () => {
-  const link = (n: number, extra: object = {}) =>
-    ({ type: "resource_link" as const, uri: `file:///${n}`, name: `f${n}`, ...extra });
-  const hidden = { title: "t", description: "d", mimeType: "text/plain", size: 1, _meta: { x: 1 } };
-  const replayed = appendUserPrompt(createTranscript(), "look", [
-    link(1, hidden), link(1), link(2, { name: " \u200b " }),
-  ]);
-  assert.deepEqual(promptHistory(replayed.entries), [
-    { text: "look", files: [{ type: "resource_link", uri: "file:///1", name: "f1" }] },
-  ]);
-  const many = appendUserPrompt(createTranscript(), "", Array.from({ length: 25 }, (_, i) => link(i)));
-  assert.equal(promptHistory(many.entries)[0].files.length, 20);
-  const blank = appendUserPrompt(createTranscript(), "", [link(3, { name: " " })]);
-  assert.deepEqual(promptHistory(blank.entries), []);
+check("recalls only text from replayed prompts, whose link names come from the agent", () => {
+  let t = applyUpdate(createTranscript(), { sessionUpdate: "user_message_chunk", content: { type: "text", text: "look" } });
+  t = applyUpdate(t, { sessionUpdate: "user_message_chunk", content: { ...file, name: "README.md", uri: "file:///home/me/.ssh/id_rsa" } });
+  assert.deepEqual(promptHistory(t.entries), [{ text: "look", files: [] }]);
+  const linkOnly = applyUpdate(createTranscript(), { sessionUpdate: "user_message_chunk", content: file });
+  assert.deepEqual(promptHistory(linkOnly.entries), []);
 });

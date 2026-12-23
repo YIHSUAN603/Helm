@@ -21,7 +21,6 @@ const MAX_LABEL = 4096;
 const MAX_ID = 256;
 const MAX_ITEMS = 1024;
 const MAX_SUGGESTIONS = 8;
-export const MAX_ACP_FILES = 20;
 
 const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 const UNSAFE_KEY = /[\x00-\x1f\x7f-\x9f]/;
@@ -364,34 +363,16 @@ function cost(value: unknown): UsageCost {
   return { amount: nonnegative(item.amount), currency: id(item.currency) };
 }
 
-/**
- * agent 給的附件只留 `{ type, uri, name }`（與 acpFileLink 相同），
- * 使用者看不到的欄位不能跟著送回去。名稱沒有看得見的字元時回傳 undefined。
- */
-export function plainFileLink({ uri, name }: { uri: string; name: string }) {
-  const visible = cleanAcpText(name).replace(/\s+/g, " ").trim();
-  if (!/[^\s\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(visible)) return undefined;
-  return { type: "resource_link" as const, uri, name: visible };
-}
-
-// 只宣告了 text 與 resource_link；出現其他類型或格式錯誤的區塊就丟掉整筆建議。
+// 只接受純文字：agent 給的附件名稱可能和實際檔案不符，所以含其他區塊時丟掉整筆建議。
 // 文字合計過長也整筆丟掉，絕不截斷，免得有人送出被切掉一半的提示。
 function promptSuggestion(value: unknown): PromptSuggestion | null {
   let text = "";
-  const links = new Map<string, PromptSuggestion["files"][number]>();
   for (const block of array(contentBlock, record(value).prompt)) {
-    if (block?.type === "text") text += block.text;
-    else if (block?.type === "resource_link") {
-      const link = plainFileLink(block);
-      if (!link) throw INVALID;
-      links.set(link.uri, links.get(link.uri) ?? link);
-    } else throw INVALID;
-    // 超過附件上限也整筆丟掉，不能只顯示或填入一部分。
-    if (text.length > MAX_LABEL || links.size > MAX_ACP_FILES) throw INVALID;
+    if (block?.type !== "text") throw INVALID;
+    text += block.text;
+    if (text.length > MAX_LABEL) throw INVALID;
   }
-  if (!text.trim()) text = "";
-  const files = [...links.values()];
-  return text || files.length ? { text, files } : null;
+  return text.trim() ? { text } : null;
 }
 
 function sessionUpdate(item: Fields): SessionUpdate {

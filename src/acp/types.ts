@@ -78,7 +78,6 @@ export interface UsageCost {
 /** 預測的下一步提示（ACP unstable）。不持久化，也不進對話紀錄。 */
 export interface PromptSuggestion {
   text: string;
-  files: Extract<ContentBlock, { type: "resource_link" }>[];
 }
 
 export type SessionUpdate =

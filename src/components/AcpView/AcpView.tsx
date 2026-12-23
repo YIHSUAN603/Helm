@@ -8,7 +8,7 @@ import { promptHistory, type RecalledPrompt } from "../../acp/promptHistory";
 import { acpLauncherKey, matchesAcpLauncher, restoreAcpHistory } from "../../acp/conversation";
 import { cleanAcpText } from "../../acp/decode";
 import {
-  acpFileLink, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES, previewFileNames, type AcpFileLink,
+  acpFileLink, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES, type AcpFileLink,
 } from "../../acp/promptInput";
 import { contextLeftPercent } from "../../acp/transcript";
 import type { AvailableCommand, ConfigOption, SessionModeState } from "../../acp/types";
@@ -231,13 +231,6 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     ? matchAcpCommands(draft, view.transcript.availableCommands)
     : [];
   const suggestion = canSend && !draft && !files.length ? view.suggestions?.[0] : undefined;
-  // 檔名放在前面：長文字被裁掉時，仍看得出填入會附上檔案。
-  const ghostText = suggestion && [
-    suggestion.files.length > 0 && t("acp.suggestionFiles", {
-      count: suggestion.files.length, names: previewFileNames(suggestion.files),
-    }),
-    suggestion.text,
-  ].filter(Boolean).join("\n");
 
   // 程式填入的內容不展開斜線清單，否則方向鍵會被清單接走。
   const fillComposer = useCallback(({ text, files }: RecalledPrompt) => {
@@ -315,7 +308,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   function fillSuggestion() {
     if (!suggestion) return;
     browsing.current = null;
-    fillComposer(suggestion);
+    fillComposer({ text: suggestion.text, files: [] });
     input.current?.focus();
   }
 
@@ -620,7 +613,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   ref={input}
                   aria-label={t("acp.prompt", { agent: agentName })}
                   aria-controls={commands.length ? id + "-acp-commands" : undefined}
-                  placeholder={ghostText || t("acp.prompt", { agent: agentName })}
+                  placeholder={suggestion?.text ?? t("acp.prompt", { agent: agentName })}
                   disabled={!canSend}
                   value={draft}
                   rows={1}
