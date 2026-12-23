@@ -10,6 +10,7 @@ import { cleanAcpText } from "../../acp/decode";
 import { contextLeftPercent } from "../../acp/transcript";
 import { useT } from "../../i18n";
 import { useSettingsStore } from "../../store/settings";
+import { TerminalScope } from "./AcpTerminal";
 import { TranscriptEntries } from "./AcpTranscript";
 import { subscribeOnFrame } from "./subscribeOnFrame";
 import "./AcpSubagents.css";
@@ -157,8 +158,10 @@ function LoadedCard({ paneId, child }: { paneId: string; child: Subagent }) {
           <span aria-hidden="true">{entry.status === "completed" ? "✓" : entry.status === "in_progress" ? "›" : "○"}</span> {cleanAcpText(entry.content)}
         </li>)}
       </ul>}
-      <TranscriptEntries entries={entries} agentName={name} sessionId={paneId} showThoughts={showThoughts}
-        permissionToolCallId={permission} busy={isSubagentActive(child)} />
+      <TerminalScope value={child.id}>
+        <TranscriptEntries entries={entries} agentName={name} sessionId={paneId} showThoughts={showThoughts}
+          permissionToolCallId={permission} busy={isSubagentActive(child)} />
+      </TerminalScope>
       {!entries.length && <div className="acp-subagent-note">{t("acp.subagent.empty")}</div>}
     </div>}
   </div>;

@@ -46,6 +46,7 @@ import { TranscriptEntries } from "./AcpTranscript";
 import { SessionNotices } from "./AcpSessionEntries";
 import { SubagentBar } from "./AcpSubagents";
 import { subscribeOnFrame } from "./subscribeOnFrame";
+import { AcpTrafficControls, AcpTrafficDialog } from "./AcpTraffic";
 import "./AcpView.css";
 
 const statusSymbols = {
@@ -898,9 +899,11 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                 if (details) details.open = false;
                 run();
               }}>{t(label)}</button>)}
+            <AcpTrafficControls paneId={id} />
           </div>
         </details>
       </header>
+      <AcpTrafficDialog paneId={id} />
       <div className="acp-body">
         <div className="acp-history">
           {searching && <AcpSearch scroll={scroll} content={history} onClose={closeSearch}

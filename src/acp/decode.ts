@@ -1,6 +1,6 @@
 import type {
   AgentAuthMethod, AvailableCommand, ConfigOption, ContentBlock, InitializeResult, NewSessionResult,
-  PermissionRequest, PlanEntry, PromptResult, SessionModeState, SessionUpdate, SubagentWorkState,
+  PermissionRequest, PlanEntry, PromptResult, SessionModeState, SessionUpdate, SubagentWorkState, TerminalEvent,
   ToolCallContent, ToolCallUpdate, UsageCost,
 } from "./types.ts";
 import { MAX_IMAGE_BASE64 } from "./images.ts";
@@ -282,6 +282,36 @@ function location(value: unknown) {
   return { path: path(item.path), line: optional(count, item.line) };
 }
 
+const MAX_TERMINAL_DATA = 512 * 1024;
+
+// 終端機輸出保留控制碼：跳脫序列可能被切在兩個 chunk，由 TerminalBuffer 增量處理。
+// 格式不對的欄位只忽略該欄位，不讓整則工具更新失效。
+function terminalEvents(value: unknown): TerminalEvent[] {
+  const meta = read(record, value);
+  if (!meta) return [];
+  const events: TerminalEvent[] = [];
+  for (const [name, replace] of [["terminal_output", true], ["terminal_output_delta", false]] as const) {
+    const event = read((v) => {
+      const item = record(v);
+      if (typeof item.data !== "string") throw INVALID;
+      return { terminalId: id(item.terminal_id), data: item.data.slice(-MAX_TERMINAL_DATA), replace };
+    }, meta[name]);
+    if (event) events.push(event);
+  }
+  const exit = read((v) => {
+    const item = record(v);
+    return {
+      terminalId: id(item.terminal_id),
+      exit: {
+        code: read(integer, item.exit_code),
+        signal: typeof item.signal === "string" ? truncateDisplayText(cleanAcpText(item.signal), 64) : null,
+      },
+    };
+  }, meta.terminal_exit);
+  if (exit) events.push(exit);
+  return events;
+}
+
 function toolCall(item: Fields): ToolCallUpdate {
   const tool: ToolCallUpdate = { toolCallId: id(item.toolCallId) };
   const title = optional(label, item.title);
@@ -294,6 +324,8 @@ function toolCall(item: Fields): ToolCallUpdate {
   if (item.locations != null) tool.locations = validItems(location, item.locations);
   if (item.rawInput !== undefined) tool.rawInput = opaque(item.rawInput);
   if (item.rawOutput !== undefined) tool.rawOutput = opaque(item.rawOutput);
+  const terminal = terminalEvents(item._meta);
+  if (terminal.length) tool.terminal = terminal;
   return tool;
 }
 

@@ -30,6 +30,8 @@ import { isAcpClearCommand, isAcpSlashCommand, type AcpFileLink } from "./prompt
 import { AcpHistoryMissing, AcpStartupTimeout, classifyAcpStartupFailure, isAcpSessionMissing, type AcpStartupFailure } from "./startup";
 import { droppedOldest, supportsSessionHistory, type AcpSessionPage } from "./sessionList";
 import { cleanAcpText, truncateDisplayText } from "./decode";
+import { applyTerminalUpdate, dropPaneTerminals, paneTerminals, TerminalOutputStore } from "./terminalOutput";
+import { dropTraffic, recordTraffic } from "./traffic";
 import { deriveAcpAgentState, initialTurnState, reduceTurn, shouldMarkInterrupted, type TurnEvent } from "./stateMap";
 import {
   appendShellEntry, appendUserPrompt, applyUpdate, changedFilesFromTool, contextLeftPercent, createTranscript,
@@ -149,7 +151,7 @@ interface Controller {
   closing?: boolean;
   sessionId?: string;
   /** `historical`：session/load 回應之前，子 agent 的狀態與能力只是歷史。 */
-  replay?: { sessionId: string; transcript: Transcript; historical: boolean; truncated?: boolean };
+  replay?: { sessionId: string; transcript: Transcript; historical: boolean; truncated?: boolean; terminals: TerminalOutputStore };
   subagents: SubagentTracker;
   setupUpdates: { sessionId: string; update: SessionUpdate }[];
   key: string;
@@ -293,6 +295,9 @@ function persistConversation(controller: Controller): void {
 function updateSession(controller: Controller, update: SessionUpdate): void {
   const { id } = controller;
   if (update.sessionUpdate === "user_message_chunk" && controller.view.busy) return;
+  // 只有指令輸出的更新不碰對話紀錄，避免每個 chunk 重繪整份對話。
+  if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
+      applyTerminalUpdate(paneTerminals(id), controller.view.transcript.entries, update)) return;
   const transcript = attributeAcpEntries(applyUpdate(controller.view.transcript, update), controller.agent, controller.key, controller.revision);
   publish(controller, { transcript });
   const store = useSessionStore.getState();
@@ -356,7 +361,11 @@ function receiveUpdate(controller: Controller, sessionId: string, update: Sessio
     // 卡片放在宣告的位置；原本的已被裁掉、而它又開始工作時補一張。
     if (!parent || hasSubagentCard(parent, update.sessionId) || (!result.isNew && !result.active)) return;
   }
+  const isTool = update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update";
   if (!isRoot) {
+    // 工具與 terminal 的 id 只在各自的 session 內唯一，所以子 agent 的輸出另外標上範圍。
+    if (isTool && applyTerminalUpdate(replay?.terminals ?? paneTerminals(controller.id),
+      subagents.get(sessionId)?.transcript.entries ?? [], update, sessionId)) return;
     const tool = subagents.apply(sessionId, update, {
       rootCwd: controller.view.cwd, revision: controller.revision, historical: replay?.historical,
     });
@@ -366,6 +375,7 @@ function receiveUpdate(controller: Controller, sessionId: string, update: Sessio
   } else if (replay) {
     const previous = replay.transcript;
     replay.transcript = applyUpdate(previous, update);
+    if (isTool && update.terminal) replay.terminals.apply(update.terminal);
     replay.truncated ||= droppedOldest(previous.entries, replay.transcript.entries);
   } else {
     updateSession(controller, update);
@@ -541,6 +551,7 @@ async function launch(controller: Controller): Promise<void> {
       if (controllers.get(id) !== controller || controller.closing || controller.view.phase === "exited") return;
       switch (message.type) {
         case "line":
+          recordTraffic(id, "in", message.line);
           controller.client.receive(message.line);
           break;
         case "overflow":
@@ -577,6 +588,7 @@ async function launch(controller: Controller): Promise<void> {
     requiredReconnects.delete(id);
     const replay = controller.replay?.transcript;
     const replayTruncated = controller.replay?.truncated;
+    if (controller.replay) paneTerminals(id).adopt(controller.replay.terminals);
     controller.replay = undefined;
     let entries = controller.view.transcript.entries;
     // 只有原本沒有任何紀錄時，重播才是先前內容的唯一來源。
@@ -665,7 +677,9 @@ async function setupSession(controller: Controller, session: Session, cwd: strin
   if (agentCapabilities.sessionCapabilities?.resume) methods.push("session/resume");
   for (const method of methods) {
     if (!previous) break;
-    const replay = { sessionId: previous, transcript: createTranscript(), historical: method === "session/load" };
+    const replay = {
+      sessionId: previous, transcript: createTranscript(), historical: method === "session/load", terminals: new TerminalOutputStore(),
+    };
     controller.replay = replay;
     controller.subagents.reset(previous, true);
     try {
@@ -749,6 +763,7 @@ function startController(
   const client = new AcpClient(
     (line) => {
       if (controllers.get(id) !== controller || controller.closing) return;
+      recordTraffic(id, "out", line);
       void acpWrite(id, line).catch((error) => endProcess(controller, error));
     },
     {
@@ -1040,6 +1055,7 @@ export async function clearAcpConversation(id: string): Promise<boolean> {
       };
     }
     controller.turn = initialTurnState;
+    paneTerminals(id).clear();
     const store = useSessionStore.getState();
     store.setAcpSessionId(id, result.sessionId);
     store.resetAcpConversation(id, { ...EMPTY_CONVERSATION, activeKey: controller.key, revision: controller.revision });
@@ -1304,6 +1320,8 @@ function disposeController(controller: Controller): Promise<void> {
 export function stopAcp(id: string): void {
   requiredReconnects.delete(id);
   useAcpAutoApprove.getState().set(id, false);
+  dropPaneTerminals(id);
+  dropTraffic(id);
   const controller = controllers.get(id);
   if (!controller) return;
   controllers.delete(id);

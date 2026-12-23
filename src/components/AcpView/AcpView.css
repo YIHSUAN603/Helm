@@ -951,3 +951,12 @@
 @container (max-width: 300px) {
   .acp-header .acp-tps { display: none; }
 }
+
+.acp-terminal-output {
+  max-height: 240px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.acp-terminal-exit { color: var(--acp-dim); font-size: .85em; margin-block: 2px 6px; }
+.acp-terminal-exit[data-failed] { color: var(--c-red); }

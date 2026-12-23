@@ -76,6 +76,8 @@
 - **v2 已移除這些方法**（agent 自己處理 I/O，client 只負責顯示 `terminal_update`／`terminal_output_chunk`），現在投資等於之後要拆。
 - 和使用者在 PTY 裡直接跑 CLI 的信任模型相同。
 
+**顯示用終端機（已實作）**：`terminal: false` 不變，但在 `clientCapabilities._meta` 宣告 `terminal_output: true`、`terminal_output_delta: true`。轉接器因此把指令輸出放在 tool_call 的 `_meta.terminal_output`（整段取代）／`terminal_output_delta`（附加）／`terminal_exit { exit_code, signal }`，content 只剩 `{ type: "terminal" }`。兩家轉接器欄位一致。背景指令在工具呼叫完成後仍可能續送。輸出控制碼與上限處理見 `src/acp/terminalOutput.ts`。
+
 ### 2.4 `session/update`（Helm 會處理的變體）
 
 | `sessionUpdate` | 欄位 | Helm 的用途 |
