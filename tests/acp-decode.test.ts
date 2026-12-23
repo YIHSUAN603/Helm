@@ -199,3 +199,56 @@ check("keeps usable plan entries when priority or status grows new values", () =
     { content: "Last", priority: "low", status: "completed" },
   ] });
 });
+
+check("decodes prompt suggestions, dropping bad ones and keeping the rest", () => {
+  const text = (value: unknown) => ({ type: "text", text: value });
+  const link = { type: "resource_link", uri: "file:///a", name: "a" };
+  const decode = (suggestions: unknown) => update({ sessionUpdate: "prompt_suggestions_update", suggestions });
+  const decoded = decode([
+    { prompt: [text("Run\x1b[31m the\x00 tests"), link] },
+    null,
+    { prompt: "no" },
+    { prompt: [text("ok"), { type: "image", data: "x", mimeType: "image/png" }] },
+    { prompt: [text("ok"), text(3)] },
+    { prompt: [text("ok"), { type: "future" }] },
+    { prompt: [text("  \n\t")] },
+    { prompt: [] },
+    { prompt: [text("second")] },
+  ]);
+  assert.ok(decoded?.sessionUpdate === "prompt_suggestions_update");
+  assert.deepEqual(decoded.suggestions.map((item) => [item.text, item.files.map((f) => f.uri)]), [
+    ["Run the tests", ["file:///a"]], ["second", []],
+  ]);
+  const bounded = decode(Array.from({ length: 20 }, () => ({ prompt: [text("x".repeat(4096))] })));
+  assert.ok(bounded?.sessionUpdate === "prompt_suggestions_update");
+  assert.equal(bounded.suggestions.length, 8);
+  assert.equal(bounded.suggestions[0].text.length, 4096);
+  const combined = decode([
+    { prompt: [text("x".repeat(4097))] },
+    { prompt: [text("x".repeat(4000)), text("y".repeat(97))] },
+    { prompt: [text("x".repeat(4097)), link] },
+    { prompt: [text(" "), text("\n\t")] },
+    { prompt: [text(" "), text("\n"), link] },
+    { prompt: [text("  "), text("kept")] },
+  ]);
+  assert.ok(combined?.sessionUpdate === "prompt_suggestions_update");
+  assert.deepEqual(combined.suggestions.map((item) => [item.text, item.files.length]), [["", 1], ["  kept", 0]]);
+  assert.deepEqual(decode([]), { sessionUpdate: "prompt_suggestions_update", suggestions: [] });
+  for (const invalid of [undefined, null, {}, "x"]) assert.equal(decode(invalid), null);
+});
+
+check("reduces suggested links to visible fields, deduplicates and caps them", () => {
+  const link = (n: number | string, extra: object = {}) =>
+    ({ type: "resource_link", uri: `file:///${n}`, name: `f${n}`, ...extra });
+  const hidden = { title: "t", description: "d", mimeType: "text/plain", size: 1, annotations: {}, _meta: { x: 1 } };
+  const decoded = update({ sessionUpdate: "prompt_suggestions_update", suggestions: [
+    { prompt: [link(1, hidden), link(1, { name: "again" })] },
+    { prompt: [{ type: "text", text: "blank name" }, link(2, { name: " \u200b\x00\u202e " })] },
+    { prompt: Array.from({ length: 21 }, (_, i) => link(i)) },
+    { prompt: Array.from({ length: 40 }, (_, i) => link(i % 20)) },
+  ] });
+  assert.ok(decoded?.sessionUpdate === "prompt_suggestions_update");
+  assert.equal(decoded.suggestions.length, 2);
+  assert.deepEqual(decoded.suggestions[0].files, [{ type: "resource_link", uri: "file:///1", name: "f1" }]);
+  assert.equal(decoded.suggestions[1].files.length, 20);
+});

@@ -2,11 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { KeyboardEvent } from "react";
 import {
   authenticateAcp, cancelAcpTurn, getAcpHandoff, getAcpView, selectAcpPermission, sendAcpPrompt,
-  setAcpSessionConfig, setAcpSessionMode, startAcp, subscribeAcp, switchAcpAgent,
+  setAcpSessionConfig, setAcpSessionMode, startAcp, subscribeAcp, switchAcpAgent, takeAcpRestore,
 } from "../../acp/runtime";
+import { promptHistory, type RecalledPrompt } from "../../acp/promptHistory";
 import { acpLauncherKey, matchesAcpLauncher, restoreAcpHistory } from "../../acp/conversation";
 import { cleanAcpText } from "../../acp/decode";
-import { acpFileLink, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES, type AcpFileLink } from "../../acp/promptInput";
+import {
+  acpFileLink, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES, previewFileNames, type AcpFileLink,
+} from "../../acp/promptInput";
 import { contextLeftPercent } from "../../acp/transcript";
 import type { AvailableCommand, ConfigOption, SessionModeState } from "../../acp/types";
 import { getProfile, listLaunchers } from "../../agents/registry";
@@ -173,6 +176,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const [fileError, setFileError] = useState(false);
   const [commandIndex, setCommandIndex] = useState(0);
   const [dismissedCommands, setDismissedCommands] = useState<string>();
+  const [caretRequest, setCaretRequest] = useState(0);
+  // 開始瀏覽時取快照，之後新增的對話紀錄不會讓位置跑掉。
+  const browsing = useRef<{ prompts: RecalledPrompt[]; index: number; stash: RecalledPrompt }>(null);
   const picking = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -224,6 +230,44 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const commands = canSend && draft !== dismissedCommands && draft !== "/model"
     ? matchAcpCommands(draft, view.transcript.availableCommands)
     : [];
+  const suggestion = canSend && !draft && !files.length ? view.suggestions?.[0] : undefined;
+  // 檔名放在前面：長文字被裁掉時，仍看得出填入會附上檔案。
+  const ghostText = suggestion && [
+    suggestion.files.length > 0 && t("acp.suggestionFiles", {
+      count: suggestion.files.length, names: previewFileNames(suggestion.files),
+    }),
+    suggestion.text,
+  ].filter(Boolean).join("\n");
+
+  // 程式填入的內容不展開斜線清單，否則方向鍵會被清單接走。
+  const fillComposer = useCallback(({ text, files }: RecalledPrompt) => {
+    setDraft(text);
+    setFiles(files.slice(0, MAX_ACP_FILES));
+    setFileError(files.length > MAX_ACP_FILES);
+    setCommandIndex(0);
+    setDismissedCommands(text);
+    setCaretRequest((request) => request + 1);
+  }, []);
+
+  useLayoutEffect(() => {
+    const element = input.current;
+    // WebKit 對沒有焦點的欄位設定選取範圍，可能把焦點搶過去。
+    if (!caretRequest || !element || document.activeElement !== element) return;
+    element.setSelectionRange(element.value.length, element.value.length);
+    element.scrollTop = element.scrollHeight;
+  }, [caretRequest]);
+
+  useEffect(() => {
+    if (!view.restore) return;
+    // 在回呼裡才取用：被取消的 frame 會把提示留給下一次執行。
+    const frame = requestAnimationFrame(() => {
+      const restored = takeAcpRestore(id);
+      if (!restored || draft || files.length) return;
+      browsing.current = null;
+      fillComposer(restored);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [id, view.restore, draft, files.length, fillComposer]);
 
   useEffect(() => {
     if (!restored) startAcp(id);
@@ -268,7 +312,36 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     else if (view.busy) cancel.current?.focus();
   }, [active, canSend, view.busy]);
 
+  function fillSuggestion() {
+    if (!suggestion) return;
+    browsing.current = null;
+    fillComposer(suggestion);
+    input.current?.focus();
+  }
+
+  /** 像 shell 一樣叫回歷史。回傳 false 代表把按鍵交給 textarea。 */
+  function browseHistory(element: HTMLTextAreaElement, older: boolean): boolean {
+    if (element.selectionStart !== element.selectionEnd) return false;
+    const caret = element.selectionStart;
+    const edge = older ? element.value.slice(0, caret) : element.value.slice(caret);
+    if (edge.includes("\n")) return false;
+    let state = browsing.current;
+    if (!state) {
+      if (!older) return false;
+      const prompts = promptHistory(entries);
+      if (!prompts.length) return false;
+      state = { prompts, index: prompts.length, stash: { text: draft, files } };
+    }
+    const index = state.index + (older ? -1 : 1);
+    if (index < 0) return true;
+    const prompt = state.prompts[index];
+    browsing.current = prompt ? { ...state, index } : null;
+    fillComposer(prompt ?? state.stash);
+    return true;
+  }
+
   function completeCommand(command: AvailableCommand) {
+    browsing.current = null;
     setDraft("/" + command.name + " ");
     setCommandIndex(0);
     input.current?.focus();
@@ -283,7 +356,12 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
       const links = paths.map(acpFileLink).filter((file) => file !== undefined);
       const combined = [...new Map([...files, ...links].map((file) => [file.uri, file])).values()];
       if (paths.length !== links.length || combined.length > MAX_ACP_FILES) setFileError(true);
-      setFiles(combined.slice(0, MAX_ACP_FILES));
+      const next = combined.slice(0, MAX_ACP_FILES);
+      // 取消選檔或重選同樣的檔案，不應結束歷史瀏覽而丟掉暫存的草稿。
+      if (next.length !== files.length || next.some((file, index) => file.uri !== files[index].uri)) {
+        browsing.current = null;
+        setFiles(next);
+      }
       if (draft.trim() === "@") setDraft("");
     } catch {
       setFileError(true);
@@ -295,6 +373,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
 
   function submit() {
     if (!draft.trim() && !files.length) return;
+    browsing.current = null;
     if (draft.trim() === "@") {
       void addFiles();
       return;
@@ -321,7 +400,8 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+    // WebKit 只能從 keyCode 229 看出這個按鍵用來結束輸入法組字。
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return;
     if (event.target === input.current && commands.length) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -338,6 +418,19 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
       if (event.key === "Enter" && !event.shiftKey && ("/" + selected.name !== draft || selected.input)) {
         event.preventDefault();
         completeCommand(selected);
+        return;
+      }
+    }
+    if (input.current && event.target === input.current &&
+        !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (suggestion && (event.key === "Tab" || event.key === "ArrowRight")) {
+        event.preventDefault();
+        fillSuggestion();
+        return;
+      }
+      if ((event.key === "ArrowUp" || event.key === "ArrowDown") &&
+          browseHistory(input.current, event.key === "ArrowUp")) {
+        event.preventDefault();
         return;
       }
     }
@@ -512,7 +605,10 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
               {files.length > 0 && <ul className="acp-attachments" aria-label={t("acp.attachments")}>
                 {files.map((file) => <li key={file.uri}>
                   <span title={file.uri}>{file.name}</span>
-                  {canSend && <button type="button" onClick={() => setFiles((previous) => previous.filter(({ uri }) => uri !== file.uri))}
+                  {canSend && <button type="button" onClick={() => {
+                    browsing.current = null;
+                    setFiles((previous) => previous.filter(({ uri }) => uri !== file.uri));
+                  }}
                     aria-label={t("acp.removeAttachment", { file: file.name })}>×</button>}
                 </li>)}
               </ul>}
@@ -524,24 +620,29 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   ref={input}
                   aria-label={t("acp.prompt", { agent: agentName })}
                   aria-controls={commands.length ? id + "-acp-commands" : undefined}
-                  placeholder={t("acp.prompt", { agent: agentName })}
+                  placeholder={ghostText || t("acp.prompt", { agent: agentName })}
                   disabled={!canSend}
                   value={draft}
                   rows={1}
                   onChange={(event) => {
+                    browsing.current = null;
                     setDraft(event.target.value);
                     setCommandIndex(0);
                     setDismissedCommands(undefined);
                   }}
                 />
+                {/* 兩顆按鈕分開給 key：沿用同一個節點時，取消的點擊會變成送出表單。 */}
                 {view.busy ? <button
+                  key="cancel"
                   ref={cancel}
                   className="acp-cancel"
                   data-acp-focus={view.permission ? undefined : ""}
                   type="button"
                   onClick={() => cancelAcpTurn(id)}
                 ><span aria-hidden="true">■</span> {t("acp.cancel")}</button> :
-                  <button className="acp-primary acp-send" type="submit" disabled={!canSend || view.configPending || (!draft.trim() && !files.length)}
+                  <button key="send" className="acp-primary acp-send" type="submit" disabled={!canSend || view.configPending || (!draft.trim() && !files.length)}
+                    // 連點兩下「取消」的第二下不能把剛放回的提示送出去。
+                    onClick={(event) => { if (event.detail > 1) event.preventDefault(); }}
                     aria-label={t("acp.send")} title={t("acp.send")}>
                     <span aria-hidden="true">↵</span>
                   </button>}
@@ -551,6 +652,10 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                 {(model || effort || mode) && <button className="acp-model" type="button" onClick={() => setShowModelPicker((shown) => !shown)}
                   disabled={view.configPending} aria-expanded={showModelPicker} aria-label={t("acp.modelPicker")}>
                   {[[model, effort].filter(Boolean).join(" "), mode].filter(Boolean).join(" · ")}
+                </button>}
+                {suggestion && <button type="button" onClick={fillSuggestion}
+                  title={t("acp.fillSuggestion")} aria-label={t("acp.fillSuggestion")}>
+                  {t("acp.fillSuggestionShort")}
                 </button>}
               </div>}
               <div className="acp-compose-footer">

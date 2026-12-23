@@ -75,7 +75,14 @@ export interface UsageCost {
   currency: string;
 }
 
+/** 預測的下一步提示（ACP unstable）。不持久化，也不進對話紀錄。 */
+export interface PromptSuggestion {
+  text: string;
+  files: Extract<ContentBlock, { type: "resource_link" }>[];
+}
+
 export type SessionUpdate =
+  | { sessionUpdate: "prompt_suggestions_update"; suggestions: PromptSuggestion[] }
   | { sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk"; content: ContentBlock; messageId?: string }
   | ({ sessionUpdate: "tool_call" } & ToolCall)
   | ({ sessionUpdate: "tool_call_update" } & ToolCallUpdate)

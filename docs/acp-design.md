@@ -63,13 +63,15 @@
 | A→C | `session/update` | notification，見 §2.4 |
 | A→C | `session/request_permission` | 見 §2.5 |
 
-### 2.3 Client 能力：v1 刻意全部不宣告
+### 2.3 Client 能力：v1 刻意不宣告代理操作
 
 `fs.readTextFile`、`fs.writeTextFile`、`terminal` 宣告後，agent 會改由 Helm 代讀寫檔、代開終端機。不宣告的理由：
 
 - **安全面最小**：Helm 不必替 agent 做路徑檢查、不必執行它要求的指令——規格明說 client 必須自己驗證路徑與指令，不能因為 agent 問過權限就跳過。不宣告就沒有這整塊攻擊面。
 - **v2 已移除這些方法**（agent 自己處理 I/O，client 只負責顯示 `terminal_update`／`terminal_output_chunk`），現在投資等於之後要拆。
 - 和使用者在 PTY 裡直接跑 CLI 的信任模型相同。
+
+唯一選擇性宣告的是 ACP 的不穩定（unstable）能力 `clientCapabilities.session.promptSuggestions: {}`，只在「建議下一步提示」設定開啟時（預設開啟）送出；`{}` 代表只接受 `text` 與 `resource_link` 區塊。它不讓 agent 代為執行任何東西，但 adapter 每回合會多用一次模型請求。Helm 不偽裝成其他 client，也不讀取 `_meta.promptSuggestions`。
 
 ### 2.4 `session/update`（Helm 會處理的變體）
 
@@ -83,6 +85,7 @@
 | `current_mode_update`／`config_option_update` | | 代理程式設定選單的模型、推理強度與權限模式 |
 | `usage_update` | `used`、`size`、`cost?: { amount, currency }` | 工具列 context 與費用 |
 | `session_info_update` | | 標題（受 `titleLocked` 約束） |
+| `prompt_suggestions_update`（unstable） | `suggestions[] { prompt: ContentBlock[] }` | 輸入框的建議提示（§5.5）。整份取代，`[]` 代表撤回 |
 
 `kind` 列舉：`read`、`edit`、`delete`、`move`、`search`、`execute`、`think`、`fetch`、`switch_mode`、`other`。`content` 類型：`content`、`diff { path, oldText | null, newText }`、`terminal { terminalId }`。
 
@@ -222,6 +225,9 @@ acp?: {
 - 輸入框以 Enter 送出、Shift+Enter 換行。一輪進行中時停用輸入框。`/` 補全只列出 agent 宣告的指令。`@` 開啟原生檔案選擇器，所選檔案以 `resource_link` 送出。
 - 處理中的一輪可用 `Esc`（輸入框為空時）或 `Ctrl+C`（沒有選取文字時）送出 `session/cancel`。
 - 點選輸入框旁的設定或輸入 `/model`，可變更 adapter 提供的模型、推理強度和權限模式。只支援舊版 `modes` 的 adapter 使用 `session/set_mode`。
+- **提示歷史**：游標在第一行時按 `↑` 叫回較早的提示，在最後一行時按 `↓` 往回走，走過最新一筆後還原原本的草稿與附件。來源是對話紀錄的使用者訊息（含封存與還原的紀錄），不另外保存；連續重複的合併，內容被截斷的略過。還原的紀錄只有附件檔名，所以只叫回文字。
+- **取消後放回輸入框**：使用者取消且 `stopReason` 為 `cancelled` 時，剛送出的文字與附件放回空的輸入框（已有內容則不覆蓋），只放回一次。controller 保留送出時的原文，不從清理、截短過的對話紀錄取回。
+- **建議提示**：`suggestions` 缺少或不是陣列時整則更新無效；單一建議格式錯誤、含不支援的區塊、合併後的文字只有空白或超過 4096 字時只丟該筆（絕不截斷；只有空白但附 `resource_link` 時仍有效，文字視為空），文字會清除控制序列，最多保留 8 筆。這條連線在 `initialize` 時未開啟設定的話，一律忽略此更新。建議與叫回的歷史裡，來自 agent 的 `resource_link` 只保留 `type`、`uri`、`name`，並以 `uri` 去重；名稱沒有看得見的字元時，建議整筆丟掉，歷史只丟該檔案。不同檔案超過 20 個的建議整筆丟掉。建議附檔案時，提示文字前面會列出檔案數與截短的檔名。輸入框與附件皆空時，第一筆以提示文字（placeholder）顯示，按 `Tab`、`→` 或「填入」放進輸入框，絕不自動送出。更新可能早於或晚於 `session/prompt` 的回應，所以回合結束時不清除；送出提示與行程結束時清除。不持久化、不進對話紀錄，重播時忽略。
 - **鍵盤分層**：`isTextEntry` 將帶有 `data-agent-input` 的 ACP 輸入框視為終端輸入區，保留 `Ctrl+A` 前綴。一般文字欄位維持原生編輯快捷鍵。
 
 ## 6. 對話切換、持久化與重啟

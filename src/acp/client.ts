@@ -64,12 +64,14 @@ export class AcpClient {
     this.clientInfo = options?.clientInfo ?? { name: "helm", version: "0.0.0" };
   }
 
-  async initialize() {
+  async initialize(options?: { promptSuggestions?: boolean }) {
     const result = await this.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        // ACP unstable。`{}` 代表只接受 text 與 resource_link 區塊。
+        ...(options?.promptSuggestions && { session: { promptSuggestions: {} } }),
       },
       clientInfo: this.clientInfo,
     }, decodeInitializeResult);

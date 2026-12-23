@@ -2,7 +2,17 @@ import { cleanAcpText } from "./decode.ts";
 import type { AvailableCommand, ContentBlock } from "./types.ts";
 
 export type AcpFileLink = Extract<ContentBlock, { type: "resource_link" }>;
-export const MAX_ACP_FILES = 20;
+export { MAX_ACP_FILES } from "./decode.ts";
+
+const PREVIEW_NAMES_MAX = 60;
+
+/** 建議提示的淡色文字只放得下短短一段檔名。 */
+export function previewFileNames(files: readonly AcpFileLink[]): string {
+  const names = Array.from(files.map((file) => file.name).join(", "));
+  return names.length > PREVIEW_NAMES_MAX
+    ? names.slice(0, PREVIEW_NAMES_MAX - 1).join("") + "…"
+    : names.join("");
+}
 
 export function acpFileLink(path: string): AcpFileLink | undefined {
   // Backslashes are literal characters in Unix filenames.

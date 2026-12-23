@@ -98,7 +98,10 @@ below.
    Install `claude-agent-acp` or `codex-acp`, respectively, and make sure the
    adapter is on your `PATH`. Press `Enter` to send a message and
   `Shift+Enter` for a new line. Terminal search and dropping files to insert
-  a path are available in shell panes.
+   a path are available in shell panes. In ACP panes, `↑` / `↓` recall earlier
+   prompts, cancelling a turn puts its prompt back in the input, and adapters
+   that support prompt suggestions show one you can fill in with `Tab`
+   (turn it off in Settings).
 4. When an agent asks for approval, Helm shows the approval panel. ACP panes
    also show the options provided by the adapter in the conversation.
 
@@ -407,6 +410,14 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | `Ctrl+/` | Sends 0x1F, so <C-/> works in nvim and friends |
 | `Ctrl+C` | Copies when there is a selection, otherwise interrupts |
 | `Ctrl+A` | Arms the prefix; in a text field it stays select-all |
+
+### ACP conversation
+
+| Key | Action |
+| --- | --- |
+| `↑ · ↓` | Recall earlier prompts (from the first or last line of the input) |
+| `Tab · →` | Fill in the suggested prompt when the input is empty |
+| `Esc · Ctrl+C` | Cancel the turn and put its prompt back in the input |
 
 <!-- shortcuts:end -->
 
