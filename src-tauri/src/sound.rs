@@ -26,7 +26,9 @@ pub fn check_sound_ext(path: &std::path::Path) -> Result<(), String> {
 /// 純函式：檔案大小是否在上限內。
 pub fn check_sound_size(len: u64) -> Result<(), String> {
     if len > MAX_SOUND_BYTES {
-        Err(format!("sound file too large: {len} bytes (max {MAX_SOUND_BYTES})"))
+        Err(format!(
+            "sound file too large: {len} bytes (max {MAX_SOUND_BYTES})"
+        ))
     } else {
         Ok(())
     }

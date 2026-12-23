@@ -180,7 +180,12 @@ pub(crate) struct Integrations {
 
 /// `utility` = 指定了 program（LazyGit 等工具程式）；`hooks`／`ctl` 是前端的選項；
 /// `hook_port` 為 0 代表 hook server 沒起來（沒有 listener，token 給了也沒用）。
-pub(crate) fn plan_integrations(utility: bool, hooks: bool, ctl: bool, hook_port: u16) -> Integrations {
+pub(crate) fn plan_integrations(
+    utility: bool,
+    hooks: bool,
+    ctl: bool,
+    hook_port: u16,
+) -> Integrations {
     let served = hook_port > 0;
     let session_id = !utility && hooks;
     let hook_token = session_id && served;

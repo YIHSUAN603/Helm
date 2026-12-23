@@ -810,7 +810,7 @@ fn to_repo_relative(root: &Path, abs: &Path) -> Option<String> {
     let path = rel.to_string_lossy();
     #[cfg(windows)]
     let path = path.replace('\\', "/");
-    Some(path.into())
+    Some(path)
 }
 
 fn git_output_path(output: &str) -> &str {
@@ -1972,7 +1972,7 @@ mod tests {
 
     #[test]
     fn review_numstat_reads_binary_rows_and_honors_the_cap() {
-        let rows = b"1\t2\tsrc/a b.ts\0-\t-\timg.png\03\t0\tc\0";
+        let rows = b"1\t2\tsrc/a b.ts\0-\t-\timg.png\x003\t0\tc\0";
         let (files, more) = parse_numstat(rows, 10).unwrap();
         assert!(!more);
         assert_eq!(files[0].path, "src/a b.ts");
