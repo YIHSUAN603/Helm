@@ -5,6 +5,7 @@ import { listLaunchers } from "../../agents/registry";
 import { newSession } from "../../commands/actions";
 import { useT } from "../../i18n";
 import { openExternalUrl } from "../../ipc/opener";
+import { useUiStore } from "../../store/ui";
 import { SidebarMenu } from "./SidebarMenu";
 
 export function NewSessionButton({ workspaceId }: { workspaceId: string }) {
@@ -32,7 +33,12 @@ export function NewSessionButton({ workspaceId }: { workspaceId: string }) {
         triggerRef={launcherTrigger}
         triggerClass="sidebar-session-launchers"
         menuClass="sidebar-launcher-menu"
+        // worktree 放在 ACP 之前：開啟時的預設焦點仍是第一個 launcher，End 仍到 ACP。
         items={[...terminals, {
+          id: "worktree",
+          label: t("worktree.menu"),
+          onSelect: () => useUiStore.getState().setWorktreeWorkspaceId(workspaceId),
+        }, {
           id: "acp",
           label: "ACP",
           backLabel: t("acp.backToLaunchers"),

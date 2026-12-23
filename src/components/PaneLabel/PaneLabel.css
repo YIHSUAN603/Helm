@@ -33,6 +33,14 @@
   white-space: nowrap;
 }
 
+/* 分支名可能很長：讓它先收縮，窄窗格時不把操作按鈕擠出去。 */
+.pane-badge-worktree {
+  flex: 0 1 auto;
+  min-width: 3ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pane-badge-zoom {
   border: none;
   cursor: pointer;

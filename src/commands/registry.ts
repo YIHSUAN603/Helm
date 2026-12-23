@@ -252,6 +252,13 @@ function staticCommands(): Command[] {
       run: () => newSession(),
     },
     {
+      id: "session:new-worktree",
+      title: t("command.newWorktreeSession"),
+      category: t("category.session"),
+      keywords: "new session git worktree branch parallel 平行 分支",
+      run: () => useUiStore.getState().setWorktreeWorkspaceId(focusedWorkspaceId(useSessionStore.getState())),
+    },
+    {
       id: "session:next",
       title: t("command.nextSession"),
       category: t("category.session"),

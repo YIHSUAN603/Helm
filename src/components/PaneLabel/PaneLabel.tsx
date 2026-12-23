@@ -94,6 +94,12 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
           {t("pane.restored")}
         </span>
       )}
+      {session.worktreeBranch && (
+        <span className="pane-badge pane-badge-worktree"
+          title={t("pane.worktreeHint", { branch: session.worktreeBranch, path: session.cwd ?? "" })}>
+          {"⑂ " + session.worktreeBranch}
+        </span>
+      )}
       {/* 放大中要一直看得到（否則會以為其他 pane 被關掉了），點一下還原。 */}
       {zoomed && (
         <button

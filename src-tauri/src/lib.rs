@@ -360,6 +360,8 @@ pub fn run() {
             git::git_review_diff,
             git::git_changed_files,
             git::git_worktrees,
+            git::git_worktree_check,
+            git::git_worktree_add,
             git::git_switch_branch,
             git::git_track_branch,
             git::git_fetch,

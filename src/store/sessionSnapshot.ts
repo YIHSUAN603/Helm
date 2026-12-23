@@ -149,6 +149,7 @@ function toSession(s: SnapshotSession, launchCommand: string | undefined): Sessi
     goal: s.goal,
     tasks: s.tasks,
     note: s.note,
+    worktreeBranch: s.worktreeBranch,
     briefPinned: s.briefPinned,
     pinned: s.pinned,
     // 只還原開關與高度：抽屜原本是開的，掛載時就開一條全新的 shell。

@@ -84,6 +84,9 @@ export interface Session {
   // agent 的任務清單（TaskCreate / TaskUpdate / TodoWrite / update_plan）→ 提醒卡
   // 的「進度」。和 goal 同一側：重啟後仍想知道上次做到哪。
   tasks?: readonly BriefTask[];
+  // cwd 是「在新的 git worktree 中開啟」建立的工作樹時，建立當下的分支名。
+  // durable：寫進快照，pane 標題列據此標示。
+  worktreeBranch?: string;
   // 使用者自己寫給這個 session 的備註（提醒卡上編輯）。durable，會寫進快照。
   note?: string;
   // 提醒卡釘選：卡片收起時仍在 pane 右上角留一行摘要。durable。
@@ -133,7 +136,7 @@ interface SessionState {
     cwd?: string,
     startup?: { env?: Record<string, string>; command?: string },
     // activate: false = 不搶 active（helm-ctl 預設不切走使用者正在看的畫面）。
-    options?: { activate?: boolean },
+    options?: { activate?: boolean; worktreeBranch?: string },
   ) => string;
   closeSession: (id: string) => void;
   /**
@@ -390,6 +393,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       createdAt: Date.now(),
       workspaceId: workspaceId ?? resolveFocusedWorkspace(sessions, activeId, emptyWorkspaceId),
       cwd,
+      worktreeBranch: options?.worktreeBranch,
       env: startup?.env,
       agentId: profileId,
       agentRunning: acp !== undefined || profileId !== null,

@@ -68,6 +68,8 @@ interface UiState {
   /** Workspace whose startup-recipe dialog is open; null when closed.
    *  Modal, so at most one — same shape as the rename ids above. */
   recipeWorkspaceId: string | null;
+  /** 「在新的 git worktree 中開啟」對話框的目標 workspace；null = 關閉。 */
+  worktreeWorkspaceId: string | null;
   /** Session whose pane is showing the find bar; null when no pane is searching.
    *  Per-pane rather than global: the bar searches only its own terminal. */
   searchSessionId: string | null;
@@ -93,6 +95,7 @@ interface UiState {
   setSidebarPendingAction: (action: SidebarPendingAction | null) => void;
   setRecipeWorkspaceId: (id: string | null) => void;
   setSearchSessionId: (id: string | null) => void;
+  setWorktreeWorkspaceId: (id: string | null) => void;
   setTimelineSessionId: (id: string | null) => void;
   setHistorySessionId: (id: string | null) => void;
   requestAcpJump: (sessionId: string, index: number) => void;
@@ -119,6 +122,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   sidebarPendingAction: null,
   recipeWorkspaceId: null,
   searchSessionId: null,
+  worktreeWorkspaceId: null,
   timelineSessionId: null,
   historySessionId: null,
   acpJump: null,
@@ -139,6 +143,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   setSidebarPendingAction: (action) => set({ sidebarPendingAction: action }),
   setRecipeWorkspaceId: (id) => set({ recipeWorkspaceId: id }),
   setSearchSessionId: (id) => set({ searchSessionId: id }),
+  setWorktreeWorkspaceId: (id) => set({ worktreeWorkspaceId: id }),
   setTimelineSessionId: (id) => set({ timelineSessionId: id }),
   setHistorySessionId: (id) => set({ historySessionId: id }),
   requestAcpJump: (sessionId, index) => set({ acpJump: { sessionId, index, seq: (get().acpJump?.seq ?? 0) + 1 } }),
