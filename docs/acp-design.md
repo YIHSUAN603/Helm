@@ -63,11 +63,11 @@
 | A→C | `session/update` | notification，見 §2.4 |
 | A→C | `session/request_permission` | 見 §2.5 |
 | A→C | `elicitation/create`、`elicitation/complete` | 向使用者提問，見 §2.6 |
-| A→C | `$/cancel_request` | 目前只處理 `elicitation/create`：回 `-32800` 並收掉表單 |
+| A→C | `$/cancel_request` | `elicitation/create` 回 `-32800` 並收掉表單；`session/request_permission` 回 `cancelled` 並收掉審批 |
 
 ### 2.3 Client 能力：v1 刻意全部不宣告
 
-（例外：`session.configOptions.boolean: {}` 只表示能顯示布林開關，不開放任何代理操作，所以有宣告。設定布林值時送 `{ sessionId, configId, type: "boolean", value }`。）
+（例外：`session.configOptions.boolean: {}` 只表示能顯示布林開關，不開放任何代理操作，所以有宣告。設定布林值時送 `{ sessionId, configId, type: "boolean", value }`。`subagents`、`session.compaction`、`session.notices` 也只關係到顯示，所以有宣告，見 §2.7。）
 
 `fs.readTextFile`、`fs.writeTextFile`、`terminal` 宣告後，agent 會改由 Helm 代讀寫檔、代開終端機。不宣告的理由：
 
@@ -87,8 +87,9 @@
 | `current_mode_update`／`config_option_update` | | 代理程式設定選單的模型、推理強度與權限模式 |
 | `usage_update` | `used`、`size`、`cost?: { amount, currency }` | 工具列 context 與費用 |
 | `session_info_update` | | 標題（受 `titleLocked` 約束） |
+| `subagent_update`、`session_message(_chunk)`、`compaction_update`、`compaction_summary_chunk`、`notice` | | 見 §2.7 |
 
-`kind` 列舉：`read`、`edit`、`delete`、`move`、`search`、`execute`、`think`、`fetch`、`switch_mode`、`other`。`content` 類型：`content`、`diff { path, oldText | null, newText }`、`terminal { terminalId }`。
+`kind` 列舉：`read`、`edit`、`delete`、`move`、`search`、`execute`、`think`、`fetch`、`switch_mode`、`other`。`content` 類型：`content`、`diff { path, oldText | null, newText }`、`terminal { terminalId }`、`session { sessionId }`（只連到子 agent 的卡片，不代表它的狀態）。
 
 ### 2.5 `session/request_permission`
 
@@ -106,6 +107,22 @@
 - **阻塞與非同步**：預設視為阻塞型，session 進入 `waiting`（kind `question`）。Codex 的 `_meta.codex.delivery: "async"` 不阻塞：只發一次提醒，回合結束或取消後仍可作答，回答後可能在沒有 `session/prompt` 的情況下繼續串流。
 - **收尾**：`session/cancel` 與回合結束取消該回合的阻塞型提問；`/clear` 取消舊工作階段的全部提問；行程結束、切換 agent、關閉時直接丟棄。閒置時收到的阻塞型提問照常顯示。
 - **不是審批**：自動核准、全部核准、ApprovalPanel 與 helm-ctl 的 `approve`／`reject` 都不會代答，`send` 回 `invalid_state`。唯一入口是 `respondAcpElicitation`。
+
+### 2.7 子 agent、context 壓縮與即時通知
+
+**子 agent**（`subagents.ts` 的 `SubagentTracker`）。宣告 `subagents: {}` 後，Claude 轉接器會把 Agent／Task 工具換成 child session。
+
+- **登記**：`subagent_update` 外層的 `sessionId` 是親代。只有主 session 或已登記的 child 能宣告新的 child；換親代、成環、深度超過 16 都拒收。沒登記的 session，更新丟棄、權限請求回 `cancelled`、提問拒絕。
+- **狀態**：`session/load` 回應之前的 state 與 capabilities 是歷史，不當成現況。行程結束後，沒結束的 child 顯示「狀態不明」，不推測結果。
+- **不影響主 session**：child 的 usage、plan、標題只留在它自己的紀錄；燈號仍依主回合。例外：變更檔案計入 session（相對路徑以 child 的 cwd 解析，重播不計）、任何更新都算停滯偵測的心跳、審批與提問會讓 session 進入 `waiting`。
+- **審批**：和主 session 同一套規則，標題帶來源（動作在前、來源在後）。child 的請求不隨主回合結束而取消；child 回報 `idle` + `cancelled` 時才收掉。有 child 時，主 session 在回合外的權限請求也會受理（它可能正在處理背景 child 的結果）。
+- **取消**：`session/cancel` 只送給宣告了 `capabilities.cancel` 的 child。`/clear` 會取消能取消的 child。
+- **上限**：256 個 child、每個 100 筆與約 8 MB、全部約 32 MB。超量先清最久沒動靜的已停止者；全部都在執行時拒收新的。
+- **不寫進歷史**：重新載入時由 `session/load` 的重播，依相鄰訊息把卡片放回原位（`placeReplayedSubagents`）。
+
+**context 壓縮**：以 `compactionId` 更新同一列，位置是第一次出現的地方；summary 可展開。行程結束時還沒完成的顯示狀態不明。
+
+**即時通知**（`notices.ts`）：顯示在輸入框上方，不進對話、通知中心與桌面通知，也不改變狀態。最多 4 則，相同內容合併計數；`info` 在看得見時 12 秒後收起，其他由使用者關閉。
 
 ## 3. 可用的 agent（2026-12 查證）
 
@@ -325,7 +342,7 @@ acp?: {
 | P0 | Claude Code／Codex launcher、ACP 對話與取消、權限審批、用量、提醒卡、變更檔案、啟動規格快照、helm-ctl `new --prompt`／`send` | ACP agent 可接收 prompt，並由 ApprovalPanel 回覆明確的選項 |
 | 已補上的介面功能 | Markdown 回覆、`/model` 模型與推理強度選單 | adapter 提供選項時，可從 ACP 窗格切換模型和推理強度 |
 | P1 | 檔案拖放、helm-ctl `cancel` | 可拖入檔案並從 helm-ctl 取消回合 |
-| P2 | `send --wait --reply`（§7.3）、子 agent 顯示（`subagent_update`）、v2 opt-in | 主控可取得 worker 的結構化結果 |
+| P2 | `send --wait --reply`（§7.3）、v2 opt-in | 主控可取得 worker 的結構化結果 |
 
 測試策略：
 
@@ -391,6 +408,7 @@ acpStderr(id: string): Promise<string>
 | `decode.ts` | 一行文字 → 型別化的 JSON-RPC 訊息或拒收原因；`session/update` 各變體的驗證 |
 | `client.ts` | `AcpClient`：與傳輸無關（建構時給 `send(line)`），`receive(line)` 餵入收到的行；提供 `initialize`／`newSession`／`prompt`／`cancel`，以 handler 回報 `session/update` 與 `session/request_permission`；`dispose()` 讓所有等待中的 request 失敗 |
 | `elicitation.ts`、`elicitationRequests.ts`、`elicitationQueue.ts` | 提問的解碼與表單／URL 驗證、JSON-RPC 請求的收尾（每個請求只回一次）、等待回答的清單（§2.6） |
+| `subagents.ts`、`notices.ts` | 子 agent 的登記、紀錄與上限，即時通知清單（§2.7） |
 | `stateMap.ts` | turn 狀態的 reducer 與 → `AgentState` 的推導（§5.1） |
 | `transcript.ts` | 對話紀錄的 reducer（chunk 合併、tool call upsert）、最後回覆、plan → `BriefTask[]`、diff → `ChangedFile[]` |
 

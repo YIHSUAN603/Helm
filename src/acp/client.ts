@@ -2,7 +2,7 @@ import {
   decodeAuthenticateResult, decodeConfigResult, decodeInitializeResult, decodeLine, decodeModeResult,
   decodeNewSessionResult, decodeReconnectResult, decodePermissionRequest, decodePromptResult, decodeSessionUpdate,
 } from "./decode.ts";
-import { decodeElicitationComplete } from "./elicitation.ts";
+import { decodeCancelledRequestId, decodeElicitationComplete } from "./elicitation.ts";
 import { ElicitationRequests, type ElicitationHandler } from "./elicitationRequests.ts";
 import type { AcpMcpServer } from "./mcp.ts";
 import type { RpcId } from "./decode.ts";
@@ -76,7 +76,8 @@ export class AcpClient {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
-        session: { configOptions: { boolean: {} } },
+        session: { configOptions: { boolean: {} }, compaction: {}, notices: {} },
+        subagents: {},
         ...this.elicitations.capability,
       },
       clientInfo: this.clientInfo,
@@ -100,8 +101,10 @@ export class AcpClient {
     sessionId: string,
     cwd: string,
     mcpServers: readonly AcpMcpServer[],
+    /** 收到成功回應的當下同步呼叫：session/load 以回應為界，之前的更新是歷史、之後才是現況。 */
+    onResponse?: () => void,
   ) {
-    const result = await this.request(method, { sessionId, cwd, mcpServers }, decodeReconnectResult);
+    const result = await this.request(method, { sessionId, cwd, mcpServers }, decodeReconnectResult, undefined, onResponse);
     return { ...result, sessionId };
   }
 
@@ -122,6 +125,11 @@ export class AcpClient {
   cancel(sessionId: string): void {
     if (this.disposed) return;
     this.sendReply({ method: "session/cancel", params: { sessionId } });
+    this.withdraw(sessionId);
+  }
+
+  /** 以「已取消」回覆這個 session 待處理的請求，不送 session/cancel（工作已經停了）。 */
+  withdraw(sessionId: string): void {
     for (const [id, pending] of [...this.permissions]) {
       if (pending.request.sessionId !== sessionId) continue;
       this.finishPermission(id, pending, CANCELLED);
@@ -164,6 +172,7 @@ export class AcpClient {
         }
         if (message.method === "$/cancel_request") {
           this.elicitations.cancelRequest(message.params);
+          this.cancelPermission(message.params);
           return;
         }
         if (message.method !== "session/update") return;
@@ -221,12 +230,13 @@ export class AcpClient {
 
   private async request<T>(
     method: string, params: object, decode: (value: unknown) => T | null, timeoutMs?: number,
+    onResponse?: () => void,
   ): Promise<T> {
     if (this.disposed) throw this.disposed;
     const id = this.nextId++;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const result = await new Promise<unknown>((resolve, reject) => {
-      this.outgoing.set(id, { resolve, reject });
+      this.outgoing.set(id, { resolve: (value) => { onResponse?.(); resolve(value); }, reject });
       if (timeoutMs !== undefined) {
         timer = setTimeout(() => this.takeOutgoing(id)?.reject(new Error(`${method} timed out`)), timeoutMs);
       }
@@ -255,6 +265,15 @@ export class AcpClient {
       // A handler failure must release the agent's pending request.
     }
     this.finishPermission(id, pending, outcome);
+  }
+
+  /** agent 撤回審批請求（例如子 agent 已停止）。 */
+  private cancelPermission(params: unknown): void {
+    const id = decodeCancelledRequestId(params);
+    const pending = id === null ? undefined : this.permissions.get(id);
+    if (id === null || !pending) return;
+    this.finishPermission(id, pending, CANCELLED);
+    pending.controller.abort();
   }
 
   private finishPermission(id: RpcId, pending: PendingPermission, outcome: PermissionOutcome): void {

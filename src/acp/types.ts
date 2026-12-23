@@ -13,7 +13,9 @@ export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed";
 export type ToolCallContent =
   | { type: "content"; content: ContentBlock }
   | { type: "diff"; path: string; oldText: string | null; newText: string }
-  | { type: "terminal"; terminalId: string };
+  | { type: "terminal"; terminalId: string }
+  /** 這個工具呼叫操作的 session（通常是子 agent）；只供顯示，不代表擁有關係或狀態。 */
+  | { type: "session"; sessionId: string };
 
 export interface ToolCallLocation {
   path: string;
@@ -75,7 +77,33 @@ export interface UsageCost {
   currency: string;
 }
 
+/** 子 agent 的前景工作狀態；`state` 與 `stopReason` 是開放列舉，未知值原樣保留。 */
+export interface SubagentWorkState {
+  state: string;
+  stopReason?: string;
+  error?: string;
+}
+
+/** 除了 sessionId 都是 patch：省略＝不變、null＝清除。 */
+export interface SubagentUpdate {
+  sessionId: string;
+  title?: string | null;
+  description?: string | null;
+  capabilities?: { cancel: boolean } | null;
+  state?: SubagentWorkState | null;
+  cwd?: string | null;
+}
+
 export type SessionUpdate =
+  | ({ sessionUpdate: "subagent_update" } & SubagentUpdate)
+  | {
+    sessionUpdate: "session_message"; messageId: string;
+    senderSessionId?: string | null; recipientSessionId?: string | null; content?: ContentBlock[] | null;
+  }
+  | { sessionUpdate: "session_message_chunk"; messageId: string; content: ContentBlock }
+  | { sessionUpdate: "compaction_update"; compactionId: string; status: string; summary?: ContentBlock[] | null; error?: string | null }
+  | { sessionUpdate: "compaction_summary_chunk"; compactionId: string; content: ContentBlock }
+  | { sessionUpdate: "notice"; severity: string; title: string; description?: string }
   | { sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk"; content: ContentBlock; messageId?: string }
   | ({ sessionUpdate: "tool_call" } & ToolCall)
   | ({ sessionUpdate: "tool_call_update" } & ToolCallUpdate)

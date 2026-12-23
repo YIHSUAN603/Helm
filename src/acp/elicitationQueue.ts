@@ -9,6 +9,8 @@ const MAX_OPENED = 4;
 export interface ElicitationView {
   id: string;
   request: ElicitationRequest;
+  /** 提問的子 agent（顯示用文字）；主 session 的提問沒有。 */
+  from?: string;
 }
 
 export interface OpenedElicitation {
@@ -25,9 +27,9 @@ interface Pending {
 }
 
 /** session 進入 waiting 時的提示文字（通知、側欄、提醒卡共用）。 */
-export function elicitationPrompt(request: ElicitationRequest): string {
+export function elicitationPrompt(request: ElicitationRequest, from?: string): string {
   const first = request.mode === "url" ? elicitationUrlParts(request.url).host : request.fields[0]?.title;
-  return truncateDisplayText(request.message.trim() || first || "?", 480);
+  return truncateDisplayText([from, request.message.trim() || first || "?"].filter(Boolean).join("\n"), 480);
 }
 
 export class ElicitationQueue {
@@ -45,12 +47,12 @@ export class ElicitationQueue {
     return this.views.find(({ request }) => request.blocking);
   }
 
-  ask(request: ElicitationRequest, signal: AbortSignal, inTurn: boolean): Promise<ElicitationResponse> {
+  ask(request: ElicitationRequest, signal: AbortSignal, inTurn: boolean, from?: string): Promise<ElicitationResponse> {
     if (signal.aborted) return Promise.resolve({ action: "cancel" });
     return new Promise((resolve) => {
       const abort = () => pending.finish({ action: "cancel" });
       const pending: Pending = {
-        view: { id: crypto.randomUUID(), request },
+        view: { id: crypto.randomUUID(), request, ...(from && { from }) },
         inTurn,
         finish: (response) => {
           signal.removeEventListener("abort", abort);
