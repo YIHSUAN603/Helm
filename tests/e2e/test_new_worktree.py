@@ -160,6 +160,21 @@ def main():
                 close["x"] + close["width"] <= pane["x"] + pane["width"] + 0.5, f"{pane} {close}")
         page.set_viewport_size({"width": 1400, "height": 900})
 
+        # 分割：沿用 worktree 與分支標示；一般 session 仍用 Space 的資料夾。
+        def split_active():
+            return page.evaluate("""async () => {
+              const { useSessionStore } = await import('/src/store/sessions.ts');
+              const { splitActivePane } = await import('/src/commands/actions.ts');
+              const before = useSessionStore.getState().activeId;
+              splitActivePane('row');
+              const { sessions, activeId } = useSessionStore.getState();
+              const { cwd, worktreeBranch } = sessions.find((s) => s.id === activeId);
+              return [activeId !== before, cwd, worktreeBranch ?? null]; }""")
+        r.eq("splitting a worktree pane stays in the worktree", split_active(),
+             [True, "C:/code/repo-登入", "feature/login"])
+        rows.first.click()
+        r.eq("splitting an ordinary pane uses the space folder", split_active(), [True, "C:/code/repo", None])
+
         # 命令面板入口。
         page.keyboard.press("Control+Shift+P")
         page.get_by_role("textbox", name="搜尋命令").fill("worktree 中新增")

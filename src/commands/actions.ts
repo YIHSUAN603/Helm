@@ -235,12 +235,14 @@ export function splitPane(
   const newId = store.createSession(
     launcher,
     session.workspaceId,
-    folderForWorkspace(session.workspaceId),
+    // Helm 建立的 worktree 要沿用：回到 Space 資料夾的話，使用者會以為還在 worktree、
+    // 實際改到主工作樹。
+    (session.worktreeBranch && session.cwd) || folderForWorkspace(session.workspaceId),
     // 只套 env、不跑 recipe command：分割是「在旁邊多開一個 shell」，使用者沒有
     // 要求重跑 workspace 的啟動指令（理由見 startupForWorkspace）。helm-ctl split
     // 也走這裡。
     startupForWorkspace(session.workspaceId, false),
-    { activate: options.focus !== false },
+    { activate: options.focus !== false, worktreeBranch: session.worktreeBranch },
   );
   layout.splitPane(session.id, dir, newId);
   return newId;
