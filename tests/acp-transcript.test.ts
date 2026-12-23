@@ -153,7 +153,7 @@ check("preserves diff paths and create markers after the preview block cap", () 
   })));
 });
 
-check("discarded images and resource blobs leave the tool diff preview budget available", () => {
+check("retained images and discarded resource blobs leave the tool diff preview budget available", () => {
   const oversized = "A".repeat(TRANSCRIPT_TEXT_CAP + 1);
   const diff = { type: "diff", path: "/file", oldText: "before", newText: "after" } as const;
   const entry = applyUpdate(createTranscript(), {
@@ -165,7 +165,10 @@ check("discarded images and resource blobs leave the tool diff preview budget av
     ],
   }).entries[0];
   assert.ok(entry.kind === "tool");
-  assert.deepEqual(entry.tool.content, [diff]);
+  // 圖片有自己的預算（見 acp-images.test.ts），不因文字上限被丟掉。
+  assert.deepEqual(entry.tool.content, [
+    { type: "content", content: { type: "image", data: oversized, mimeType: "image/png" } }, diff,
+  ]);
 });
 
 check("separates reply text from distinct agent entries around tools", () => {

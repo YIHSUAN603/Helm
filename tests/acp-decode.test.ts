@@ -3,6 +3,7 @@ import { test as check } from "node:test";
 import {
   decodeConfigResult, decodeInitializeResult, decodeLine, decodeNewSessionResult, decodePermissionRequest, decodeSessionUpdate,
 } from "../src/acp/decode.ts";
+import { MAX_IMAGE_BASE64 } from "../src/acp/images.ts";
 
 const update = (item: unknown) => decodeSessionUpdate({ sessionId: "session", update: item })?.update ?? null;
 
@@ -145,7 +146,7 @@ check("preserves completion, file info and permission requests beside invalid co
   const tool = {
     toolCallId: "x", status: "completed",
     content: [
-      { type: "content", content: { type: "image", data: "A".repeat(1024 ** 2 + 1), mimeType: "image/png" } },
+      { type: "content", content: { type: "image", data: "A".repeat(MAX_IMAGE_BASE64 + 1), mimeType: "image/png" } },
       { type: "content", content: { type: "resource", resource: { uri: "file:///a", blob: "A".repeat(1024 ** 2 + 1) } } },
       { type: "content", content: { type: "resource_link", uri: "x".repeat(4097), name: "large" } },
       { ...validDiff, path: "x".repeat(4097) },

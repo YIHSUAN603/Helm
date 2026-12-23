@@ -5,6 +5,7 @@ import { groupTranscript, summarizeToolGroup, toolGroupMustOpen, type ToolGroupI
 import type { ContentBlock, ToolCall } from "../../acp/types";
 import { useT } from "../../i18n";
 import { useUiStore } from "../../store/ui";
+import { AcpImageView } from "./AcpImageView";
 
 const AcpMarkdown = lazy(() => import("./AcpMarkdown"));
 
@@ -64,6 +65,7 @@ function ToolEntry({ tool, sessionId, author }: { tool: Readonly<ToolCall>; sess
         <pre className="acp-after">{cleanAcpText(item.newText)}</pre>
       </div>;
     }
+    if (item.type === "content" && item.content.type === "image") return <AcpImageView key={index} block={item.content} />;
     const text = item.type === "content" && blockText(item.content);
     return text && <pre key={index}>{cleanAcpText(text)}</pre>;
   });
@@ -190,6 +192,7 @@ const Entry = memo(function Entry({ entry, index, agentName, startsReply, sessio
       {isUser ? <div className="acp-plain">{cleanAcpText(entry.text)}</div> : <MessageText text={entry.text} />}
       {entry.fileNames?.map((name, index) => <pre key={"archived-file-" + index}>{name}</pre>)}
       {entry.attachments.map((block, index) => {
+        if (block.type === "image") return <AcpImageView key={index} block={block} />;
         const text = blockText(block);
         return text && <pre key={index}>{cleanAcpText(text)}</pre>;
       })}

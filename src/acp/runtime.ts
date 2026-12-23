@@ -22,6 +22,7 @@ import { selectWorkspaceMcp, type AcpMcpServer } from "./mcp";
 import {
   nextRecentModel, parseRecentModels, pushRecent, queueReleaseAfterTurn, type QueueHoldReason, type ShellRun, type TurnOutcome,
 } from "./composer";
+import { attachmentNames, imageBlock, promptTooLarge, type AcpImage } from "./images";
 import { isAcpClearCommand, isAcpSlashCommand, type AcpFileLink } from "./promptInput";
 import { AcpStartupTimeout, classifyAcpStartupFailure, isAcpSessionMissing, type AcpStartupFailure } from "./startup";
 import { cleanAcpText, truncateDisplayText } from "./decode";
@@ -63,6 +64,8 @@ export interface AcpPromptPayload {
    * 能還原成 chip；`@path` 提及與行範圍仍在 text 裡，重新送出時會再解析。
    */
   restore?: { files: readonly AcpFileLink[]; shellRuns: readonly ShellRun[] };
+  /** 貼上的圖片；送在所有其他區塊之後。 */
+  images?: readonly AcpImage[];
 }
 
 /**
@@ -85,6 +88,8 @@ interface AcpViewState {
   queued?: QueuedPrompt;
   /** 轉接器的 promptCapabilities.embeddedContext：可以直接送 embedded resource。 */
   embeddedContext?: boolean;
+  /** 轉接器的 promptCapabilities.image：可以送圖片。 */
+  imagePrompt?: boolean;
   canRetry?: boolean;
   canSwitchBack?: boolean;
   connection?: "new" | "reconnected" | "replaced";
@@ -138,6 +143,7 @@ interface Controller {
   /** Set while /clear waits for session/new, so the new session's early updates are buffered. */
   clearing?: boolean;
   embeddedContext?: boolean;
+  imagePrompt?: boolean;
   /** 本輪被要求取消（cancelAcpTurn 設定、prompt-sent 重設）：有些 adapter 取消後仍回 end_turn。 */
   cancelRequested?: boolean;
 }
@@ -423,7 +429,8 @@ async function launch(controller: Controller): Promise<void> {
     }
     controller.setupUpdates = [];
     const connection = reconnected ? "reconnected" : session.acp.sessionId ? "replaced" : "new";
-    publish(controller, { phase: "ready", transcript, connection, embeddedContext: controller.embeddedContext });
+    publish(controller, { phase: "ready", transcript, connection, embeddedContext: controller.embeddedContext,
+      imagePrompt: controller.imagePrompt });
     persistConversation(controller);
     const model = modelOption(transcript.configOptions);
     if (model) recordRecentModel(controller.key, model.currentValue);
@@ -438,6 +445,7 @@ async function setupSession(controller: Controller, session: Session, cwd: strin
   const { agentCapabilities, authMethods } = await controller.client.initialize();
   controller.authMethods = authMethods;
   controller.embeddedContext = agentCapabilities.promptCapabilities?.embeddedContext === true;
+  controller.imagePrompt = agentCapabilities.promptCapabilities?.image === true;
   if (controller.loginMethodId) {
     controller.loginInProgress = true;
     if (authMethods.some(({ id }) => id === controller.loginMethodId)) {
@@ -603,7 +611,7 @@ export async function switchAcpAgent(id: string, launcher?: AgentLauncher): Prom
   startController(id, controller?.view.transcript.entries, returnTarget);
 }
 
-export type AcpSendResult = { ok: true } | { ok: false; reason: "not_ready" | "busy" | "exited" | "handoff_changed" };
+export type AcpSendResult = { ok: true } | { ok: false; reason: "not_ready" | "busy" | "exited" | "handoff_changed" | "image_unsupported" | "too_large" };
 
 export async function setAcpSessionConfig(
   id: string,
@@ -683,6 +691,7 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   files?: readonly AcpFileLink[];
   context?: readonly ContentBlock[];
   labels?: readonly string[];
+  images?: readonly AcpImage[];
 }): AcpSendResult {
   const controller = controllers.get(id);
   if (controller?.view.phase === "exited") return { ok: false, reason: "exited" };
@@ -698,17 +707,20 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   const files = options?.files ?? [];
   const context = options?.context ?? [];
   const labels = options?.labels ?? [];
+  const images = (options?.images ?? []).map(imageBlock);
+  if (images.length && !controller.view.imagePrompt) return { ok: false, reason: "image_unsupported" };
   const blocks: ContentBlock[] = [];
   if (handoff) blocks.push({ type: "text", text: handoff });
-  if (text.trim() || (files.length === 0 && context.length === 0)) blocks.push({ type: "text", text });
-  blocks.push(...context, ...files);
+  if (text.trim() || (files.length === 0 && context.length === 0 && images.length === 0)) blocks.push({ type: "text", text });
+  blocks.push(...context, ...files, ...images);
+  if (images.length && promptTooLarge(blocks)) return { ok: false, reason: "too_large" };
   controller.revision += 1;
   const transcript = attributeAcpEntries(
-    appendUserPrompt(controller.view.transcript, cleanAcpText(text), files, labels), controller.agent, controller.key, controller.revision,
+    appendUserPrompt(controller.view.transcript, cleanAcpText(text), [...files, ...images], labels), controller.agent, controller.key, controller.revision,
   );
   publish(controller, { transcript });
   persistConversation(controller);
-  const summary = text.trim() ? text : [...labels, ...files.map((file) => file.name)].join(", ");
+  const summary = text.trim() ? text : [...labels, ...attachmentNames([...files, ...images])].join(", ");
   store.setGoal(id, cleanAcpText(summary), Date.now());
   controller.cancelRequested = false;
   const turnStartedAt = Date.now();
@@ -836,7 +848,7 @@ function settleQueue(controller: Controller, outcome: TurnOutcome): void {
 function flushQueue(controller: Controller, force = false): void {
   const queued = controller.view.queued;
   if (!queued || (queued.held && !force) || controllers.get(controller.id) !== controller || !canSendNow(controller)) return;
-  if (isAcpClearCommand(queued.text) && !queued.files.length && !queued.context.length) {
+  if (isAcpClearCommand(queued.text) && !queued.files.length && !queued.context.length && !queued.images?.length) {
     // /clear 是非同步的，期間 finally 會再觸發 flush；先移出排隊格，失敗再放回（標成 held）。
     publish(controller, { queued: undefined });
     void clearAcpConversation(controller.id).then((cleared) => {
@@ -847,7 +859,7 @@ function flushQueue(controller: Controller, force = false): void {
     return;
   }
   const result = sendAcpPrompt(controller.id, queued.text, {
-    files: queued.files, context: queued.context, labels: queued.labels,
+    files: queued.files, context: queued.context, labels: queued.labels, images: queued.images,
   });
   if (controller.view.queued !== queued) return;
   if (result.ok) publish(controller, { queued: undefined });
