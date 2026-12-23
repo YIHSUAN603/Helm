@@ -73,6 +73,8 @@ interface UiState {
   searchSessionId: string | null;
   /** 時間軸（跳到送過的訊息）要列出的 ACP session；null = 關閉。 */
   timelineSessionId: string | null;
+  /** 歷史對話清單的來源 ACP session（用它的連線列出對話）；null = 關閉。 */
+  historySessionId: string | null;
   /** 時間軸選中的訊息：AcpView 看到新的 seq 就捲過去並短暫高亮。 */
   acpJump: { sessionId: string; index: number; seq: number } | null;
   toggleFiles: () => void;
@@ -92,6 +94,7 @@ interface UiState {
   setRecipeWorkspaceId: (id: string | null) => void;
   setSearchSessionId: (id: string | null) => void;
   setTimelineSessionId: (id: string | null) => void;
+  setHistorySessionId: (id: string | null) => void;
   requestAcpJump: (sessionId: string, index: number) => void;
   openDiff: (target: DiffTarget) => void;
   closeDiff: () => void;
@@ -117,6 +120,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   recipeWorkspaceId: null,
   searchSessionId: null,
   timelineSessionId: null,
+  historySessionId: null,
   acpJump: null,
   toggleFiles: () => set({ filesOpen: !get().filesOpen }),
   setFilesOpen: (v) => set({ filesOpen: v }),
@@ -136,6 +140,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   setRecipeWorkspaceId: (id) => set({ recipeWorkspaceId: id }),
   setSearchSessionId: (id) => set({ searchSessionId: id }),
   setTimelineSessionId: (id) => set({ timelineSessionId: id }),
+  setHistorySessionId: (id) => set({ historySessionId: id }),
   requestAcpJump: (sessionId, index) => set({ acpJump: { sessionId, index, seq: (get().acpJump?.seq ?? 0) + 1 } }),
   openDiff: (target) => set({ diffTarget: target }),
   closeDiff: () => set({ diffTarget: null }),

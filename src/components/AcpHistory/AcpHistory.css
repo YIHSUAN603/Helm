@@ -1,0 +1,89 @@
+.acp-history-overlay { position: fixed; inset: 0; z-index: 100; }
+.acp-history-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.25); }
+.acp-history-card {
+  position: absolute;
+  top: max(16px, 8%);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(640px, 94vw);
+  max-height: min(78vh, 640px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar-bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  font-size: 13px;
+  overflow: hidden;
+}
+.acp-history-card :focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.acp-history-header, .acp-history-tools, .acp-history-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.acp-history-header { border-bottom: 1px solid var(--border); }
+.acp-history-header h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acp-history-tools { flex-wrap: wrap; }
+.acp-history-tools input[type="search"] {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--app-bg);
+  color: var(--fg);
+  font: inherit;
+}
+.acp-history-tools label { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.acp-history-card button {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.acp-history-card button:disabled { opacity: .55; cursor: default; }
+.acp-history-body { flex: 1; min-height: 60px; overflow-y: auto; }
+.acp-history-message { margin: 0; padding: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.acp-history-message[role="alert"] { color: var(--fg); }
+.acp-history-message button { margin-inline-start: 8px; }
+.acp-history-list { margin: 0; padding: 0 4px 4px; list-style: none; }
+.acp-history-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 10px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  /* 最多一千列：畫面外的列不排版。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 45px;
+}
+.acp-history-list li[data-selected] { background: color-mix(in srgb, var(--fg) 12%, transparent); }
+.acp-history-name, .acp-history-cwd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acp-history-time, .acp-history-cwd, .acp-history-badge { color: var(--muted); font-size: 12px; }
+.acp-history-time { font-variant-numeric: tabular-nums; }
+/* 路徑太長時保留尾端（專案名稱）。 */
+.acp-history-cwd { direction: rtl; text-align: left; }
+.acp-history-badge { color: var(--accent); }
+.acp-history-footer { flex-wrap: wrap; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+.acp-history-footer > :first-child { flex: 1; }
+@media (forced-colors: active) {
+  .acp-history-list li[data-selected] { outline: 2px solid Highlight; outline-offset: -2px; }
+}

@@ -2,13 +2,21 @@ import { AcpRequestError } from "./client.ts";
 import type { AgentAuthMethod } from "./types.ts";
 
 export type AcpStartupFailure =
-  | { kind: "missingAdapter" | "timeout" | "other" }
+  | { kind: "missingAdapter" | "timeout" | "historyMissing" | "other" }
   | { kind: "authRequired"; authMethods?: readonly AgentAuthMethod[]; loginCommand?: string };
 
 export class AcpStartupTimeout extends Error {
   constructor() {
     super("ACP startup timed out");
     this.name = "AcpStartupTimeout";
+  }
+}
+
+/** 使用者從歷史清單選的對話接不上：不改開新對話，啟動直接失敗。 */
+export class AcpHistoryMissing extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "AcpHistoryMissing";
   }
 }
 
@@ -37,6 +45,7 @@ export function classifyAcpStartupFailure({
   if (typeof error === "object" && error !== null && "kind" in error && error.kind === "commandNotFound") {
     return { kind: "missingAdapter" };
   }
+  if (error instanceof AcpHistoryMissing) return { kind: "historyMissing" };
   if (error instanceof AcpStartupTimeout) return { kind: "timeout" };
   if ((error instanceof AcpRequestError && error.code === -32000) || loginInProgress ||
       /authenticat|unauthori[sz]ed|not logged in|sign in|login required/i.test(details)) {

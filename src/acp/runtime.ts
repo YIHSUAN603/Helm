@@ -27,7 +27,8 @@ import {
 } from "./composer";
 import { attachmentNames, imageBlock, promptTooLarge, type AcpImage } from "./images";
 import { isAcpClearCommand, isAcpSlashCommand, type AcpFileLink } from "./promptInput";
-import { AcpStartupTimeout, classifyAcpStartupFailure, isAcpSessionMissing, type AcpStartupFailure } from "./startup";
+import { AcpHistoryMissing, AcpStartupTimeout, classifyAcpStartupFailure, isAcpSessionMissing, type AcpStartupFailure } from "./startup";
+import { droppedOldest, supportsSessionHistory, type AcpSessionPage } from "./sessionList";
 import { cleanAcpText, truncateDisplayText } from "./decode";
 import { deriveAcpAgentState, initialTurnState, reduceTurn, shouldMarkInterrupted, type TurnEvent } from "./stateMap";
 import {
@@ -93,6 +94,10 @@ interface AcpViewState {
   embeddedContext?: boolean;
   /** 轉接器的 promptCapabilities.image：可以送圖片。 */
   imagePrompt?: boolean;
+  /** 轉接器能列出並接續既有對話（sessionCapabilities.list，加上 loadSession 或 resume）。 */
+  sessionHistory?: boolean;
+  /** 接續時先前內容不完整：重播超過 TRANSCRIPT_ENTRY_CAP，或轉接器沒有重播。 */
+  replayGap?: "truncated" | "missing";
   canRetry?: boolean;
   canSwitchBack?: boolean;
   connection?: "new" | "reconnected" | "replaced";
@@ -133,7 +138,7 @@ interface Controller {
   cleanup?: Promise<void>;
   closing?: boolean;
   sessionId?: string;
-  replay?: { sessionId: string; transcript: Transcript };
+  replay?: { sessionId: string; transcript: Transcript; truncated?: boolean };
   setupUpdates: { sessionId: string; update: SessionUpdate }[];
   key: string;
   agent: string;
@@ -150,6 +155,7 @@ interface Controller {
   clearing?: boolean;
   embeddedContext?: boolean;
   imagePrompt?: boolean;
+  sessionHistory?: boolean;
   /** 本輪被要求取消（cancelAcpTurn 設定、prompt-sent 重設）：有些 adapter 取消後仍回 end_turn。 */
   cancelRequested?: boolean;
   elicitations: ElicitationQueue;
@@ -162,6 +168,11 @@ interface Controller {
 const blank: AcpViewState = { phase: "idle", busy: false, transcript: createTranscript(), notices: [] };
 const controllers = new Map<string, Controller>();
 const listeners = new Map<string, Set<() => void>>();
+/**
+ * 從歷史清單開啟、還沒接上過的 Helm session → 必須接上的 ACP sessionId。這時對話不存在就失敗，
+ * 不像還原那樣改開新對話（標題是舊對話的，使用者會以為接上了）。接上一次後移除。
+ */
+const requiredReconnects = new Map<string, string>();
 const CANCELLED = { outcome: "cancelled" } as const;
 const STARTUP_TIMEOUT_MS = 30_000;
 const REGISTRY_STARTUP_TIMEOUT_MS = 120_000;
@@ -463,9 +474,14 @@ async function launch(controller: Controller): Promise<void> {
     if (controllers.get(id) !== controller || controller.closing || getAcpView(id).phase === "exited") return;
     controller.sessionId = result.sessionId;
     useSessionStore.getState().setAcpSessionId(id, result.sessionId);
+    requiredReconnects.delete(id);
     const replay = controller.replay?.transcript;
+    const replayTruncated = controller.replay?.truncated;
     controller.replay = undefined;
     let entries = controller.view.transcript.entries;
+    // 只有原本沒有任何紀錄時，重播才是先前內容的唯一來源。
+    const replayGap = !reconnected || entries.length ? undefined
+      : !replay?.entries.length ? "missing" : replayTruncated ? "truncated" : undefined;
     const recovered = replay && reconcileAcpReplay(entries, replay.entries, controller.key);
     if (recovered?.confirmedRevision !== undefined) {
       // Replay can confirm the user's prompt without proving that a handoff was included.
@@ -495,7 +511,7 @@ async function launch(controller: Controller): Promise<void> {
     controller.setupUpdates = [];
     const connection = reconnected ? "reconnected" : session.acp.sessionId ? "replaced" : "new";
     publish(controller, { phase: "ready", transcript, connection, embeddedContext: controller.embeddedContext,
-      imagePrompt: controller.imagePrompt });
+      imagePrompt: controller.imagePrompt, sessionHistory: controller.sessionHistory, replayGap });
     controller.elicitations.keepSession(result.sessionId);
     persistConversation(controller);
     const model = modelOption(transcript.configOptions);
@@ -513,6 +529,7 @@ async function setupSession(controller: Controller, session: Session, cwd: strin
   controller.authMethods = authMethods;
   controller.embeddedContext = agentCapabilities.promptCapabilities?.embeddedContext === true;
   controller.imagePrompt = agentCapabilities.promptCapabilities?.image === true;
+  controller.sessionHistory = supportsSessionHistory(agentCapabilities);
   if (controller.loginMethodId) {
     controller.loginInProgress = true;
     if (authMethods.some(({ id }) => id === controller.loginMethodId)) {
@@ -534,6 +551,7 @@ async function setupSession(controller: Controller, session: Session, cwd: strin
   controller.mcpServers = supported;
 
   const previous = session.acp?.sessionId;
+  const required = previous !== undefined && requiredReconnects.get(controller.id) === previous;
   const methods: ("session/load" | "session/resume")[] = [];
   if (agentCapabilities.loadSession) methods.push("session/load");
   if (agentCapabilities.sessionCapabilities?.resume) methods.push("session/resume");
@@ -549,9 +567,11 @@ async function setupSession(controller: Controller, session: Session, cwd: strin
       if (!(error instanceof AcpRequestError)) throw error;
       if (error.code === -32601) continue;
       if (!isAcpSessionMissing(error, previous)) throw error;
+      if (required) throw new AcpHistoryMissing(error.message);
       break;
     }
   }
+  if (required) throw new AcpHistoryMissing("The agent does not support loading or resuming sessions");
   if (previous) {
     controller.seenRevision = 0;
     controller.localRevision = 0;
@@ -564,7 +584,21 @@ async function setupSession(controller: Controller, session: Session, cwd: strin
   }
 }
 
-function currentLauncherKey(session: Session): string {
+/** 這個 Helm session 必須接上指定的 ACP 對話（從歷史清單開啟時，在加入 store 之前呼叫）。 */
+export function requireAcpReconnect(id: string, sessionId: string): void {
+  requiredReconnects.set(id, sessionId);
+}
+
+/** 以這個窗格既有的連線列出 agent 端的對話；不另外啟動行程。 */
+export function listAcpSessions(id: string, params: { cwd?: string; cursor?: string }): Promise<AcpSessionPage> {
+  const controller = controllers.get(id);
+  if (controller?.view.phase !== "ready" || !controller.sessionHistory) {
+    return Promise.reject(new Error("ACP session list is not available"));
+  }
+  return controller.client.listSessions(params);
+}
+
+export function currentLauncherKey(session: Session): string {
   if (session.acpConversation?.activeKey) return session.acpConversation.activeKey;
   const match = listLaunchers().find((launcher) => session.acp &&
     matchesAcpLauncher(launcher, undefined, session.acp, session.agentId));
@@ -608,7 +642,11 @@ function startController(
     {
       onSessionUpdate(sessionId, update) {
         if (controller.replay?.sessionId === sessionId) {
-          controller.replay.transcript = applyUpdate(controller.replay.transcript, update);
+          const previous = controller.replay.transcript;
+          controller.replay.transcript = applyUpdate(previous, update);
+          controller.replay.truncated ||= droppedOldest(previous.entries, controller.replay.transcript.entries);
+          // 很長的對話重播可能超過啟動逾時；還在收到內容就不算逾時。
+          controller.extendStartup?.(0);
         } else if (controller.sessionId === sessionId) {
           beatAcp(controller);
           updateSession(controller, update);
@@ -874,7 +912,7 @@ export async function clearAcpConversation(id: string): Promise<boolean> {
     store.setAcpSessionId(id, result.sessionId);
     store.resetAcpConversation(id, { ...EMPTY_CONVERSATION, activeKey: controller.key, revision: controller.revision });
     store.clearApproval(id);
-    publish(controller, { transcript, notices: [], connection: "new", turnStartedAt: undefined });
+    publish(controller, { transcript, notices: [], connection: "new", turnStartedAt: undefined, replayGap: undefined });
     controller.elicitations.keepSession(result.sessionId);
     persistConversation(controller);
     return true;
@@ -1131,6 +1169,7 @@ function disposeController(controller: Controller): Promise<void> {
 }
 
 export function stopAcp(id: string): void {
+  requiredReconnects.delete(id);
   useAcpAutoApprove.getState().set(id, false);
   const controller = controllers.get(id);
   if (!controller) return;

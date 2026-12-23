@@ -56,6 +56,7 @@
 | C→A | `session/new` | `cwd`（絕對路徑）、`mcpServers`（工作區未設定時為空陣列）；回 `sessionId`，可能附 `modes`、`configOptions` |
 | C→A | `session/load` | 需 `agentCapabilities.loadSession`；agent 先以 `session/update` **重播整段歷史**再回應 |
 | C→A | `session/resume` | 需 `sessionCapabilities.resume`；不重播，回 `{}` |
+| C→A | `session/list` | 需 `sessionCapabilities.list`；可帶 `cwd` 篩選與 `cursor`，回 `sessions` 與選填的 `nextCursor`，見 §6 |
 | C→A | `session/prompt` | `prompt: ContentBlock[]`；回 `{ stopReason }`：`end_turn`／`max_tokens`／`max_turn_requests`／`refusal`／`cancelled` |
 | C→A | `session/cancel` | notification；client **必須**把所有待處理的 `request_permission` 回成 `cancelled` |
 | C→A | `session/set_config_option` | 切換 mode／model 等；回完整的 `configOptions` |
@@ -249,6 +250,7 @@ acp?: {
 - 對話標頭的「切換代理程式」沿用目前的 Helm pane ID、工作目錄、歷史與工作區。在回合與審批完成後切換；工作中的 agent 可先用 Esc 取消。前一個行程會先退出，再啟動選定的 agent。若目標 adapter 無法啟動，可在原 pane 重試，或直接按「切回原代理程式」重新接續。
 - Helm 記住各 launcher 對應的 ACP session ID。切換後，輸入區顯示是接續原工作階段或開啟新的工作階段。使用者可在送出前預覽缺少的近期對話、上一個目標和任務。選擇「只送出這則訊息」或執行 agent 宣告的斜線指令時，交接會保留到下一則訊息。切換本身不會傳送 prompt。
 - 切回原 agent 或重啟後選擇啟動時，Helm 依 `initialize` 回報的能力呼叫 `session/load` 或 `session/resume`。原 session 不存在或未提供接續能力時，Helm 在建立新的 ACP session 時顯示提示，讓使用者下次送出訊息時交接。登入或傳輸失敗會保留原 ID，供使用者處理後重試。
+- 「歷史」按鈕或命令面板可列出 agent 端既有的對話（包含直接在 CLI 開始的），預設只列目前資料夾。選擇後在新的 Helm 工作階段以 `session/load`（優先，會重播）或 `session/resume` 接續，不影響目前窗格；已開啟的對話直接切過去。工作目錄不存在時不開啟。從這裡開啟的對話若接不上，啟動會失敗並說明原因，不會改開新對話。清單不持久化；`session/delete` 不支援。
 - 快照在本機應用程式資料目錄以明文保存有長度上限的使用者和 agent 文字、附件檔名、發言 agent、交接位置及各 launcher 的 session ID。文字跟著 Helm 工作階段保存，即使切換 adapter 帳號，畫面仍會顯示同一份歷史，下一則訊息也可能攜帶交接內容。需要隔開帳號或敏感內容時，請建立新的 Helm 工作階段。重啟時可先閱讀保存的文字。附件 URI、工具細節和審批是即時資料。舊快照沒有新增欄位時仍可開啟。回放時 Helm 以原 agent 的已保存訊息辨識重複內容，不回放先前的審批與通知。
 - 內建 launcher 有固定 ID。自訂 ACP launcher 可以在 `acp.id` 設定一個唯一 ID，改顯示名稱時仍能找到相同 launcher 的 ACP session。舊設定則沿用原本的標籤、profile 和啟動指令識別。
 
