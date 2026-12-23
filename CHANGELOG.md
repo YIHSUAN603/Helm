@@ -4,6 +4,34 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.29.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.0) - 2026-12-23
+
+### Added
+
+- Start a terminal or ACP agent in a new git worktree from the launcher menu or command palette, so several agents can work on one repository in parallel. Splits stay in the same worktree, and closing a session never deletes it.
+- Review all changes in one multi-file viewer (`Ctrl+A v`) with a file tree, reviewed marks, and a choice of comparison: last agent turn (ACP), uncommitted changes, last commit, or against main.
+- Toggle LazyGit in a popup with `Ctrl+A l`, or press `g` in the Git panel to open it for the selected worktree. LazyGit must be installed separately.
+- Diffs can be shown side by side (`v`) and have syntax highlighting.
+- Pin terminals to the top of the list, archive them to resume later, and filter the list to the current Space or to terminals that need attention.
+- Choose a notification sound for each event type, from built-in sounds or your own wav, mp3 or ogg file. Sounds are off by default.
+- ACP composer: queue a message while the agent works or interject with `Ctrl+Enter`, run local shell commands with `!`, mention files with `@`, paste images, drop files, and edit the draft in an external editor with `Ctrl+E`.
+- ACP conversations: browse and resume the agent's earlier conversations, search with `Ctrl+F`, jump to a message you sent (`Ctrl+A j`), copy messages, export to Markdown, and clear with `/clear`.
+- ACP panes show live command output, subagent cards, grouped tool calls, turn statistics, context compaction and agent notices, and highlight code blocks.
+- Answer questions from ACP agents through forms or links in the pane.
+- ACP panes gain a terminal drawer (`Ctrl+A d`), per-session auto-approve that resets on restart, stall detection, on/off agent options, and an in-memory traffic log for troubleshooting.
+
+### Changed
+
+- In the Git panel, `g` now opens LazyGit; use `Home` to jump to the top of the list.
+- Restored terminals no longer show the button for viewing the previous history. The history is still replayed into the scrollback.
+
+### Security
+
+- Hook events are tied to the terminal that sent them, so a program in one terminal can no longer forge an approval prompt for another. Installed hooks keep working without reinstalling.
+- Terminal programs can write to the clipboard (OSC 52) only from the focused terminal while Helm is in the foreground, up to 100 KB. A new setting turns this off entirely.
+- Terminal hyperlinks (OSC 8) open only `http` and `https` addresses, in your browser.
+- Removed an unused permission that covered reading files in the home folder.
+
 ## [0.28.4](https://github.com/YIHSUAN603/Helm/releases/tag/v0.28.4) - 2026-12-22
 
 ### Added
