@@ -172,6 +172,7 @@ function ElicitationCard({ sessionId, elicitation, agentName, active }: {
       data-acp-focus={request.blocking ? "" : undefined}>
       {t(url ? "acp.elicitation.urlTitle" : "acp.elicitation.title", { agent: agentName })}
     </div>
+    {elicitation.from && <div className="acp-request-from">{t("acp.subagent.requestFrom", { name: elicitation.from })}</div>}
     <div className="acp-elicitation-message" id={id + "-message"}>{request.message}</div>
     {!request.blocking && <div className="acp-elicitation-note">{t("acp.elicitation.async")}</div>}
     {request.mode === "form" && <>

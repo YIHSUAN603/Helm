@@ -23,6 +23,12 @@ export interface ExportLabels {
   shellTimedOut: string;
   shellTerminated: string;
   status: (status: ToolCallStatus) => string;
+  subagent: string;
+  /** 子 agent 的名稱與狀態；紀錄已被移除時只剩通用文字。 */
+  subagentSummary: (childId: string) => string;
+  /** session 之間訊息的「誰 → 誰」。 */
+  route: (from: string | undefined, to: string | undefined) => string;
+  compaction: (status: string) => string;
 }
 
 export interface ExportOptions {
@@ -124,6 +130,15 @@ export function exportTranscriptMarkdown(entries: readonly TranscriptEntry[], op
       }
       continue;
     }
+    if (entry.kind === "subagent") {
+      speak(oneLine(entry.agent ?? options.agentName));
+      tools.push(`- ${labels.subagent}${codeSpan(labels.subagentSummary(entry.childId))}`);
+      continue;
+    }
+    if (entry.kind === "compaction") {
+      tools.push(`- ${labels.compaction(entry.stale ? "other" : entry.status)}`);
+      continue;
+    }
     flush();
     if (entry.kind === "shell") {
       speaker = undefined;
@@ -139,12 +154,15 @@ export function exportTranscriptMarkdown(entries: readonly TranscriptEntry[], op
     if (entry.kind === "user") {
       speaker = undefined;
       blocks.push(`## ${labels.user}${entry.at === undefined ? "" : ` · ${formatTime(entry.at)}`}`);
+    } else if (entry.kind === "sessionMessage") {
+      speaker = undefined;
+      blocks.push(`## ${oneLine(labels.route(entry.from, entry.to))}`);
     } else speak(oneLine(entry.agent ?? options.agentName));
     const text = cleanAcpText(entry.text);
     if (text) blocks.push(closeOpenFence(text));
     const extras = [
       ...entry.attachments.map((block) => blockLines(block, labels)),
-      ...(entry.fileNames ?? []).map((name) => `- ${labels.attachment}${codeSpan(name)}`),
+      ...(entry.kind === "sessionMessage" ? [] : entry.fileNames ?? []).map((name) => `- ${labels.attachment}${codeSpan(name)}`),
     ];
     if (extras.length) blocks.push(extras.join("\n"));
   }

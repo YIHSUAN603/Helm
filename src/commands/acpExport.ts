@@ -3,6 +3,7 @@ import { restoreAcpHistory } from "../acp/conversation";
 import { cleanAcpText } from "../acp/decode";
 import { exportFileName, exportTranscriptMarkdown } from "../acp/exportMarkdown";
 import { getAcpView } from "../acp/runtime";
+import { subagentStatus, subagentTitle } from "../acp/subagents";
 import { TRANSCRIPT_ENTRY_CAP } from "../acp/transcript";
 import { getProfile } from "../agents/registry";
 import { t } from "../i18n";
@@ -30,6 +31,11 @@ export function acpExportDocument(id: string): { name: string; text: string } | 
   const profile = getProfile(session.agentId);
   const agentName = cleanAcpText(session.agentLabel || profile.label);
   const now = Date.now();
+  const subagentName = (sessionId: string | undefined) => {
+    const child = sessionId === undefined ? undefined : view.subagents?.children.get(sessionId);
+    if (child) return subagentTitle(child) ?? t("acp.subagent.untitled");
+    return t(sessionId !== undefined && sessionId === view.subagents?.rootId ? "acp.subagent.main" : "acp.subagent.otherSession");
+  };
   return {
     name: exportFileName(agentName, now),
     text: exportTranscriptMarkdown(entries, {
@@ -57,6 +63,14 @@ export function acpExportDocument(id: string): { name: string; text: string } | 
         shellTimedOut: t("acp.shellTimedOut"),
         shellTerminated: t("acp.shellTerminated"),
         status: (status) => t("acp.toolStatus." + status),
+        subagent: t("acp.export.subagent"),
+        subagentSummary: (childId) => {
+          const child = view.subagents?.children.get(childId);
+          return child ? `${subagentName(childId)} — ${t("acp.subagent.status." + subagentStatus(child))}` : t("acp.subagent.removed");
+        },
+        route: (from, to) => `${subagentName(from)} → ${subagentName(to)}`,
+        compaction: (status) => t("acp.compaction." +
+          (["completed", "failed", "cancelled", "in_progress"].includes(status) ? status : "other")),
       },
     }),
   };

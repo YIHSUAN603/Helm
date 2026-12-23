@@ -37,6 +37,8 @@ interface MessageEntry extends EntryOrigin {
 interface ToolEntry extends EntryOrigin {
   readonly kind: "tool";
   readonly tool: Readonly<ToolCall>;
+  /** 只在本機標記：所屬的子 agent 已取消，或活動狀態不明時還沒結束的工具。之後的更新會清掉。 */
+  readonly stale?: "cancelled" | "unknown";
 }
 
 /**
@@ -55,7 +57,35 @@ export interface ShellEntry extends EntryOrigin {
   readonly timedOut?: boolean;
 }
 
-export type TranscriptEntry = MessageEntry | ToolEntry | ShellEntry;
+/** session 之間的訊息（主 agent 交辦子 agent、子 agent 回報）；不是使用者訊息。 */
+export interface SessionMessageEntry extends EntryOrigin {
+  readonly kind: "sessionMessage";
+  readonly messageId: string;
+  readonly from?: string;
+  readonly to?: string;
+  readonly text: string;
+  readonly attachments: readonly Attachment[];
+}
+
+export interface CompactionEntry extends EntryOrigin {
+  readonly kind: "compaction";
+  readonly compactionId: string;
+  /** in_progress／completed／failed／cancelled；其他值照規格保留，只顯示通用文字。 */
+  readonly status: string;
+  readonly text: string;
+  readonly attachments: readonly Attachment[];
+  readonly error?: string;
+  /** 還沒收到結果行程就結束了：不能再顯示成進行中。 */
+  readonly stale?: true;
+}
+
+/** 子 agent 卡片的位置；內容在 SubagentTree，這裡只留 id。 */
+export interface SubagentEntry extends EntryOrigin {
+  readonly kind: "subagent";
+  readonly childId: string;
+}
+
+export type TranscriptEntry = MessageEntry | ToolEntry | ShellEntry | SessionMessageEntry | CompactionEntry | SubagentEntry;
 
 export interface Transcript {
   readonly entries: readonly TranscriptEntry[];
@@ -128,22 +158,84 @@ function attachmentSize(block: Attachment): number {
   }
 }
 
+interface FoldedContent {
+  readonly text: string;
+  readonly attachments: readonly Attachment[];
+}
+
+const EMPTY_CONTENT: FoldedContent = { text: "", attachments: [] };
+
+/** 把一個內容區塊接到既有內容後面，文字與附件共用同一個上限。 */
+function foldBlock({ text, attachments }: FoldedContent, block: ContentBlock): FoldedContent {
+  const remaining = TRANSCRIPT_TEXT_CAP - text.length - attachments.reduce((sum, item) => sum + attachmentSize(item), 0);
+  if (block.type === "text") return { text: truncateDisplayText(text + block.text, text.length + remaining), attachments };
+  const bounded = attachments.length >= BLOCK_CAP ? undefined : boundedBlock(block, { remaining });
+  return { text, attachments: bounded && bounded.type !== "text" ? [...attachments, bounded] : attachments };
+}
+
+/** patch 語意：省略＝不變，null 或空陣列＝清除，其他＝整個取代。 */
+function patchContent(previous: FoldedContent, content: readonly ContentBlock[] | null | undefined): FoldedContent {
+  return content === undefined ? previous : (content ?? []).reduce(foldBlock, EMPTY_CONTENT);
+}
+
+function patched<T>(previous: T | undefined, value: T | null | undefined): T | undefined {
+  return value === undefined ? previous : value ?? undefined;
+}
+
+/** 以 id 定位的項目：第一次出現決定位置，之後在原地更新。 */
+function upsertEntry(t: Transcript, index: number, entry: SessionMessageEntry | CompactionEntry): Transcript {
+  const next = index < 0 ? append(t, entry) : { ...t, entries: t.entries.map((item, i) => i === index ? entry : item) };
+  return entry.attachments.some((block) => block.type === "image") ? withImageBudget(next) : next;
+}
+
+type SessionMessageUpdate = Extract<SessionUpdate, { sessionUpdate: "session_message" | "session_message_chunk" }>;
+
+function upsertSessionMessage(t: Transcript, update: SessionMessageUpdate): Transcript {
+  const index = t.entries.findIndex((entry) => entry.kind === "sessionMessage" && !entry.archived && entry.messageId === update.messageId);
+  const found = t.entries[index];
+  const previous: SessionMessageEntry = found?.kind === "sessionMessage" ? found
+    : { kind: "sessionMessage", messageId: update.messageId, ...EMPTY_CONTENT };
+  return upsertEntry(t, index, update.sessionUpdate === "session_message_chunk"
+    ? { ...previous, ...foldBlock(previous, update.content) }
+    : {
+      ...previous, ...patchContent(previous, update.content),
+      from: patched(previous.from, update.senderSessionId), to: patched(previous.to, update.recipientSessionId),
+    });
+}
+
+type CompactionPatch = Extract<SessionUpdate, { sessionUpdate: "compaction_update" | "compaction_summary_chunk" }>;
+
+function upsertCompaction(t: Transcript, update: CompactionPatch): Transcript {
+  const index = t.entries.findIndex((entry) => entry.kind === "compaction" && !entry.archived && entry.compactionId === update.compactionId);
+  const found = t.entries[index];
+  const previous: CompactionEntry = found?.kind === "compaction" ? { ...found, stale: undefined }
+    : { kind: "compaction", compactionId: update.compactionId, status: "in_progress", ...EMPTY_CONTENT };
+  return upsertEntry(t, index, update.sessionUpdate === "compaction_summary_chunk"
+    ? { ...previous, ...foldBlock(previous, update.content) }
+    : {
+      ...previous, ...patchContent(previous, update.summary),
+      status: update.status, error: patched(previous.error, update.error),
+    });
+}
+
+export function hasSubagentCard(t: Transcript, childId: string): boolean {
+  return t.entries.some((entry) => entry.kind === "subagent" && entry.childId === childId);
+}
+
+/** 行程結束後還停在 in_progress 的壓縮不會再有結果。 */
+export function settleCompactions(t: Transcript): Transcript {
+  if (!t.entries.some((entry) => entry.kind === "compaction" && entry.status === "in_progress" && !entry.stale)) return t;
+  return { ...t, entries: t.entries.map((entry) =>
+    entry.kind === "compaction" && entry.status === "in_progress" ? { ...entry, stale: true } : entry) };
+}
+
 function appendChunk(t: Transcript, kind: MessageKind, block: ContentBlock, messageId?: string): Transcript {
   const last = t.entries[t.entries.length - 1];
   const merge = last?.kind === kind && !last.local && !last.archived && last.messageId === messageId;
   const previous = merge ? last : undefined;
-  const attachments = previous?.attachments ?? [];
-  const text = previous?.text ?? "";
-  const remaining = TRANSCRIPT_TEXT_CAP - text.length - attachments.reduce((sum, item) => sum + attachmentSize(item), 0);
-  const bounded = block.type === "text" || attachments.length >= BLOCK_CAP
-    ? undefined
-    : boundedBlock(block, { remaining });
   const entry: MessageEntry = {
     kind, messageId, agent: previous?.agent, peerKey: previous?.peerKey, revision: previous?.revision,
-    text: block.type === "text" ? truncateDisplayText(text + block.text, text.length + remaining) : text,
-    attachments: bounded && bounded.type !== "text"
-      ? [...attachments, bounded]
-      : attachments,
+    ...foldBlock(previous ?? EMPTY_CONTENT, block),
   };
   const next = merge ? { ...t, entries: [...t.entries.slice(0, -1), entry] } : append(t, entry);
   return block.type === "image" ? withImageBudget(next) : next;
@@ -229,6 +321,18 @@ export function applyUpdate(t: Transcript, update: SessionUpdate): Transcript {
       return { ...t, usage: { used: update.used, size: update.size, cost: update.cost } };
     case "session_info_update":
       return update.title === undefined ? t : { ...t, title: update.title ?? undefined };
+    case "session_message":
+    case "session_message_chunk":
+      return upsertSessionMessage(t, update);
+    case "compaction_update":
+    case "compaction_summary_chunk":
+      return upsertCompaction(t, update);
+    case "subagent_update":
+      // 只放卡片；標題、狀態與內容由 SubagentTracker 保存。
+      return hasSubagentCard(t, update.sessionId) ? t : append(t, { kind: "subagent", childId: update.sessionId });
+    case "notice":
+      // 即時通知不是對話歷史（見 notices.ts）。
+      return t;
   }
 }
 

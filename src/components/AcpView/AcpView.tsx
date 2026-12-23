@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 import {
   addAcpShellEntry, authenticateAcp, cancelAcpTurn, clearAcpConversation, clearAcpQueue, cycleAcpMode, cycleAcpModel,
   finishAcpShellEntry, getAcpHandoff, getAcpView, queueAcpPrompt, selectAcpPermission, sendAcpPrompt, sendAcpQueued,
-  setAcpSessionConfig, setAcpSessionMode, startAcp, subscribeAcp, switchAcpAgent, type AcpCycleResult, type AcpPromptPayload,
+  setAcpSessionConfig, setAcpSessionMode, startAcp, switchAcpAgent, type AcpCycleResult, type AcpPromptPayload,
 } from "../../acp/runtime";
 import {
   activeMention, addShellContext, completeMention, fuzzyMatchFiles, joinCwd, MAX_SHELL_CONTEXTS, mentionLabel, normalizeEditedText,
@@ -43,6 +43,9 @@ import type { AcpInstallGuide } from "../../agents/types";
 import { SidebarMenu } from "../SessionSidebar/SidebarMenu";
 import { AgentMark } from "../AgentMark/AgentMark";
 import { TranscriptEntries } from "./AcpTranscript";
+import { SessionNotices } from "./AcpSessionEntries";
+import { SubagentBar } from "./AcpSubagents";
+import { subscribeOnFrame } from "./subscribeOnFrame";
 import "./AcpView.css";
 
 const statusSymbols = {
@@ -95,21 +98,6 @@ function getAgentName(session: Session | undefined): string {
   const label = cleanAcpText(session.agentLabel ?? "").trim();
   if (profile.id !== "generic") return label || cleanAcpText(profile.label).trim();
   return session.agentId === null || label !== profile.label ? label : "";
-}
-
-function subscribeOnFrame(id: string, cb: () => void) {
-  let frame: number | undefined;
-  const unsubscribe = subscribeAcp(id, () => {
-    if (frame !== undefined) return;
-    frame = requestAnimationFrame(() => {
-      frame = undefined;
-      cb();
-    });
-  });
-  return () => {
-    unsubscribe();
-    if (frame !== undefined) cancelAnimationFrame(frame);
-  };
 }
 
 type SelectConfig = Extract<ConfigOption, { type: "select" }>;
@@ -421,7 +409,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   useEffect(() => {
     if (!jump || jump.sessionId !== id || jump.seq === handledJump.current) return;
     handledJump.current = jump.seq;
-    const target = history.current?.querySelector(`[data-entry-index="${jump.index}"]`);
+    const target = history.current?.querySelector(`:scope > [data-entry-index="${jump.index}"]`);
     if (!(target instanceof HTMLElement)) return;
     stickToBottom.current = false;
     target.scrollIntoView({ block: "start" });
@@ -922,14 +910,14 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             onScroll={updateScroll}
             onClickCapture={(event) => {
               // Keep a disclosure in place when the user expands a large output.
-              if (event.target instanceof Element && event.target.closest("summary")) stickToBottom.current = false;
+              if (event.target instanceof Element && event.target.closest("summary, .acp-subagent-toggle, .acp-subagent-link")) stickToBottom.current = false;
             }}>
             <div className="acp-entries" ref={history}>
               {view.replayGap && <div className="acp-entry acp-replay-gap" role="note">
                 {t("acp.replayGap." + view.replayGap, { limit: TRANSCRIPT_ENTRY_CAP })}
               </div>}
               <TranscriptEntries entries={entries} agentName={agentName} sessionId={id}
-                showThoughts={showThoughts} permissionToolCallId={permission?.toolCallId} busy={view.busy}
+                showThoughts={showThoughts} permissionToolCallId={permission?.childId ? undefined : permission?.toolCallId} busy={view.busy}
                 searching={searching} />
               {view.notices.map((entry, index) => <div className="acp-entry acp-notice" key={index}>
                 <strong role={entry.key === "acp.startError" ? "alert" : undefined}>
@@ -966,9 +954,12 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         {status === "running" && view.turnStartedAt !== undefined && (
           <WorkingLine key={view.turnStartedAt} startedAt={view.turnStartedAt} active={active} />
         )}
+        <SubagentBar paneId={id} tree={view.subagents} onReveal={() => { stickToBottom.current = false; }} />
+        <SessionNotices paneId={id} notices={view.sessionNotices} active={active} />
         {permission && <div className="acp-permission" role="group" aria-label={t("acp.approval")}
           data-expanded={expandedPermission === permission || undefined}>
           <div className="acp-permission-prompt" data-acp-focus tabIndex={-1}>
+            {permission.from && <div className="acp-request-from">{t("acp.subagent.requestFrom", { name: permission.from })}</div>}
             <strong>{cleanAcpText(permission.title)}</strong>
             {permission.locations.map((path, index) => <code key={index}>{path}</code>)}
             {permission.details && (() => {

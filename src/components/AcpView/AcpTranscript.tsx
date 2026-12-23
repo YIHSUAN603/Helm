@@ -8,11 +8,13 @@ import { useT } from "../../i18n";
 import { useUiStore } from "../../store/ui";
 import { AcpImageView } from "./AcpImageView";
 import { CopyMessageButton } from "./CopyMessageButton";
+import { CompactionRow, SessionMessageRow } from "./AcpSessionEntries";
+import { SubagentCard, SubagentLink } from "./AcpSubagents";
 
 const AcpMarkdown = lazy(() => import("./AcpMarkdown"));
 
 // A missing chunk or a malformed, deeply nested reply must not take down the pane.
-class MessageText extends Component<{ text: string }> {
+export class MessageText extends Component<{ text: string }> {
   state = { failed: false };
 
   static getDerivedStateFromError() {
@@ -29,15 +31,21 @@ class MessageText extends Component<{ text: string }> {
   }
 }
 
-function blockText(block: ContentBlock): string | undefined {
+export function blockText(block: ContentBlock): string | undefined {
   if (block.type === "text") return block.text;
   if (block.type === "resource_link") return block.name;
   if (block.type === "resource" && "text" in block.resource) return block.resource.text;
 }
 
-function ToolEntry({ tool, sessionId, author }: { tool: Readonly<ToolCall>; sessionId: string; author: string }) {
+function ToolEntry({ tool, stale, sessionId, author }: {
+  tool: Readonly<ToolCall>;
+  /** 所屬的子 agent 已停止或狀態不明，沒結束的工具不能顯示成進行中。 */
+  stale?: "cancelled" | "unknown";
+  sessionId: string;
+  author: string;
+}) {
   const t = useT();
-  const status = tool.status ?? "pending";
+  const status = stale ?? tool.status ?? "pending";
   const kind = t("acp.toolKind." + (tool.kind ?? "other"));
   const title = cleanAcpText(tool.title);
   const statusLabel = t("acp.toolStatus." + status);
@@ -67,6 +75,7 @@ function ToolEntry({ tool, sessionId, author }: { tool: Readonly<ToolCall>; sess
         <pre className="acp-after">{cleanAcpText(item.newText)}</pre>
       </div>;
     }
+    if (item.type === "session") return <SubagentLink key={index} paneId={sessionId} childId={item.sessionId} />;
     if (item.type === "content" && item.content.type === "image") return <AcpImageView key={index} block={item.content} />;
     const text = item.type === "content" && blockText(item.content);
     return text && <pre key={index}>{cleanAcpText(text)}</pre>;
@@ -175,7 +184,10 @@ const Entry = memo(function Entry({ entry, index, agentName, startsReply, sessio
 }) {
   const t = useT();
   const author = cleanAcpText(entry.agent ?? agentName);
-  if (entry.kind === "tool") return <ToolEntry tool={entry.tool} sessionId={sessionId} author={author} />;
+  if (entry.kind === "subagent") return <SubagentCard paneId={sessionId} childId={entry.childId} />;
+  if (entry.kind === "sessionMessage") return <SessionMessageRow entry={entry} paneId={sessionId} />;
+  if (entry.kind === "compaction") return <CompactionRow entry={entry} />;
+  if (entry.kind === "tool") return <ToolEntry tool={entry.tool} stale={entry.stale} sessionId={sessionId} author={author} />;
   if (entry.kind === "shell") return <LocalShellEntry entry={entry} />;
   if (entry.kind === "thought" && !showThoughts) {
     return <div className="acp-entry acp-thought-hidden" role="note">
@@ -241,7 +253,8 @@ export const TranscriptEntries = memo(function TranscriptEntries({ entries, agen
       previousReply.agent !== entry.agent || previousReply.peerKey !== entry.peerKey);
     if (entry.kind === "agent") previousReply = entry;
     const key = entry.kind === "tool" && !entry.archived ? "tool:" + entry.tool.toolCallId
-      : entry.kind === "shell" ? "shell:" + entry.shellId : index;
+      : entry.kind === "shell" ? "shell:" + entry.shellId
+        : entry.kind === "subagent" ? "subagent:" + entry.childId : index;
     return <Entry key={key} index={index}
       entry={entry} agentName={agentName} startsReply={startsReply} sessionId={sessionId} showThoughts={showThoughts}
       segment={segments.get(index)} getReply={getReply} />;

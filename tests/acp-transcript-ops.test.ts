@@ -11,6 +11,8 @@ const labels: ExportLabels = {
   image: "[圖片]", audio: "[音訊]", attachment: "附件：", tool: "工具：", diff: "差異：", shell: "本機指令",
   shellExit: (code) => `結束 ${code}`, shellRunning: "執行中", shellFailed: "失敗", shellTimedOut: "逾時", shellTerminated: "中止",
   status: (status) => "狀態-" + status,
+  subagent: "子代理：", subagentSummary: (id) => "名稱-" + id, route: (from, to) => `${from} → ${to}`,
+  compaction: (status) => "壓縮-" + status,
 };
 const options = { title: "標題\n第二行", agentName: "Claude", exportedAt: 0, entryCap: 200, labels };
 const user = (text: string, extra: object = {}): TranscriptEntry => ({ kind: "user", text, attachments: [], ...extra });
@@ -37,6 +39,17 @@ test("匯出：角色、時間、工具摘要、圖片標籤；不含思考與 d
   assert.ok(out.includes("`````text\na\n````\nb\n`````"));
   assert.ok(out.endsWith("## 你\n\n再問\n"));
   for (const hidden of ["內心話", "SECRET", "QUJD", "CAPPED", "ARCHIVED", "\u0007"]) assert.ok(!out.includes(hidden), hidden);
+});
+
+test("匯出：子 agent、session 之間的訊息與壓縮", () => {
+  const out = exportTranscriptMarkdown([
+    agent("交辦"),
+    { kind: "subagent", childId: "c1" },
+    { kind: "compaction", compactionId: "k", status: "in_progress", stale: true, text: "摘要", attachments: [] },
+    { kind: "sessionMessage", messageId: "m", from: "c1", to: "root", text: "回報", attachments: [] },
+    agent("結論"),
+  ], options);
+  assert.ok(out.includes("## Claude\n\n交辦\n\n- 子代理：`名稱-c1`\n- 壓縮-other\n\n## c1 → root\n\n回報\n\n## Claude\n\n結論\n"), out);
 });
 
 test("匯出：不完整的對話在檔頭註明", () => {

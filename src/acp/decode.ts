@@ -1,6 +1,6 @@
 import type {
   AgentAuthMethod, AvailableCommand, ConfigOption, ContentBlock, InitializeResult, NewSessionResult,
-  PermissionRequest, PlanEntry, PromptResult, SessionModeState, SessionUpdate,
+  PermissionRequest, PlanEntry, PromptResult, SessionModeState, SessionUpdate, SubagentWorkState,
   ToolCallContent, ToolCallUpdate, UsageCost,
 } from "./types.ts";
 import { MAX_IMAGE_BASE64 } from "./images.ts";
@@ -270,6 +270,8 @@ function toolContent(value: unknown): ToolCallContent | undefined {
       return { type, path: path(item.path), oldText: optional(text, item.oldText) ?? null, newText: text(item.newText) };
     case "terminal":
       return { type, terminalId: id(item.terminalId) };
+    case "session":
+      return { type, sessionId: id(item.sessionId) };
     default:
       return undefined;
   }
@@ -363,15 +365,69 @@ function cost(value: unknown): UsageCost {
   return { amount: nonnegative(item.amount), currency: id(item.currency) };
 }
 
+/** patch 欄位：省略與格式不對都是「不變」（schema 的 default-on-error），null 是清除。 */
+function patch<T>(decode: Decoder<T>, value: unknown): T | null | undefined {
+  return value === null ? null : value === undefined ? undefined : read(decode, value) ?? undefined;
+}
+
+/** 選填欄位格式不對時當成沒有。 */
+function lenient<T>(decode: Decoder<T>, value: unknown): T | undefined {
+  return patch(decode, value) ?? undefined;
+}
+
+function absolutePath(value: unknown): string {
+  const result = path(value);
+  if (!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(result)) throw INVALID;
+  return result;
+}
+
+function workState(value: unknown): SubagentWorkState {
+  const item = record(value);
+  const error = lenient((v) => label(record(v).message), item.error);
+  const stopReason = lenient(id, item.stopReason);
+  return { state: id(item.state), ...(stopReason && { stopReason }), ...(error && { error }) };
+}
+
+function requiredBlock(value: unknown): ContentBlock {
+  const content = contentBlock(value);
+  if (!content) throw INVALID;
+  return content;
+}
+
 function sessionUpdate(item: Fields): SessionUpdate {
   const sessionUpdate = item.sessionUpdate;
   switch (sessionUpdate) {
     case "user_message_chunk":
     case "agent_message_chunk":
-    case "agent_thought_chunk": {
-      const content = contentBlock(item.content);
-      if (!content) throw INVALID;
-      return { sessionUpdate, content, messageId: optional(id, item.messageId) };
+    case "agent_thought_chunk":
+      return { sessionUpdate, content: requiredBlock(item.content), messageId: optional(id, item.messageId) };
+    case "subagent_update":
+      return {
+        sessionUpdate, sessionId: id(item.sessionId),
+        title: patch(label, item.title), description: patch(label, item.description),
+        // cancel 只有「是物件」才算支援。
+        capabilities: patch((v) => ({ cancel: lenient(record, record(v).cancel) !== undefined }), item.capabilities),
+        state: patch(workState, item.state), cwd: patch(absolutePath, item.cwd),
+      };
+    case "session_message":
+      return {
+        sessionUpdate, messageId: id(item.messageId),
+        senderSessionId: patch(id, item.senderSessionId), recipientSessionId: patch(id, item.recipientSessionId),
+        content: patch((v) => validItems(contentBlock, v), item.content),
+      };
+    case "session_message_chunk":
+      return { sessionUpdate, messageId: id(item.messageId), content: requiredBlock(item.content) };
+    case "compaction_update":
+      return {
+        sessionUpdate, compactionId: id(item.compactionId), status: id(item.status),
+        summary: patch((v) => validItems(contentBlock, v), item.summary), error: patch(label, item.error),
+      };
+    case "compaction_summary_chunk":
+      return { sessionUpdate, compactionId: id(item.compactionId), content: requiredBlock(item.content) };
+    case "notice": {
+      const title = label(item.title).trim();
+      if (!title) throw INVALID;
+      return { sessionUpdate, severity: id(item.severity), title, description: lenient(label, item.description) };
     }
     case "tool_call":
       return { sessionUpdate, ...toolCall(item), title: label(item.title) };
