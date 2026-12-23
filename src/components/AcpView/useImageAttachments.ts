@@ -50,14 +50,14 @@ export function useImageAttachments() {
   }
 
   /**
-   * 剪貼簿含圖片時加成附件。同時帶有文字的貼上不攔截，文字照常貼進輸入框。
+   * 剪貼簿只有圖片時加成附件。同時帶有文字時（Excel、Word 複製的內容會附一張預覽圖）只貼文字。
    */
   function paste(event: ClipboardEvent, state: { supported: boolean; shellMode: boolean; locked: boolean }) {
     const files = Array.from(event.clipboardData.items)
       .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
       .flatMap((item) => item.getAsFile() ?? []);
-    if (!files.length) return;
-    if (!event.clipboardData.getData("text/plain")) event.preventDefault();
+    if (!files.length || event.clipboardData.getData("text/plain")) return;
+    event.preventDefault();
     const blocked = state.shellMode ? "shell" : !state.supported ? "unsupported" : state.locked ? "busy" : undefined;
     setError(blocked);
     if (!blocked) void add(files);

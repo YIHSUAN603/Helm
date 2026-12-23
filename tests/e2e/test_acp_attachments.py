@@ -155,6 +155,9 @@ def main():
         expect(pane.locator(".acp-user").last.locator("img.acp-image")).to_have_count(1)
 
         r.check("a paste with text keeps the text behaviour", not paste(prompt, "image/png", text="hello"))
+        page.wait_for_timeout(200)
+        r.eq("a preview image next to text is ignored", images.count(), 0)
+        paste(prompt, "image/png")
         expect(images).to_have_count(1)
         prompt.press("Enter")
         page.wait_for_function(PROMPTS + ".length === 2")

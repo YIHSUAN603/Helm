@@ -628,6 +628,11 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         jumpToLatest();
       } else if (result.reason === "handoff_changed") {
         setHandoffChanged(true);
+      } else if (result.reason === "too_large") {
+        // 加上交接內容後才超過上限。
+        pasted.setError("promptTooLarge");
+      } else if (result.reason === "image_unsupported") {
+        pasted.setError("unsupported");
       }
       return;
     }
@@ -1085,8 +1090,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                     supported: view.imagePrompt === true, shellMode, locked: editing || preparing,
                   })}
                   onChange={(event) => {
-                    // 圖片與文字一起貼上時，文字造成的 change 不能把圖片的提示清掉。
-                    if ((event.nativeEvent as InputEvent).inputType !== "insertFromPaste") pasted.setError(undefined);
+                    pasted.setError(undefined);
                     const value = event.target.value;
                     setDraft(value);
                     setCommandIndex(0);
