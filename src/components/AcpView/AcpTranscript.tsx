@@ -1,11 +1,13 @@
-import { Component, lazy, memo, Suspense, useState } from "react";
+import { Component, lazy, memo, Suspense, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { cleanAcpText } from "../../acp/decode";
+import { replySegments, replyText, type ReplySegment } from "../../acp/replyCopy";
 import { changedFilesFromTool, type ShellEntry, type TranscriptEntry } from "../../acp/transcript";
 import { groupTranscript, summarizeToolGroup, toolGroupMustOpen, type ToolGroupItem } from "../../acp/toolGroups";
 import type { ContentBlock, ToolCall } from "../../acp/types";
 import { useT } from "../../i18n";
 import { useUiStore } from "../../store/ui";
 import { AcpImageView } from "./AcpImageView";
+import { CopyMessageButton } from "./CopyMessageButton";
 
 const AcpMarkdown = lazy(() => import("./AcpMarkdown"));
 
@@ -119,12 +121,13 @@ function LocalShellEntry({ entry }: { entry: ShellEntry }) {
  * 連續的工具呼叫收成一組，預設收合。組內有還在跑的工具或正在等審批的工具時強制展開，
  * 不讓需要注意的東西藏在收合的組裡。
  */
-function ToolGroup({ group, sessionId, agentName, permissionToolCallId, busy }: {
+function ToolGroup({ group, sessionId, agentName, permissionToolCallId, busy, searching }: {
   group: ToolGroupItem;
   sessionId: string;
   agentName: string;
   permissionToolCallId?: string;
   busy: boolean;
+  searching?: boolean;
 }) {
   const t = useT();
   const [userOpen, setUserOpen] = useState(false);
@@ -148,7 +151,7 @@ function ToolGroup({ group, sessionId, agentName, permissionToolCallId, busy }: 
       <span className="acp-tool-group-stats">{stats}</span>
       {!open && <span className="acp-tool-title">{last}</span>}
     </button>
-    {open && <div className="acp-tool-group-body">
+    {(open || searching) && <div className="acp-tool-group-body" hidden={!open}>
       {group.entries.map((entry, offset) => <Entry key={entry.archived ? "archived:" + (group.startIndex + offset) : entry.tool.toolCallId}
         entry={entry} index={group.startIndex + offset} agentName={agentName} startsReply={false} sessionId={sessionId}
         showThoughts={true} />)}
@@ -158,7 +161,7 @@ function ToolGroup({ group, sessionId, agentName, permissionToolCallId, busy }: 
 
 // Transcript updates replace only the streaming entry. Keep previous Markdown
 // trees intact as chunks arrive or the user types in the composer.
-const Entry = memo(function Entry({ entry, index, agentName, startsReply, sessionId, showThoughts }: {
+const Entry = memo(function Entry({ entry, index, agentName, startsReply, sessionId, showThoughts, segment, getReply }: {
   entry: TranscriptEntry;
   /** 在 entries 陣列的位置；使用者訊息據此讓時間軸找到捲動目標。 */
   index: number;
@@ -166,6 +169,9 @@ const Entry = memo(function Entry({ entry, index, agentName, startsReply, sessio
   startsReply: boolean;
   sessionId: string;
   showThoughts: boolean;
+  /** agent 訊息在整則回覆裡的位置，決定複製按鈕的範圍與標籤。 */
+  segment?: ReplySegment;
+  getReply?: (index: number) => string;
 }) {
   const t = useT();
   const author = cleanAcpText(entry.agent ?? agentName);
@@ -197,10 +203,15 @@ const Entry = memo(function Entry({ entry, index, agentName, startsReply, sessio
         return text && <pre key={index}>{cleanAcpText(text)}</pre>;
       })}
     </div>
+    {entry.text && <div className="acp-message-actions">
+      <CopyMessageButton label={segment === "part" || segment === "last" ? "acp.copySegment" : "acp.copyMessage"}
+        text={() => entry.text} />
+      {segment === "last" && getReply && <CopyMessageButton label="acp.copyReply" text={() => getReply(index)} />}
+    </div>}
   </article>;
 });
 
-export const TranscriptEntries = memo(function TranscriptEntries({ entries, agentName, sessionId, showThoughts, permissionToolCallId, busy }: {
+export const TranscriptEntries = memo(function TranscriptEntries({ entries, agentName, sessionId, showThoughts, permissionToolCallId, busy, searching }: {
   entries: readonly TranscriptEntry[];
   agentName: string;
   sessionId: string;
@@ -209,14 +220,22 @@ export const TranscriptEntries = memo(function TranscriptEntries({ entries, agen
   permissionToolCallId?: string;
   /** 本輪是否還在執行：還沒結束的工具只有在這時才強制展開所在的組。 */
   busy: boolean;
+  /** 對話內搜尋開啟中：收合的工具組也渲染內容（隱藏），才搜得到。 */
+  searching?: boolean;
 }) {
+  const latest = useRef(entries);
+  useLayoutEffect(() => { latest.current = entries; }, [entries]);
+  const getReply = useCallback((index: number) => replyText(latest.current, index), []);
+  const segments = replySegments(entries);
   let previousReply: TranscriptEntry | undefined;
   return groupTranscript(entries).map((item) => {
     if (item.type === "toolGroup") {
       return <ToolGroup key={"group:" + (item.entries[0].archived ? item.startIndex : item.entries[0].tool.toolCallId)}
-        group={item} sessionId={sessionId} agentName={agentName} permissionToolCallId={permissionToolCallId} busy={busy} />;
+        group={item} sessionId={sessionId} agentName={agentName} permissionToolCallId={permissionToolCallId} busy={busy} searching={searching} />;
     }
     const { entry, index } = item;
+    // map 在本次 render 內同步執行完，改寫區域變數是安全的。
+    // eslint-disable-next-line react-hooks/immutability
     if (entry.kind === "user") previousReply = undefined;
     const startsReply = entry.kind === "agent" && (!previousReply ||
       previousReply.agent !== entry.agent || previousReply.peerKey !== entry.peerKey);
@@ -224,6 +243,7 @@ export const TranscriptEntries = memo(function TranscriptEntries({ entries, agen
     const key = entry.kind === "tool" && !entry.archived ? "tool:" + entry.tool.toolCallId
       : entry.kind === "shell" ? "shell:" + entry.shellId : index;
     return <Entry key={key} index={index}
-      entry={entry} agentName={agentName} startsReply={startsReply} sessionId={sessionId} showThoughts={showThoughts} />;
+      entry={entry} agentName={agentName} startsReply={startsReply} sessionId={sessionId} showThoughts={showThoughts}
+      segment={segments.get(index)} getReply={getReply} />;
   });
 });

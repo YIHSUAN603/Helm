@@ -210,6 +210,8 @@ const ACP_ROWS: ShortcutRow[] = [
   { keys: "Ctrl+E", titleKey: "shortcut.acp.editor" },
   { keys: "Shift+Tab", titleKey: "shortcut.acp.mode" },
   { keys: "F2", titleKey: "shortcut.acp.model" },
+  { keys: "Ctrl+F · ⌘F", titleKey: "shortcut.acp.search" },
+  { keys: "Enter · Shift+Enter · Esc", titleKey: "shortcut.acp.searchStep" },
 ];
 
 const TERMINAL_ROWS: ShortcutRow[] = [

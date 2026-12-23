@@ -26,6 +26,8 @@ import {
 } from "./prefix";
 import { activeIsAcp, toggleActiveAcpDrawer } from "./acpDrawer";
 import { useAcpAutoApprove } from "../store/acpAutoApprove";
+import { exportAcpConversation } from "./acpExport";
+import { focusAcpSearch } from "../components/AcpView/AcpSearch";
 import { toggleWorktreeLazyGit } from "./workspaceFolder";
 import { toggleReview } from "./review";
 import {
@@ -300,6 +302,17 @@ function staticCommands(): Command[] {
       },
     },
     {
+      id: "acp:export-markdown",
+      title: t("command.acpExport"),
+      category: t("category.session"),
+      keywords: "acp export markdown save conversation 匯出 對話 存檔",
+      enabled: () => activeAcpId() !== null,
+      run: () => {
+        const id = activeAcpId();
+        if (id) void exportAcpConversation(id);
+      },
+    },
+    {
       id: "session:rename-active",
       title: t("command.renameSession"),
       category: t("category.session"),
@@ -417,11 +430,14 @@ function staticCommands(): Command[] {
       id: "terminal:search",
       title: t("command.terminalSearch"),
       category: t("category.view"),
-      keywords: "search find buffer scrollback text",
+      keywords: "search find buffer scrollback text acp conversation 搜尋 尋找 對話",
       enabled: hasActive,
       run: () => {
         const activeId = useSessionStore.getState().activeId;
-        if (activeId) useUiStore.getState().setSearchSessionId(activeId);
+        if (!activeId) return;
+        useUiStore.getState().setSearchSessionId(activeId);
+        // ACP 搜尋列已開啟時把焦點帶回去（終端機的搜尋列沒有這個元素）。
+        focusAcpSearch(document.querySelector('.pane[data-active="true"]'));
       },
     },
     {
