@@ -175,6 +175,7 @@ def main():
                 export async function pickFolder() { return null; }
                 export async function pickImage() { return null; }
                 export async function pickSpriteSheet() { return null; }
+                export async function pickSoundFile() { return null; }
             """),
             ("**/src/ipc/opener.ts", """
                 export async function openExternalUrl(url) {
