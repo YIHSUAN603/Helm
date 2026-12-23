@@ -19,9 +19,10 @@ import { AcpStartupTimeout, classifyAcpStartupFailure, type AcpStartupFailure } 
 import { cleanAcpText, truncateDisplayText } from "./decode";
 import { deriveAcpAgentState, initialTurnState, reduceTurn, shouldMarkInterrupted, type TurnEvent } from "./stateMap";
 import {
-  appendUserPrompt, applyUpdate, changedFilesFromTool, contextLeftPercent, createTranscript,
+  appendUserPrompt, applyUpdate, changedFilesFromTool, contextLeftPercent, createTranscript, findTool,
   lastAgentReply, planToTasks, TRANSCRIPT_ENTRY_CAP, usdCost, type Transcript,
 } from "./transcript";
+import type { WaitingTool } from "./workers";
 import type {
   AgentAuthMethod, ContentBlock, PermissionOption, PermissionOutcome, PermissionRequest, PromptSuggestion, SessionUpdate,
 } from "./types";
@@ -54,6 +55,8 @@ interface AcpViewState {
   notices: readonly AcpNotice[];
   cwd?: string;
   permission?: PermissionView;
+  /** 所有等待核准的工具；畫面一次只問一個，worker 列要知道每個在等的 subagent。 */
+  waitingTools?: readonly WaitingTool[];
   /** 已取消、等著放回輸入框的提示；由 takeAcpRestore 取用。 */
   restore?: RecalledPrompt;
   suggestions?: readonly PromptSuggestion[];
@@ -61,6 +64,7 @@ interface AcpViewState {
 
 interface PendingPermission {
   promptId: string;
+  tool: WaitingTool;
   view: PermissionView;
   finish: (outcome: PermissionOutcome) => void;
 }
@@ -133,6 +137,9 @@ function syncTurn(controller: Controller, event: TurnEvent): void {
   controller.turn = reduceTurn(controller.turn, event);
   const permission = controller.permissions[0]?.view;
   const busy = controller.turn.phase === "running";
+  if (event.type === "permission-requested" || event.type === "permission-resolved") {
+    publish(controller, { waitingTools: controller.permissions.map(({ tool }) => tool) });
+  }
   if (controller.view.busy !== busy || controller.view.permission !== permission) {
     const turnStartedAt = busy ? controller.view.turnStartedAt ?? Date.now() : undefined;
     publish(controller, { busy, permission, turnStartedAt });
@@ -177,9 +184,9 @@ function updateSession(controller: Controller, update: SessionUpdate): void {
     case "tool_call":
     case "tool_call_update": {
       syncTurn(controller, { type: "update", update });
-      const tool = transcript.entries.find((entry) => entry.kind === "tool" && !entry.archived && entry.tool.toolCallId === update.toolCallId);
-      if (tool?.kind === "tool") {
-        for (const file of changedFilesFromTool(tool.tool)) store.addChangedFile(id, file);
+      const tool = findTool(transcript, update.toolCallId);
+      if (tool) {
+        for (const file of changedFilesFromTool(tool)) store.addChangedFile(id, file);
       }
       break;
     }
@@ -214,6 +221,7 @@ function requestPermission(
     const abort = () => pending.finish(CANCELLED);
     const pending: PendingPermission = {
       promptId: crypto.randomUUID(),
+      tool: request.toolCall,
       view: { title, summary, details: truncateDisplayText(input, 3_000), locations, options: request.options },
       finish(outcome) {
         signal.removeEventListener("abort", abort);

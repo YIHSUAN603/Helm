@@ -10,6 +10,7 @@ import { cleanAcpText } from "../../acp/decode";
 import {
   acpFileLink, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES, type AcpFileLink,
 } from "../../acp/promptInput";
+import { distanceToEnd, NEAR_END_PX, shouldFollow, type ScrollInput, type ScrollMark } from "../../acp/scroll";
 import { contextLeftPercent } from "../../acp/transcript";
 import type { AvailableCommand, ConfigOption, SessionModeState } from "../../acp/types";
 import { getProfile, listLaunchers } from "../../agents/registry";
@@ -23,6 +24,8 @@ import type { AcpInstallGuide } from "../../agents/types";
 import { SidebarMenu } from "../SessionSidebar/SidebarMenu";
 import { AgentMark } from "../AgentMark/AgentMark";
 import { TranscriptEntries } from "./AcpTranscript";
+import { AcpWorkers } from "./AcpWorkers";
+import { formatElapsed, useVisibleNow } from "./elapsed";
 import "./AcpView.css";
 
 const statusSymbols = {
@@ -142,20 +145,11 @@ function ModelPicker({ id, options, modes, disabled, pending, error, onClose }: 
   </div>;
 }
 
-function WorkingLine({ startedAt, active }: { startedAt: number; active: boolean }) {
+function WorkingLine({ startedAt }: { startedAt: number }) {
   const t = useT();
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    const update = () => setSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
-  }, [active, startedAt]);
-  const duration = seconds < 60
-    ? t("acp.elapsedSeconds", { seconds })
-    : t("acp.elapsedMinutes", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 });
-  return <div className="acp-working">
-    <span aria-hidden="true">•</span> {t("acp.working", { duration })}
+  const [now, visibleRef] = useVisibleNow();
+  return <div className="acp-working" ref={visibleRef}>
+    <span aria-hidden="true">•</span> {t("acp.working", { duration: formatElapsed(t, startedAt, now) })}
   </div>;
 }
 
@@ -187,6 +181,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const scroll = useRef<HTMLDivElement>(null);
   const history = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  const scrollMark = useRef<ScrollMark>({ top: 0, height: 0, client: 0 });
+  /** until 之前的捲動可能來自這個輸入；按住指標（拖曳捲軸）期間是 Infinity。 */
+  const scrollInput = useRef<ScrollInput & { until: number }>({ direction: "unknown", until: 0 });
   const controlsOwnFocus = useRef(false);
   const canSend = view.phase === "ready" && !view.busy;
   const showStart = view.phase === "idle" && restored;
@@ -268,16 +265,30 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
 
   const updateScroll = useCallback(() => {
     const element = scroll.current;
-    if (!element || !element.clientHeight) return;
-    const nearEnd = element.scrollHeight - element.scrollTop - element.clientHeight < 32;
-    stickToBottom.current = nearEnd;
-    setShowLatest(!nearEnd);
+    if (!element) return;
+    if (!element.clientHeight) {
+      // 隱藏的 pane 保留跟隨狀態；尺寸歸零讓重新顯示時的位置變化不會被當成使用者捲動。
+      scrollMark.current = { top: 0, height: 0, client: 0 };
+      return;
+    }
+    const measure = (): ScrollMark =>
+      ({ top: element.scrollTop, height: element.scrollHeight, client: element.clientHeight });
+    stickToBottom.current = shouldFollow(
+      stickToBottom.current, scrollMark.current, measure(),
+      performance.now() < scrollInput.current.until ? scrollInput.current : undefined,
+    );
+    if (stickToBottom.current) element.scrollTop = element.scrollHeight;
+    scrollMark.current = measure();
+    setShowLatest(!stickToBottom.current && distanceToEnd(scrollMark.current) >= NEAR_END_PX);
   }, []);
 
   const jumpToLatest = useCallback(() => {
+    stickToBottom.current = true;
+    // 先前往上捲的平滑動畫可能還沒停，不能讓它取消這次跳轉。
+    scrollInput.current = { direction: "down", until: performance.now() + 500 };
     const element = scroll.current;
-    if (!element) return;
-    element.scrollTop = element.scrollHeight;
+    // 先移到結尾，updateScroll 才不會把目前位置當成使用者往上捲。
+    if (element) element.scrollTop = element.scrollHeight;
     updateScroll();
   }, [updateScroll]);
 
@@ -286,14 +297,11 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     const content = history.current;
     if (!element || !content) return;
     // Follow both streamed text and late layout changes (Markdown, split resize).
-    const observer = new ResizeObserver(() => {
-      if (stickToBottom.current) jumpToLatest();
-      else updateScroll();
-    });
+    const observer = new ResizeObserver(updateScroll);
     observer.observe(element);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [jumpToLatest, updateScroll]);
+  }, [updateScroll]);
 
   useLayoutEffect(() => {
     if (!active) return;
@@ -304,6 +312,13 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     if (canSend) input.current?.focus();
     else if (view.busy) cancel.current?.focus();
   }, [active, canSend, view.busy]);
+
+  function markScrollInput(direction: ScrollInput["direction"]) {
+    const element = scroll.current;
+    const end = direction === "down" && element ? element.scrollHeight - element.clientHeight : undefined;
+    // 涵蓋按鍵與滾輪的平滑捲動。
+    scrollInput.current = { direction, end, until: performance.now() + 500 };
+  }
 
   function fillSuggestion() {
     if (!suggestion) return;
@@ -485,7 +500,23 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         <div className="acp-history">
           <div className="acp-transcript" ref={scroll} tabIndex={hasHistory ? 0 : undefined}
             role={hasHistory ? "region" : undefined} aria-label={hasHistory ? t("acp.history") : undefined}
+            // 跟隨時由這裡控制位置；瀏覽器的捲動錨定會往上修正，看起來像使用者捲動。
+            style={{ overflowAnchor: showLatest ? undefined : "none" }}
             onScroll={updateScroll}
+            onWheel={(event) => { if (event.deltaY) markScrollInput(event.deltaY < 0 ? "up" : "down"); }}
+            onTouchMove={() => markScrollInput("unknown")}
+            onKeyDown={(event) => {
+              if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) markScrollInput("up");
+              else if (["ArrowDown", "PageDown", "End", " "].includes(event.key)) markScrollInput("down");
+            }}
+            // 用 Tab 移到上方的按鈕時，瀏覽器會把它捲進畫面。
+            onFocus={(event) => { if (event.target !== event.currentTarget) markScrollInput("unknown"); }}
+            onPointerDown={() => { scrollInput.current = { direction: "unknown", until: Infinity }; }}
+            onPointerMove={(event) => {
+              // 拖曳捲軸時不一定收得到 pointerup，改由放開後的移動解除。
+              if (!event.buttons && scrollInput.current.until === Infinity) markScrollInput("unknown");
+            }}
+            onPointerUp={() => markScrollInput("unknown")}
             onClickCapture={(event) => {
               // Keep a disclosure in place when the user expands a large output.
               if (event.target instanceof Element && event.target.closest("summary")) stickToBottom.current = false;
@@ -523,8 +554,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             <span aria-hidden="true">↓</span> {t("acp.latest")}
           </button>}
         </div>
+        <AcpWorkers id={id} busy={view.busy} transcript={view.transcript} waitingTools={view.waitingTools} />
         {status === "running" && view.turnStartedAt !== undefined && (
-          <WorkingLine key={view.turnStartedAt} startedAt={view.turnStartedAt} active={active} />
+          <WorkingLine key={view.turnStartedAt} startedAt={view.turnStartedAt} />
         )}
         {permission && <div className="acp-permission" role="group" aria-label={t("acp.approval")}>
           <div className="acp-permission-prompt" data-acp-focus tabIndex={-1}>

@@ -20,7 +20,13 @@ export interface ToolCallLocation {
   line?: number;
 }
 
-export interface ToolCall {
+/** Claude adapter 放在 _meta.claudeCode 的 subagent 資訊；其他 agent 不會有。 */
+export interface ToolOrigin {
+  toolName?: string;
+  parentToolUseId?: string;
+}
+
+export interface ToolCall extends ToolOrigin {
   toolCallId: string;
   title: string;
   kind?: ToolKind;
@@ -29,6 +35,8 @@ export interface ToolCall {
   locations?: ToolCallLocation[];
   rawInput?: unknown;
   rawOutput?: unknown;
+  /** 在背景啟動：completed 只代表啟動完成，不代表工作結束。 */
+  background?: true;
 }
 
 export type ToolCallUpdate = Partial<ToolCall> & Pick<ToolCall, "toolCallId">;
@@ -82,7 +90,7 @@ export interface PromptSuggestion {
 
 export type SessionUpdate =
   | { sessionUpdate: "prompt_suggestions_update"; suggestions: PromptSuggestion[] }
-  | { sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk"; content: ContentBlock; messageId?: string }
+  | { sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk"; content: ContentBlock; messageId?: string; parentToolUseId?: string }
   | ({ sessionUpdate: "tool_call" } & ToolCall)
   | ({ sessionUpdate: "tool_call_update" } & ToolCallUpdate)
   | { sessionUpdate: "plan"; entries: PlanEntry[] }

@@ -1,7 +1,7 @@
 import { Component, lazy, memo, Suspense } from "react";
 import { cleanAcpText } from "../../acp/decode";
-import { changedFilesFromTool, type TranscriptEntry } from "../../acp/transcript";
-import type { ContentBlock, ToolCall } from "../../acp/types";
+import { changedFilesFromTool, isSubagent, type ToolEntry as ToolEntryData, type TranscriptEntry } from "../../acp/transcript";
+import type { ContentBlock } from "../../acp/types";
 import { useT } from "../../i18n";
 import { useUiStore } from "../../store/ui";
 
@@ -31,10 +31,13 @@ function blockText(block: ContentBlock): string | undefined {
   if (block.type === "resource" && "text" in block.resource) return block.resource.text;
 }
 
-function ToolEntry({ tool, sessionId }: { tool: Readonly<ToolCall>; sessionId: string }) {
+function ToolEntry({ entry, sessionId }: { entry: ToolEntryData; sessionId: string }) {
   const t = useT();
-  const status = tool.status ?? "pending";
-  const title = cleanAcpText(tool.title);
+  const { tool, children } = entry;
+  // 背景 subagent 一啟動就回報 completed，只能說它已經啟動。
+  const status = isSubagent(entry) && tool.background && tool.status === "completed"
+    ? "background" : tool.status ?? "pending";
+  const title = children && tool.title === tool.toolCallId ? t("acp.workers.subagent") : cleanAcpText(tool.title);
   const heading = <>
     <span className="acp-tool-mark" aria-hidden="true">
       {status === "completed" ? "✓" : status === "failed" ? "×" : "›"}
@@ -68,14 +71,19 @@ function ToolEntry({ tool, sessionId }: { tool: Readonly<ToolCall>; sessionId: s
   const fallback = !output?.some(Boolean) && raw != null
     ? cleanAcpText(typeof raw === "string" ? raw : JSON.stringify(raw))
     : "";
-  if (!output?.some(Boolean) && !fallback) {
+  if (!output?.some(Boolean) && !fallback && !children) {
     return <div className="acp-entry acp-tool" data-status={status}>
       <div className="acp-tool-heading">{heading}</div>
     </div>;
   }
   return <details className="acp-entry acp-tool" data-status={status}>
     <summary className="acp-tool-heading">{heading}</summary>
-    <div className="acp-tool-output">{fallback ? <pre>{fallback}</pre> : output}</div>
+    <div className="acp-tool-output">
+      {children && <div className="acp-subagent" role="group" aria-label={t("acp.workers.activity")}>
+        <TranscriptEntries entries={children} agentName={title} sessionId={sessionId} />
+      </div>}
+      {fallback ? <pre>{fallback}</pre> : output}
+    </div>
   </details>;
 }
 
@@ -88,7 +96,7 @@ const Entry = memo(function Entry({ entry, agentName, startsReply, sessionId }: 
   sessionId: string;
 }) {
   const t = useT();
-  if (entry.kind === "tool") return <ToolEntry tool={entry.tool} sessionId={sessionId} />;
+  if (entry.kind === "tool") return <ToolEntry entry={entry} sessionId={sessionId} />;
   if (entry.kind === "thought") {
     return <details className="acp-entry acp-thought">
       <summary>{t("acp.thought")}</summary>

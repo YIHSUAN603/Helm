@@ -1,6 +1,7 @@
 """Run a fake ACP agent through the real pane, ApprovalPanel, and helm-ctl."""
 
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -162,12 +163,11 @@ export async function resolve(path) { return "/repo/" + path; }
 """
 
 
-def main():
-    r = Results()
-    with dev_server(), sync_playwright() as p:
-        browser = p.chromium.launch()
-        ctx, page = fresh_page(browser)
-
+@contextmanager
+def open_app(browser):
+    """載入 app 並換掉 IPC，提供 (ctx, page, caller, ctl)。"""
+    ctx, page = fresh_page(browser)
+    try:
         def mock(pattern, source):
             page.route(pattern, lambda route: route.fulfill(body=source, content_type="text/javascript"))
 
@@ -211,6 +211,13 @@ def main():
             page.wait_for_function("id => id in window.__ctlReplies", arg=req)
             return page.evaluate("id => window.__ctlReplies[id]", req)
 
+        yield ctx, page, caller, ctl
+    finally:
+        ctx.close()
+
+
+def check_session(r, browser):
+    with open_app(browser) as (ctx, page, caller, ctl):
         page.locator(".sidebar-session-launchers").first.click()
         claude_mark = '[data-agent-mark="claude-code"]'
         codex_mark = '[data-agent-mark="codex"]'
@@ -800,7 +807,269 @@ def main():
             "async id => !(await import('/src/acp/runtime.ts')).getAcpView(id).suggestions", muted))
         expect(fill_button).to_have_count(0)
 
-        ctx.close()
+
+def check_scroll_and_workers(r, page, ctl):
+    """捲動跟隨，以及 subagent 與 helm-ctl 子 session 的 worker 列。"""
+    target = ctl("new", {"launcher": "Claude Code (ACP)", "focus": True})["result"]["id"]
+    pane = page.locator('.pane[data-active="true"]')
+    prompt = pane.locator("[data-agent-input]")
+    transcript = pane.locator(".acp-transcript")
+    latest = pane.get_by_role("button", name="回到最新訊息")
+    strip = pane.locator(".acp-workers")
+    rows = strip.locator(".acp-worker")
+    expect(prompt).to_be_enabled()
+
+    def deliver(*updates):
+        page.evaluate("""([id, updates]) => updates.forEach(update => window.__acpDeliver[id]({
+          method: "session/update", params: { sessionId: "session-" + id, update } }))""", [target, list(updates)])
+
+    def finish():
+        page.evaluate("""id => window.__acpDeliver[id]({
+          id: window.__acpWrites.filter(x => x.processId === id && x.method === "session/prompt").at(-1).id,
+          result: { stopReason: "end_turn" } })""", target)
+        expect(prompt).to_be_enabled()
+
+    def stream(frames):
+        """每個 frame 送一段文字，等畫面更新完才回來。"""
+        page.evaluate("""async ([id, frames]) => {
+          const frame = () => new Promise(requestAnimationFrame);
+          for (let i = 0; i < frames; i++) {
+            window.__acpDeliver[id]({ method: "session/update", params: { sessionId: "session-" + id, update: {
+              sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Streamed paragraph.\\n\\n" } } } });
+            await frame();
+          }
+          for (let i = 0; i < 4; i++) await frame();
+        }""", [target, frames])
+
+    def gap():
+        return transcript.evaluate("e => e.scrollHeight - e.scrollTop - e.clientHeight")
+
+    def at_end(label):
+        try:
+            page.wait_for_function("""() => {
+              const e = document.querySelector('.pane[data-active="true"] .acp-transcript');
+              return e.scrollHeight > e.clientHeight && e.scrollHeight - e.scrollTop - e.clientHeight < 3;
+            }""", timeout=3000)
+            r.check(label, True)
+        except Exception:
+            r.check(label + f" (gap {gap()})", False)
+
+    def stays_put(label):
+        # 等平滑捲動停下來再取基準位置。
+        transcript.evaluate("""async e => {
+          for (let top = NaN, still = 0; still < 10; still = e.scrollTop === top ? still + 1 : 0) {
+            top = e.scrollTop;
+            await new Promise(requestAnimationFrame);
+          }
+        }""")
+        top = transcript.evaluate("e => e.scrollTop")
+        stream(20)
+        r.check(label, abs(transcript.evaluate("e => e.scrollTop") - top) < 2 and gap() > 32)
+
+    prompt.fill("hold while streaming")
+    prompt.press("Enter")
+    stream(60)
+    at_end("streamed output is followed")
+
+    transcript.hover()
+
+    def stream_in_background():
+        """串流約一秒，不等它結束。"""
+        page.evaluate("""id => { (async () => {
+          for (let i = 0; i < 60; i++) {
+            window.__acpDeliver[id]({ method: "session/update", params: { sessionId: "session-" + id, update: {
+              sessionUpdate: "agent_message_chunk", content: { type: "text", text: "More.\\n\\n" } } } });
+            await new Promise(requestAnimationFrame);
+          }
+        })(); }""", target)
+
+    # 串流進行中往上滾一小格，不能被拉回結尾。
+    stream_in_background()
+    page.mouse.wheel(0, -20)
+    expect(latest).to_be_visible()
+    stays_put("a small wheel step during streaming is not pulled back")
+    latest.click()
+    at_end("jump to latest returns to the end")
+    stream(10)
+    at_end("jump to latest resumes following")
+    transcript.press("PageUp")
+    expect(latest).to_be_visible()
+    stays_put("keyboard scrolling stops following")
+    transcript.press("End")
+    expect(latest).to_have_count(0)
+    stream(10)
+    at_end("returning to the end resumes following")
+
+    def drag_scrollbar(delta):
+        """拖曳捲軸滑塊；先算出滑塊目前的位置。"""
+        x, y, width = transcript.evaluate("""e => {
+          const box = e.getBoundingClientRect();
+          const middle = (e.scrollTop + e.clientHeight / 2) / e.scrollHeight;
+          return [box.right - (e.offsetWidth - e.clientWidth) / 2, box.top + middle * box.height,
+            e.offsetWidth - e.clientWidth];
+        }""")
+        r.check("the transcript has a scrollbar to drag", width > 0)
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x, y + delta, steps=5)
+        page.mouse.up()
+
+    drag_scrollbar(-120)
+    expect(latest).to_be_visible()
+    stays_put("dragging the scrollbar stops following")
+    stream_in_background()
+    drag_scrollbar(400)
+    expect(latest).to_have_count(0)
+    page.wait_for_timeout(1000)
+    at_end("dragging back to the end while streaming resumes following")
+    transcript.press("PageUp")
+    expect(latest).to_be_visible()
+    stream_in_background()
+    transcript.press("End")
+    page.wait_for_timeout(1200)
+    at_end("pressing End while streaming resumes following")
+
+    # 瀏覽器夾住位置後、捲動事件送達前內容又恢復或成長，不算使用者捲動。
+    for height in ("60px", "400px"):
+        transcript.evaluate("""async (e, height) => {
+          const entries = e.querySelector(".acp-entries");
+          const spacer = entries.appendChild(document.createElement("div"));
+          spacer.style.height = "60px";
+          for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+          spacer.style.height = "0px";
+          void e.scrollTop;
+          spacer.style.height = height;
+          for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+          spacer.remove();
+        }""", height)
+        stream(5)
+        at_end(f"a clamped position does not stop following ({height})")
+    transcript.evaluate("e => { e.scrollTop -= 300; }")
+    at_end("a programmatic scroll does not stop following")
+
+    page.evaluate("async id => (await import('/src/store/sessions.ts')).useSessionStore.getState().setActive(id)",
+                  page.evaluate("window.__ptySpawned[0]"))
+    stream(20)
+    page.evaluate("async id => (await import('/src/store/sessions.ts')).useSessionStore.getState().setActive(id)", target)
+    at_end("a pane that streamed while hidden is shown at the end")
+    finish()
+
+    transcript.press("Home")
+    expect(latest).to_be_visible()
+    prompt.fill("hold for workers")
+    prompt.press("Enter")
+    at_end("sending after scrolling up lands at the end")
+    stream(20)
+    at_end("the new turn is followed")
+    expect(strip).to_have_count(0)
+
+    def meta(**claude):
+        return {"_meta": {"claudeCode": claude}}
+
+    def launch(tool_id, title):
+        return {"sessionUpdate": "tool_call", "toolCallId": tool_id, "title": title, "kind": "think",
+                "status": "in_progress", **meta(toolName="Agent")}
+
+    def child(tool_id, parent, title):
+        return {"sessionUpdate": "tool_call", "toolCallId": tool_id, "title": title, "kind": "read",
+                "status": "in_progress", **meta(toolName="Read", parentToolUseId=parent)}
+
+    deliver(launch("fg", "Review the parser"), launch("bg", "Audit the docs"),
+            child("fg-1", "fg", "Read parser.ts"),
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Subagent note"},
+             **meta(parentToolUseId="fg")},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "bg", "status": "completed",
+             **meta(toolName="Agent", toolResponse={"status": "async_launched"})})
+    expect(rows).to_have_count(2)
+    expect(strip.locator("summary")).to_have_text("Worker：2 個執行中")
+    expect(rows.nth(0)).to_contain_text("Review the parser")
+    expect(rows.nth(0)).to_contain_text("Read parser.ts")
+    expect(rows.nth(1)).to_contain_text("背景執行中")
+    at_end("the worker strip keeps the end in view")
+    launched = transcript.locator(".acp-entries > .acp-tool")
+    expect(launched).to_have_count(2)
+    expect(launched.nth(1)).to_contain_text("已在背景啟動")
+    expect(launched.nth(0).locator(".acp-subagent")).to_contain_text("Subagent note")
+
+    page.evaluate("""id => window.__acpDeliver[id]({ id: "bg-permission", method: "session/request_permission", params: {
+      sessionId: "session-" + id,
+      toolCall: { toolCallId: "bg-1", title: "Write notes.md", _meta: { claudeCode: { parentToolUseId: "bg" } } },
+      options: [{ optionId: "once", name: "Allow it", kind: "allow_once" }],
+    } })""", target)
+    expect(rows.nth(0)).to_contain_text("Audit the docs")
+    expect(rows.nth(0)).to_contain_text("等待核准")
+    at_end("the approval box keeps the end in view")
+    # 這個替身把任何核准結果都當成回合結束，所以核准後整輪結束，worker 也要離開。
+    pane.get_by_role("button", name="Allow it").click()
+    expect(prompt).to_be_enabled()
+    expect(strip).to_have_count(0)
+
+    prompt.fill("hold until cancelled")
+    prompt.press("Enter")
+    deliver(launch("fg-2", "Doomed worker"))
+    expect(rows).to_have_count(1)
+
+    # 看得見但沒有焦點的分割 pane 要繼續計時；隱藏後再出現要立即更新。
+    set_active = "async id => (await import('/src/store/sessions.ts')).useSessionStore.getState().setActive(id)"
+    neighbour = ctl("split", {"target": target, "dir": "right", "launcher": "Codex (ACP)", "focus": True})["result"]["id"]
+    beside = page.locator('.pane[data-in-layout="true"][data-active="false"]')
+    clocks = beside.locator(".acp-worker-time, .acp-working")
+    expect(clocks).to_have_count(2)
+    before = clocks.all_text_contents()
+    page.wait_for_timeout(2200)
+    after = clocks.all_text_contents()
+    r.check("an unfocused split pane keeps its clocks running", all(a != b for a, b in zip(before, after)))
+    page.evaluate(set_active, page.evaluate("window.__ptySpawned[0]"))
+    page.wait_for_timeout(2200)
+    page.evaluate(set_active, neighbour)
+    page.wait_for_timeout(200)
+    r.check("clocks refresh as soon as the pane is shown again",
+            all(a != b for a, b in zip(after, clocks.all_text_contents())))
+    ctl("close", {"target": neighbour})
+    page.evaluate(set_active, target)
+    pane.get_by_role("button", name="取消本輪").click()
+    expect(strip).to_have_count(0)
+
+    child_id = page.evaluate("""async parent => {
+      const id = window.__ctlSend(parent, "new", { launcher: "Claude Code (ACP)", name: "reviewer" });
+      while (!(id in window.__ctlReplies)) await new Promise(requestAnimationFrame);
+      return window.__ctlReplies[id].result.id;
+    }""", target)
+    # 建立後不再有任何狀態變化，名稱也要出現。
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text("reviewer")
+    page.evaluate("""async id => (await import('/src/store/sessions.ts')).useSessionStore.getState()
+      .setAgentState(id, "waiting", "Bash: npm test\\nsecond line", "approval")""", child_id)
+    expect(strip.locator("summary")).to_have_text("Worker：1 個等待中")
+    expect(rows.first).to_contain_text("Bash: npm test")
+    expect(rows.first).not_to_contain_text("second line")
+    pane_style = pane.get_attribute("style")
+    pane.evaluate("e => { e.style.width = '200px'; e.style.height = '300px'; }")
+    rows.first.click(trial=True)
+    r.check("the strip fits a narrow pane", strip.evaluate("e => e.scrollWidth <= e.clientWidth"))
+    pane.evaluate("(e, style) => e.setAttribute('style', style ?? '')", pane_style)
+    rows.first.press("Enter")
+    r.eq("choosing a session worker activates it", page.evaluate(
+        "async () => (await import('/src/store/sessions.ts')).useSessionStore.getState().activeId"), child_id)
+
+
+def check_workers(r, browser):
+    with open_app(browser) as (_, page, _, ctl):
+        page.set_default_timeout(8000)
+        check_scroll_and_workers(r, page, ctl)
+
+
+PARTS = {"session": check_session, "workers": check_workers}
+
+
+def main():
+    """預設全部執行；給名稱就只跑那一部分，例如 `test_acp_session.py workers`。"""
+    r = Results()
+    with dev_server(), sync_playwright() as p:
+        # headless 預設隱藏捲軸，拖曳測試需要它。
+        browser = p.chromium.launch(ignore_default_args=["--hide-scrollbars"])
+        for name in sys.argv[1:] or PARTS:
+            PARTS[name](r, browser)
         browser.close()
     return r.report("ACP session")
 

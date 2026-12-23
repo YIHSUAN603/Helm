@@ -1,7 +1,7 @@
 import type {
   AgentAuthMethod, AvailableCommand, ConfigOption, ContentBlock, InitializeResult, NewSessionResult,
   PermissionRequest, PlanEntry, PromptResult, PromptSuggestion, SessionModeState, SessionUpdate,
-  ToolCallContent, ToolCallUpdate, UsageCost,
+  ToolCallContent, ToolCallUpdate, ToolOrigin, UsageCost,
 } from "./types.ts";
 
 type Decoder<T> = (value: unknown) => T;
@@ -280,8 +280,35 @@ function location(value: unknown) {
   return { path: path(item.path), line: optional(count, item.line) };
 }
 
+function claudeMeta(item: Fields): Fields | null {
+  return read((value) => record(record(value).claudeCode), item._meta);
+}
+
+// 每個欄位各自驗證；格式錯誤的 _meta 只會被忽略，不影響整筆更新。
+function toolOrigin(meta: Fields | null): ToolOrigin {
+  const toolName = read(id, meta?.toolName);
+  const parentToolUseId = read(id, meta?.parentToolUseId);
+  return { ...(toolName !== null && { toolName }), ...(parentToolUseId !== null && { parentToolUseId }) };
+}
+
+export function runsInBackground(rawInput: unknown): boolean {
+  return read(record, rawInput)?.run_in_background === true;
+}
+
+/** 啟動結果表示 subagent 在背景執行；文字的判斷方式和 Claude adapter 相同。 */
+export function isAsyncLaunch(value: unknown): boolean {
+  const result = read(record, value);
+  if (result) return result.isAsync === true || result.status === "async_launched";
+  const first: unknown = Array.isArray(value) ? value[0] : value;
+  const output = typeof first === "string" ? first : read(record, first)?.text;
+  return typeof output === "string" && /^\s*Async agent launched\b/.test(output);
+}
+
 function toolCall(item: Fields): ToolCallUpdate {
-  const tool: ToolCallUpdate = { toolCallId: id(item.toolCallId) };
+  const meta = claudeMeta(item);
+  const tool: ToolCallUpdate = { toolCallId: id(item.toolCallId), ...toolOrigin(meta) };
+  // rawInput 與 rawOutput 的標記要先知道工具是 Agent／Task，由 transcript 合併時判斷。
+  if (isAsyncLaunch(meta?.toolResponse)) tool.background = true;
   const title = optional(label, item.title);
   const kind = optional((v) => knownValue(v, "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other") ?? "other", item.kind);
   const status = optional((v) => knownValue(v, "pending", "in_progress", "completed", "failed"), item.status);
@@ -383,7 +410,8 @@ function sessionUpdate(item: Fields): SessionUpdate {
     case "agent_thought_chunk": {
       const content = contentBlock(item.content);
       if (!content) throw INVALID;
-      return { sessionUpdate, content, messageId: optional(id, item.messageId) };
+      const { parentToolUseId } = toolOrigin(claudeMeta(item));
+      return { sessionUpdate, content, messageId: optional(id, item.messageId), ...(parentToolUseId && { parentToolUseId }) };
     }
     case "tool_call":
       return { sessionUpdate, ...toolCall(item), title: label(item.title) };
