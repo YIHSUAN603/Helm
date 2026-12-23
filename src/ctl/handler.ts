@@ -271,7 +271,7 @@ async function runSend(
   // 被標成已使用，行為和真的打字一致。
   if (target.kind === "acp") {
     if (target.agentState === "waiting") {
-      return fail({ code: "invalid_state", message: "The ACP agent is waiting for a permission decision" });
+      return fail({ code: "invalid_state", message: "The ACP agent is waiting for a decision or an answer in Helm" });
     }
     const result = sendAcpPrompt(target.id, req.text);
     if (!result.ok) {
@@ -280,6 +280,8 @@ async function runSend(
         busy: "The ACP agent is already handling a prompt",
         exited: "The ACP agent has exited",
         handoff_changed: "The ACP handoff changed before sending",
+        image_unsupported: "The ACP agent does not accept images",
+        too_large: "The ACP prompt is too large",
       };
       return fail({ code: "invalid_state", message: messages[result.reason] });
     }

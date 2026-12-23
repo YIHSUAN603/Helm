@@ -1,4 +1,5 @@
 // 時間軸：列出使用者在這個 ACP session 送過的訊息（純函式，node 測試）。
+import { attachmentNames } from "./images.ts";
 import type { TranscriptEntry } from "./transcript.ts";
 
 export interface TimelineItem {
@@ -24,7 +25,7 @@ export function userTimeline(entries: readonly TranscriptEntry[]): TimelineItem[
   const items: TimelineItem[] = [];
   entries.forEach((entry, index) => {
     if (entry.kind !== "user") return;
-    const preview = timelinePreview(entry.text) || timelinePreview((entry.fileNames ?? []).join(" "));
+    const preview = timelinePreview(entry.text) || timelinePreview((entry.fileNames ?? attachmentNames(entry.attachments)).join(" "));
     if (preview) items.push({ index, preview, at: entry.at });
   });
   return items;

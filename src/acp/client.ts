@@ -2,6 +2,8 @@ import {
   decodeAuthenticateResult, decodeConfigResult, decodeInitializeResult, decodeLine, decodeModeResult,
   decodeNewSessionResult, decodeReconnectResult, decodePermissionRequest, decodePromptResult, decodeSessionUpdate,
 } from "./decode.ts";
+import { decodeElicitationComplete } from "./elicitation.ts";
+import { ElicitationRequests, type ElicitationHandler } from "./elicitationRequests.ts";
 import type { AcpMcpServer } from "./mcp.ts";
 import type { RpcId } from "./decode.ts";
 import type {
@@ -11,6 +13,8 @@ import type {
 interface Handlers {
   onSessionUpdate(sessionId: string, update: SessionUpdate): void;
   onPermissionRequest(request: PermissionRequest, context: PermissionContext): Promise<PermissionOutcome>;
+  onElicitation?: ElicitationHandler;
+  onElicitationComplete?(elicitationId: string): void;
   onProtocolError?(reason: string): void;
 }
 
@@ -55,12 +59,14 @@ export class AcpClient {
   private readonly clientInfo: ClientInfo;
   private readonly outgoing = new Map<RpcId, PendingRequest>();
   private readonly permissions = new Map<RpcId, PendingPermission>();
+  private readonly elicitations: ElicitationRequests;
   private nextId = 1;
   private disposed?: Error;
 
   constructor(send: (line: string) => void, handlers: Handlers, options?: { clientInfo?: ClientInfo }) {
     this.send = send;
     this.handlers = handlers;
+    this.elicitations = new ElicitationRequests((message) => this.sendReply(message), handlers.onElicitation);
     this.clientInfo = options?.clientInfo ?? { name: "helm", version: "0.0.0" };
   }
 
@@ -70,6 +76,8 @@ export class AcpClient {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        session: { configOptions: { boolean: {} } },
+        ...this.elicitations.capability,
       },
       clientInfo: this.clientInfo,
     }, decodeInitializeResult);
@@ -102,7 +110,9 @@ export class AcpClient {
   }
 
   setConfigOption(sessionId: string, configId: string, value: string | boolean) {
-    return this.request("session/set_config_option", { sessionId, configId, value }, decodeConfigResult, CONFIG_TIMEOUT_MS);
+    // 規格要求 boolean 值要帶 type；select 維持原本的格式。
+    const params = { sessionId, configId, ...(typeof value === "boolean" && { type: "boolean" }), value };
+    return this.request("session/set_config_option", params, decodeConfigResult, CONFIG_TIMEOUT_MS);
   }
 
   setMode(sessionId: string, modeId: string) {
@@ -117,6 +127,7 @@ export class AcpClient {
       this.finishPermission(id, pending, CANCELLED);
       pending.controller.abort();
     }
+    this.elicitations.cancelSession(sessionId);
   }
 
   receive(line: string): void {
@@ -146,6 +157,15 @@ export class AcpClient {
         return;
       }
       case "notification": {
+        if (message.method === "elicitation/complete") {
+          const elicitationId = decodeElicitationComplete(message.params);
+          if (elicitationId !== null) this.handlers.onElicitationComplete?.(elicitationId);
+          return;
+        }
+        if (message.method === "$/cancel_request") {
+          this.elicitations.cancelRequest(message.params);
+          return;
+        }
         if (message.method !== "session/update") return;
         const decoded = decodeSessionUpdate(message.params);
         if (decoded) {
@@ -160,6 +180,10 @@ export class AcpClient {
       case "request":
         if (this.permissions.has(message.id)) {
           this.report("Duplicate ACP permission request ID");
+        } else if (this.elicitations.has(message.id)) {
+          this.report("Duplicate ACP elicitation request ID");
+        } else if (message.method === "elicitation/create") {
+          this.elicitations.start(message.id, message.params);
         } else if (message.method !== "session/request_permission") {
           this.sendReply({ id: message.id, error: { code: -32601, message: "Method not found" } });
         } else {
@@ -184,10 +208,12 @@ export class AcpClient {
       this.permissions.delete(id);
       pending.controller.abort();
     }
+    this.elicitations.dispose();
   }
 
   private takeOutgoing(id: RpcId | null): PendingRequest | undefined {
     if (id === null) return undefined;
+    this.elicitations.settleRequest(id);
     const pending = this.outgoing.get(id);
     this.outgoing.delete(id);
     return pending;

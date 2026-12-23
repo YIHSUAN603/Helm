@@ -1,6 +1,8 @@
 import { homeDir, isAbsolute, resolve } from "@tauri-apps/api/path";
 import { acpKill, acpSpawn, acpStderr, acpWrite } from "../ipc/acp";
+import { routeAlert } from "../store/alertRoute";
 import { clearNotifyDedupe } from "../store/notificationRouter";
+import { clearStaleBusy, markPtyOutput } from "../store/staleBusy";
 import type { PromptSelection } from "../store/promptNotifications";
 import { getAcpWorkspaceMcp, listLaunchers } from "../agents/registry";
 import type { AcpLaunchSpec, AgentLauncher } from "../agents/types";
@@ -17,10 +19,13 @@ import {
   matchesAcpLauncher, restoreAcpHistory, saveAcpHistory, reconcileAcpReplay, updateAcpPeer,
 } from "./conversation";
 import { createAcpLaunch } from "./launch";
+import type { ElicitationRequest, ElicitationResponse } from "./elicitation";
+import { elicitationPrompt, ElicitationQueue, type ElicitationView, type OpenedElicitation } from "./elicitationQueue";
 import { selectWorkspaceMcp, type AcpMcpServer } from "./mcp";
 import {
   nextRecentModel, parseRecentModels, pushRecent, queueReleaseAfterTurn, type QueueHoldReason, type ShellRun, type TurnOutcome,
 } from "./composer";
+import { attachmentNames, imageBlock, promptTooLarge, type AcpImage } from "./images";
 import { isAcpClearCommand, isAcpSlashCommand, type AcpFileLink } from "./promptInput";
 import { AcpStartupTimeout, classifyAcpStartupFailure, isAcpSessionMissing, type AcpStartupFailure } from "./startup";
 import { cleanAcpText, truncateDisplayText } from "./decode";
@@ -62,6 +67,8 @@ export interface AcpPromptPayload {
    * 能還原成 chip；`@path` 提及與行範圍仍在 text 裡，重新送出時會再解析。
    */
   restore?: { files: readonly AcpFileLink[]; shellRuns: readonly ShellRun[] };
+  /** 貼上的圖片；送在所有其他區塊之後。 */
+  images?: readonly AcpImage[];
 }
 
 /**
@@ -84,6 +91,8 @@ interface AcpViewState {
   queued?: QueuedPrompt;
   /** 轉接器的 promptCapabilities.embeddedContext：可以直接送 embedded resource。 */
   embeddedContext?: boolean;
+  /** 轉接器的 promptCapabilities.image：可以送圖片。 */
+  imagePrompt?: boolean;
   canRetry?: boolean;
   canSwitchBack?: boolean;
   connection?: "new" | "reconnected" | "replaced";
@@ -97,6 +106,9 @@ interface AcpViewState {
   notices: readonly AcpNotice[];
   cwd?: string;
   permission?: PermissionView;
+  /** agent 的提問，依收到的順序；不是審批，只能由使用者在 pane 裡作答。 */
+  elicitations?: readonly ElicitationView[];
+  openedUrls?: readonly OpenedElicitation[];
 }
 
 interface PendingPermission {
@@ -137,8 +149,14 @@ interface Controller {
   /** Set while /clear waits for session/new, so the new session's early updates are buffered. */
   clearing?: boolean;
   embeddedContext?: boolean;
+  imagePrompt?: boolean;
   /** 本輪被要求取消（cancelAcpTurn 設定、prompt-sent 重設）：有些 adapter 取消後仍回 end_turn。 */
   cancelRequested?: boolean;
+  elicitations: ElicitationQueue;
+  /** 目前寫進 session store 的提問；換掉或答完時要先清掉 waiting。 */
+  shownQuestion?: ElicitationView;
+  /** 啟動期間有效：使用者回答提問後重新計算啟動逾時。 */
+  extendStartup?: (minimumMs: number) => void;
 }
 
 const blank: AcpViewState = { phase: "idle", busy: false, transcript: createTranscript(), notices: [] };
@@ -172,18 +190,48 @@ function notice(controller: Controller, entry: AcpNotice): void {
   publish(controller, { notices: [...controller.view.notices.slice(-9), entry] });
 }
 
-function syncTurn(controller: Controller, event: TurnEvent): void {
-  controller.turn = reduceTurn(controller.turn, event);
+/**
+ * 停滯偵測的心跳（ACP 版的 markPtyOutput）。只在回合進行中記錄；等使用者審批或回答提問時不記，
+ * 那段沉默不是 agent 卡住。串流時每則更新都會呼叫：markPtyOutput 只是一次 Map.set，
+ * clearStalled 在沒有停滯時直接返回，不更新 store。
+ */
+function beatAcp(controller: Controller): void {
+  if (controller.closing || !controller.view.busy || controller.permissions.length ||
+      controller.elicitations.blocking) return;
+  markPtyOutput(controller.id, Date.now());
+  useSessionStore.getState().clearStalled(controller.id);
+}
+
+/** 停止倒數並撤掉停滯標記：回合結束、等待審批或回答、行程結束、關閉。 */
+function stopAcpHeartbeat(id: string): void {
+  clearStaleBusy(id);
+  useSessionStore.getState().clearStalled(id);
+}
+
+function syncTurn(controller: Controller, event?: TurnEvent): void {
+  if (event) controller.turn = reduceTurn(controller.turn, event);
   const permission = controller.permissions[0]?.view;
   const busy = controller.turn.phase === "running";
   if (controller.view.busy !== busy || controller.view.permission !== permission) {
     const turnStartedAt = busy ? controller.view.turnStartedAt ?? Date.now() : undefined;
     publish(controller, { busy, permission, turnStartedAt });
   }
+  // 送出、審批回覆與作答後重新起算；回合結束、進入審批或阻塞型提問則停止倒數。
+  if (busy && !permission && !controller.elicitations.blocking) beatAcp(controller);
+  else stopAcpHeartbeat(controller.id);
   const store = useSessionStore.getState();
   const state = deriveAcpAgentState(controller.turn);
+  const question = state === "waiting" && permission ? undefined : controller.elicitations.blocking;
+  if (controller.shownQuestion && controller.shownQuestion !== question) {
+    // 先離開 waiting，下一個提問或審批才會重新觸發通知。
+    store.clearApproval(controller.id);
+    clearNotifyDedupe(controller.id);
+  }
+  controller.shownQuestion = question;
   if (state === "waiting" && permission) {
     store.setAgentState(controller.id, "waiting", permission.title, "approval", permission.summary);
+  } else if (question) {
+    store.setAgentState(controller.id, "waiting", elicitationPrompt(question.request), "question");
   } else if (state) {
     store.setAgentState(controller.id, state);
   } else {
@@ -242,6 +290,8 @@ function requestPermission(
   if (signal.aborted || request.sessionId !== controller.sessionId || !controller.view.busy) {
     return Promise.resolve(CANCELLED);
   }
+  // 自動核准的請求不會走到 syncTurn，所以在這裡記心跳。
+  beatAcp(controller);
   const title = cleanAcpText(request.toolCall.title ?? "") || request.toolCall.toolCallId;
   const rawInput = request.toolCall.rawInput;
   const input = cleanAcpText(typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput) ?? "");
@@ -286,6 +336,42 @@ function requestPermission(
   });
 }
 
+function elicitationsChanged(controller: Controller): void {
+  const { views, opened } = controller.elicitations;
+  publish(controller, { elicitations: views, openedUrls: opened });
+  if (controllers.get(controller.id) === controller && controller.view.phase !== "exited") syncTurn(controller);
+}
+
+function requestElicitation(controller: Controller, request: ElicitationRequest, signal: AbortSignal): Promise<ElicitationResponse> {
+  // 啟動與 /clear 期間新的 sessionId 還沒回來，先收下，確定後由 keepSession 篩掉不屬於它的。
+  const settingUp = controller.view.phase === "starting" || controller.clearing;
+  if (request.sessionId !== undefined && request.sessionId !== controller.sessionId && !settingUp) {
+    return Promise.resolve({ action: "cancel" });
+  }
+  const answer = controller.elicitations.ask(request, signal, controller.view.busy);
+  const store = useSessionStore.getState();
+  const session = store.sessions.find((item) => item.id === controller.id);
+  if (!request.blocking && session) {
+    // 非同步提問不會讓 session 進入 waiting，沒有狀態邊緣可用，所以直接送一次提醒。
+    const text = elicitationPrompt(request);
+    routeAlert(session, "question", { center: text, dedupe: text, body: text, resolved: true }, store);
+  }
+  return answer;
+}
+
+/** 使用者在 pane 裡回答提問。刻意只有這一個入口：自動核准、全部核准與 helm-ctl 都不會走到這裡。 */
+export function respondAcpElicitation(id: string, elicitation: ElicitationView, response: ElicitationResponse): boolean {
+  const controller = controllers.get(id);
+  if (!controller?.elicitations.respond(elicitation.id, response)) return false;
+  // 登入網址開啟後，使用者還要在瀏覽器完成流程。
+  controller.extendStartup?.(elicitation.request.mode === "url" && response.action === "accept" ? AUTHENTICATION_TIMEOUT_MS : 0);
+  return true;
+}
+
+export function dismissAcpOpenedUrl(id: string, elicitationId: string): void {
+  controllers.get(id)?.elicitations.dismissOpened(elicitationId);
+}
+
 async function endProcess(controller: Controller, error: unknown): Promise<void> {
   const { id } = controller;
   if (controllers.get(id) !== controller || controller.closing || controller.view.phase === "exited") return;
@@ -295,12 +381,14 @@ async function endProcess(controller: Controller, error: unknown): Promise<void>
   const message = typeof spawnError?.message === "string" ? spawnError.message : String(error);
   const store = useSessionStore.getState();
   if (shouldMarkInterrupted(controller.turn)) store.markInterrupted(id);
+  stopAcpHeartbeat(id);
   controller.turn = reduceTurn(controller.turn, { type: "process-exited" });
   // 轉接器已結束：排隊的訊息沒有地方送，直接丟棄。
   publish(controller, {
     phase: "exited", busy: false, configPending: false, permission: undefined, turnStartedAt: undefined, queued: undefined,
   });
   controller.client.dispose(message);
+  controller.elicitations.dismissOpened();
   store.clearApproval(id);
   store.setStatus(id, "exited");
   store.setAgentRunning(id, false);
@@ -359,7 +447,14 @@ async function launch(controller: Controller): Promise<void> {
     const timeout = new Promise<never>((_, reject) => {
       const launchTimeout = controller.key.startsWith("launcher:registry.") ? REGISTRY_STARTUP_TIMEOUT_MS : STARTUP_TIMEOUT_MS;
       const limit = controller.loginMethodId ? AUTHENTICATION_TIMEOUT_MS : launchTimeout;
-      timer = setTimeout(() => reject(new AcpStartupTimeout()), limit);
+      controller.extendStartup = (minimumMs) => {
+        clearTimeout(timer);
+        const wait = Math.max(limit, minimumMs);
+        // 還在等使用者回答提問時不算逾時。
+        timer = setTimeout(() => controller.elicitations.views.length
+          ? controller.extendStartup?.(minimumMs) : reject(new AcpStartupTimeout()), wait);
+      };
+      controller.extendStartup(0);
     });
     const { session: result, reconnected } = await Promise.race([
       setupSession(controller, session, cwd),
@@ -399,13 +494,16 @@ async function launch(controller: Controller): Promise<void> {
     }
     controller.setupUpdates = [];
     const connection = reconnected ? "reconnected" : session.acp.sessionId ? "replaced" : "new";
-    publish(controller, { phase: "ready", transcript, connection, embeddedContext: controller.embeddedContext });
+    publish(controller, { phase: "ready", transcript, connection, embeddedContext: controller.embeddedContext,
+      imagePrompt: controller.imagePrompt });
+    controller.elicitations.keepSession(result.sessionId);
     persistConversation(controller);
     const model = modelOption(transcript.configOptions);
     if (model) recordRecentModel(controller.key, model.currentValue);
   } catch (error) {
     await endProcess(controller, error);
   } finally {
+    controller.extendStartup = undefined;
     clearTimeout(timer);
   }
 }
@@ -414,6 +512,7 @@ async function setupSession(controller: Controller, session: Session, cwd: strin
   const { agentCapabilities, authMethods } = await controller.client.initialize();
   controller.authMethods = authMethods;
   controller.embeddedContext = agentCapabilities.promptCapabilities?.embeddedContext === true;
+  controller.imagePrompt = agentCapabilities.promptCapabilities?.image === true;
   if (controller.loginMethodId) {
     controller.loginInProgress = true;
     if (authMethods.some(({ id }) => id === controller.loginMethodId)) {
@@ -511,6 +610,7 @@ function startController(
         if (controller.replay?.sessionId === sessionId) {
           controller.replay.transcript = applyUpdate(controller.replay.transcript, update);
         } else if (controller.sessionId === sessionId) {
+          beatAcp(controller);
           updateSession(controller, update);
         } else if ((controller.view.phase === "starting" || controller.clearing) && (
           update.sessionUpdate === "available_commands_update" ||
@@ -521,6 +621,8 @@ function startController(
         }
       },
       onPermissionRequest: (request, context) => requestPermission(controller, request, context),
+      onElicitation: (request, signal) => requestElicitation(controller, request, signal),
+      onElicitationComplete: (elicitationId) => controller.elicitations.complete(elicitationId),
       onProtocolError: (detail) => notice(controller, { key: "acp.protocolError", detail }),
     },
   );
@@ -531,6 +633,7 @@ function startController(
     id, client, key, agent, revision: conversation.revision, seenRevision, localRevision, previousAgent, loginMethodId,
     view: { ...blank, transcript: { ...createTranscript(), entries } },
     turn: initialTurnState, permissions: [], setupUpdates: [],
+    elicitations: new ElicitationQueue(() => elicitationsChanged(controller)),
   };
   controllers.set(id, controller);
   store.setStatus(id, "idle");
@@ -578,23 +681,21 @@ export async function switchAcpAgent(id: string, launcher?: AgentLauncher): Prom
   startController(id, controller?.view.transcript.entries, returnTarget);
 }
 
-export type AcpSendResult = { ok: true } | { ok: false; reason: "not_ready" | "busy" | "exited" | "handoff_changed" };
+export type AcpSendResult = { ok: true } | { ok: false; reason: "not_ready" | "busy" | "exited" | "handoff_changed" | "image_unsupported" | "too_large" };
 
 export async function setAcpSessionConfig(
   id: string,
   configId: string,
-  value: string,
+  value: string | boolean,
   options?: { recordRecent?: boolean },
 ): Promise<boolean> {
   const controller = controllers.get(id);
   if (controller?.view.phase !== "ready" || !controller.sessionId) return false;
   if (controller.view.busy || controller.view.permission || controller.view.configPending) return false;
   const option = controller.view.transcript.configOptions?.find((item) => item.id === configId);
-  if (option?.type !== "select") return false;
+  if (!option || typeof value !== (option.type === "boolean" ? "boolean" : "string")) return false;
   if (option.currentValue === value) return true;
-  if (!option.options.some((item) => "options" in item
-    ? item.options.some((choice) => choice.value === value)
-    : item.value === value)) return false;
+  if (option.type === "select" && !selectChoices(option).some((choice) => choice.value === value)) return false;
 
   const sessionId = controller.sessionId;
   const changed = await applyConfigChange(controller, async () => {
@@ -602,7 +703,9 @@ export async function setAcpSessionConfig(
     return { sessionUpdate: "config_option_update", configOptions: result.configOptions };
   });
   // F2 循環時不改最近清單的順序（見 nextRecentModel）；明確選擇才算「最近使用」。
-  if (changed && option.category === "model" && options?.recordRecent !== false) recordRecentModel(controller.key, value);
+  if (changed && option.category === "model" && typeof value === "string" && options?.recordRecent !== false) {
+    recordRecentModel(controller.key, value);
+  }
   return changed;
 }
 
@@ -658,6 +761,7 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   files?: readonly AcpFileLink[];
   context?: readonly ContentBlock[];
   labels?: readonly string[];
+  images?: readonly AcpImage[];
 }): AcpSendResult {
   const controller = controllers.get(id);
   if (controller?.view.phase === "exited") return { ok: false, reason: "exited" };
@@ -673,17 +777,20 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   const files = options?.files ?? [];
   const context = options?.context ?? [];
   const labels = options?.labels ?? [];
+  const images = (options?.images ?? []).map(imageBlock);
+  if (images.length && !controller.view.imagePrompt) return { ok: false, reason: "image_unsupported" };
   const blocks: ContentBlock[] = [];
   if (handoff) blocks.push({ type: "text", text: handoff });
-  if (text.trim() || (files.length === 0 && context.length === 0)) blocks.push({ type: "text", text });
-  blocks.push(...context, ...files);
+  if (text.trim() || (files.length === 0 && context.length === 0 && images.length === 0)) blocks.push({ type: "text", text });
+  blocks.push(...context, ...files, ...images);
+  if (images.length && promptTooLarge(blocks)) return { ok: false, reason: "too_large" };
   controller.revision += 1;
   const transcript = attributeAcpEntries(
-    appendUserPrompt(controller.view.transcript, cleanAcpText(text), files, labels), controller.agent, controller.key, controller.revision,
+    appendUserPrompt(controller.view.transcript, cleanAcpText(text), [...files, ...images], labels), controller.agent, controller.key, controller.revision,
   );
   publish(controller, { transcript });
   persistConversation(controller);
-  const summary = text.trim() ? text : [...labels, ...files.map((file) => file.name)].join(", ");
+  const summary = text.trim() ? text : [...labels, ...attachmentNames([...files, ...images])].join(", ");
   store.setGoal(id, cleanAcpText(summary), Date.now());
   controller.cancelRequested = false;
   const turnStartedAt = Date.now();
@@ -695,6 +802,7 @@ export function sendAcpPrompt(id: string, text: string, options?: {
       publish(controller, { lastTurnStats: { outputTokens: result.outputTokens, durationMs: Date.now() - turnStartedAt } });
     }
     for (const permission of [...controller.permissions]) permission.finish(CANCELLED);
+    controller.elicitations.endTurn();
     if (result.stopReason !== "cancelled" || !handoff) {
       if (!pending || handoff) controller.seenRevision = controller.revision;
       controller.localRevision = controller.revision;
@@ -707,6 +815,7 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   }, (error) => {
     if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
     for (const permission of [...controller.permissions]) permission.finish(CANCELLED);
+    controller.elicitations.endTurn();
     persistConversation(controller);
     const message = truncateDisplayText(cleanAcpText(String(error)), 1_000);
     syncTurn(controller, { type: "prompt-failed", message });
@@ -766,6 +875,7 @@ export async function clearAcpConversation(id: string): Promise<boolean> {
     store.resetAcpConversation(id, { ...EMPTY_CONVERSATION, activeKey: controller.key, revision: controller.revision });
     store.clearApproval(id);
     publish(controller, { transcript, notices: [], connection: "new", turnStartedAt: undefined });
+    controller.elicitations.keepSession(result.sessionId);
     persistConversation(controller);
     return true;
   } catch (error) {
@@ -811,7 +921,7 @@ function settleQueue(controller: Controller, outcome: TurnOutcome): void {
 function flushQueue(controller: Controller, force = false): void {
   const queued = controller.view.queued;
   if (!queued || (queued.held && !force) || controllers.get(controller.id) !== controller || !canSendNow(controller)) return;
-  if (isAcpClearCommand(queued.text) && !queued.files.length && !queued.context.length) {
+  if (isAcpClearCommand(queued.text) && !queued.files.length && !queued.context.length && !queued.images?.length) {
     // /clear 是非同步的，期間 finally 會再觸發 flush；先移出排隊格，失敗再放回（標成 held）。
     publish(controller, { queued: undefined });
     void clearAcpConversation(controller.id).then((cleared) => {
@@ -822,7 +932,7 @@ function flushQueue(controller: Controller, force = false): void {
     return;
   }
   const result = sendAcpPrompt(controller.id, queued.text, {
-    files: queued.files, context: queued.context, labels: queued.labels,
+    files: queued.files, context: queued.context, labels: queued.labels, images: queued.images,
   });
   if (controller.view.queued !== queued) return;
   if (result.ok) publish(controller, { queued: undefined });
@@ -1011,6 +1121,7 @@ export function chooseAcpPermission({ sessionId, promptId, index }: PromptSelect
 }
 
 function disposeController(controller: Controller): Promise<void> {
+  stopAcpHeartbeat(controller.id);
   if (controller.cleanup) return controller.cleanup;
   controller.client.dispose();
   controller.cleanup = controller.spawning

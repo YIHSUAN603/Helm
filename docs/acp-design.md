@@ -62,8 +62,12 @@
 | C→A | `session/close` | 需 `sessionCapabilities.close` |
 | A→C | `session/update` | notification，見 §2.4 |
 | A→C | `session/request_permission` | 見 §2.5 |
+| A→C | `elicitation/create`、`elicitation/complete` | 向使用者提問，見 §2.6 |
+| A→C | `$/cancel_request` | 目前只處理 `elicitation/create`：回 `-32800` 並收掉表單 |
 
 ### 2.3 Client 能力：v1 刻意全部不宣告
+
+（例外：`session.configOptions.boolean: {}` 只表示能顯示布林開關，不開放任何代理操作，所以有宣告。設定布林值時送 `{ sessionId, configId, type: "boolean", value }`。）
 
 `fs.readTextFile`、`fs.writeTextFile`、`terminal` 宣告後，agent 會改由 Helm 代讀寫檔、代開終端機。不宣告的理由：
 
@@ -91,6 +95,17 @@
 - params：`sessionId`、`toolCall`（ToolCallUpdate）、`options[] { optionId, name, kind }`，`kind` 為 `allow_once`／`allow_always`／`reject_once`／`reject_always`。
 - result：`{ outcome: { outcome: "selected", optionId } }` 或 `{ outcome: { outcome: "cancelled" } }`。
 - `*_always` 的範圍與有效期由 agent 決定，client 不必實作。
+
+### 2.6 `elicitation/create`（agent 向使用者提問）
+
+宣告 `elicitation: { form: {}, url: {} }`。回覆 `{ action: "accept", content? }`、`decline` 或 `cancel`；無效請求回 `-32602`。
+
+- **範圍**：綁在 `sessionId`，或綁在尚未完成的 `requestId`（例如登入、建立 session 期間）；後者在那個請求有結果時一併取消。啟動期間等使用者回答時不計入啟動逾時。
+- **form**：支援 schema 的全部欄位型別。數量與長度有上限（64 欄、每欄 512 個選項、同時 16 個請求）。`pattern` 只顯示、不執行：它是不可信的正規表示式，JS 引擎可能因回溯卡住 UI，由 agent 自己再驗。表單裡的網址不可點。
+- **url**：只收 http／https。顯示正規化後的完整網址並突顯網域，對非 HTTPS、punycode 與 `帳號@網域` 警示；按下「在瀏覽器開啟」才回 `accept` 並開啟，不預先載入。
+- **阻塞與非同步**：預設視為阻塞型，session 進入 `waiting`（kind `question`）。Codex 的 `_meta.codex.delivery: "async"` 不阻塞：只發一次提醒，回合結束或取消後仍可作答，回答後可能在沒有 `session/prompt` 的情況下繼續串流。
+- **收尾**：`session/cancel` 與回合結束取消該回合的阻塞型提問；`/clear` 取消舊工作階段的全部提問；行程結束、切換 agent、關閉時直接丟棄。閒置時收到的阻塞型提問照常顯示。
+- **不是審批**：自動核准、全部核准、ApprovalPanel 與 helm-ctl 的 `approve`／`reject` 都不會代答，`send` 回 `invalid_state`。唯一入口是 `respondAcpElicitation`。
 
 ## 3. 可用的 agent（2026-12 查證）
 
@@ -179,12 +194,13 @@ acp?: {
 | `agent_thought_chunk`／`agent_message_chunk` | `thinking` |
 | 有任何 `tool_call` 為 `pending`／`in_progress` | `tool` |
 | 有待回覆的 `request_permission` | `waiting`（kind `approval`） |
+| 有待回答的阻塞型 `elicitation/create`（不限回合中） | `waiting`（kind `question`）；同時有審批時審批優先 |
 | `stopReason: end_turn` | `done` |
 | `stopReason: cancelled` | 清除狀態（使用者自己取消，不發完成通知） |
 | `refusal`／`max_tokens`／`max_turn_requests`、JSON-RPC error | `error` |
 | 行程結束且這一輪仍在進行 | `markInterrupted`（同 PTY 的 `onExit`） |
 
-`waiting` 優先於其他狀態；權限請求回覆後依剩下的 tool call 重新推導。不需要 `TOOL_HOLD_MS`、`programScanVerdict` 等掃描補丁，也不執行 `onScan`／`onTitle`。通知走 `detectAgentEvent` 的邊緣判斷，所以 `done`／`error`／`stalled`／`interrupted` 與 PTY session 行為一致。
+`waiting` 優先於其他狀態；權限請求回覆後依剩下的 tool call 重新推導。不需要 `TOOL_HOLD_MS`、`programScanVerdict` 等掃描補丁，也不執行 `onScan`／`onTitle`。通知走 `detectAgentEvent` 的邊緣判斷，所以 `done`／`error`／`stalled`／`interrupted` 與 PTY session 行為一致。`stalled` 的心跳由 ACP runtime 自己記（送出 prompt、`session/update`、權限請求與回覆後）；等待審批期間停止倒數，避免把使用者的沉默當成 agent 卡住。
 
 ### 5.2 審批
 
@@ -225,6 +241,7 @@ acp?: {
 - 點選輸入框下方的模型按鈕或輸入 `/model`，依序選擇模型與推理強度（清單以 ↑↓ 選擇、Enter 確認、Esc 關閉）。選定模型後重新讀取 adapter 回報的推理強度選項，有選項才進入第二步。adapter 沒有提供模型設定、但宣告了自己的 `/model` 指令時，`/model` 照常送給 adapter（`opensAcpModelPicker`）。
 - 權限模式是輸入框下方獨立的下拉選單；只支援舊版 `modes` 的 adapter 使用 `session/set_mode`。工作目錄與剩餘 context 顯示在標頭。
 - **鍵盤分層**：`isTextEntry` 將帶有 `data-agent-input` 的 ACP 輸入框視為終端輸入區，保留 `Ctrl+A` 前綴。一般文字欄位維持原生編輯快捷鍵。
+- **圖片與拖放**：把 OS 檔案拖到 ACP pane 會加成 `resource_link` 附件。輸入框可貼上 PNG、JPEG、WebP、GIF（需 adapter 宣告 `promptCapabilities.image`），以 `image` content block 送出；單張上限 5 MB、每則最多 5 張。對話紀錄以 data URL 顯示使用者與 agent 的圖片，不載入遠端 URI；記憶體預算每個 pane 48 MiB，超出時清掉最舊的；歷史快照只留標籤。
 
 ## 6. 對話切換、持久化與重啟
 
@@ -373,6 +390,7 @@ acpStderr(id: string): Promise<string>
 | `types.ts` | v1 協定型別的子集（§2） |
 | `decode.ts` | 一行文字 → 型別化的 JSON-RPC 訊息或拒收原因；`session/update` 各變體的驗證 |
 | `client.ts` | `AcpClient`：與傳輸無關（建構時給 `send(line)`），`receive(line)` 餵入收到的行；提供 `initialize`／`newSession`／`prompt`／`cancel`，以 handler 回報 `session/update` 與 `session/request_permission`；`dispose()` 讓所有等待中的 request 失敗 |
+| `elicitation.ts`、`elicitationRequests.ts`、`elicitationQueue.ts` | 提問的解碼與表單／URL 驗證、JSON-RPC 請求的收尾（每個請求只回一次）、等待回答的清單（§2.6） |
 | `stateMap.ts` | turn 狀態的 reducer 與 → `AgentState` 的推導（§5.1） |
 | `transcript.ts` | 對話紀錄的 reducer（chunk 合併、tool call upsert）、最後回覆、plan → `BriefTask[]`、diff → `ChangedFile[]` |
 
