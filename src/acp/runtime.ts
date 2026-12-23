@@ -1,6 +1,7 @@
 import { homeDir, isAbsolute, resolve } from "@tauri-apps/api/path";
 import { acpKill, acpSpawn, acpStderr, acpWrite } from "../ipc/acp";
 import { clearNotifyDedupe } from "../store/notificationRouter";
+import { clearStaleBusy, markPtyOutput } from "../store/staleBusy";
 import type { PromptSelection } from "../store/promptNotifications";
 import { getAcpWorkspaceMcp, listLaunchers } from "../agents/registry";
 import type { AcpLaunchSpec, AgentLauncher } from "../agents/types";
@@ -172,6 +173,23 @@ function notice(controller: Controller, entry: AcpNotice): void {
   publish(controller, { notices: [...controller.view.notices.slice(-9), entry] });
 }
 
+/**
+ * 停滯偵測的心跳（ACP 版的 markPtyOutput）。只在回合進行中記錄；等使用者審批時不記，
+ * 那段沉默不是 agent 卡住。串流時每則更新都會呼叫：markPtyOutput 只是一次 Map.set，
+ * clearStalled 在沒有停滯時直接返回，不更新 store。
+ */
+function beatAcp(controller: Controller): void {
+  if (controller.closing || !controller.view.busy || controller.permissions.length) return;
+  markPtyOutput(controller.id, Date.now());
+  useSessionStore.getState().clearStalled(controller.id);
+}
+
+/** 停止倒數並撤掉停滯標記：回合結束、等待審批、行程結束、關閉。 */
+function stopAcpHeartbeat(id: string): void {
+  clearStaleBusy(id);
+  useSessionStore.getState().clearStalled(id);
+}
+
 function syncTurn(controller: Controller, event: TurnEvent): void {
   controller.turn = reduceTurn(controller.turn, event);
   const permission = controller.permissions[0]?.view;
@@ -180,6 +198,9 @@ function syncTurn(controller: Controller, event: TurnEvent): void {
     const turnStartedAt = busy ? controller.view.turnStartedAt ?? Date.now() : undefined;
     publish(controller, { busy, permission, turnStartedAt });
   }
+  // 送出與審批回覆後重新起算；回合結束或進入審批則停止倒數。
+  if (busy && !permission) beatAcp(controller);
+  else stopAcpHeartbeat(controller.id);
   const store = useSessionStore.getState();
   const state = deriveAcpAgentState(controller.turn);
   if (state === "waiting" && permission) {
@@ -242,6 +263,8 @@ function requestPermission(
   if (signal.aborted || request.sessionId !== controller.sessionId || !controller.view.busy) {
     return Promise.resolve(CANCELLED);
   }
+  // 自動核准的請求不會走到 syncTurn，所以在這裡記心跳。
+  beatAcp(controller);
   const title = cleanAcpText(request.toolCall.title ?? "") || request.toolCall.toolCallId;
   const rawInput = request.toolCall.rawInput;
   const input = cleanAcpText(typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput) ?? "");
@@ -295,6 +318,7 @@ async function endProcess(controller: Controller, error: unknown): Promise<void>
   const message = typeof spawnError?.message === "string" ? spawnError.message : String(error);
   const store = useSessionStore.getState();
   if (shouldMarkInterrupted(controller.turn)) store.markInterrupted(id);
+  stopAcpHeartbeat(id);
   controller.turn = reduceTurn(controller.turn, { type: "process-exited" });
   // 轉接器已結束：排隊的訊息沒有地方送，直接丟棄。
   publish(controller, {
@@ -511,6 +535,7 @@ function startController(
         if (controller.replay?.sessionId === sessionId) {
           controller.replay.transcript = applyUpdate(controller.replay.transcript, update);
         } else if (controller.sessionId === sessionId) {
+          beatAcp(controller);
           updateSession(controller, update);
         } else if ((controller.view.phase === "starting" || controller.clearing) && (
           update.sessionUpdate === "available_commands_update" ||
@@ -583,18 +608,16 @@ export type AcpSendResult = { ok: true } | { ok: false; reason: "not_ready" | "b
 export async function setAcpSessionConfig(
   id: string,
   configId: string,
-  value: string,
+  value: string | boolean,
   options?: { recordRecent?: boolean },
 ): Promise<boolean> {
   const controller = controllers.get(id);
   if (controller?.view.phase !== "ready" || !controller.sessionId) return false;
   if (controller.view.busy || controller.view.permission || controller.view.configPending) return false;
   const option = controller.view.transcript.configOptions?.find((item) => item.id === configId);
-  if (option?.type !== "select") return false;
+  if (!option || typeof value !== (option.type === "boolean" ? "boolean" : "string")) return false;
   if (option.currentValue === value) return true;
-  if (!option.options.some((item) => "options" in item
-    ? item.options.some((choice) => choice.value === value)
-    : item.value === value)) return false;
+  if (option.type === "select" && !selectChoices(option).some((choice) => choice.value === value)) return false;
 
   const sessionId = controller.sessionId;
   const changed = await applyConfigChange(controller, async () => {
@@ -602,7 +625,9 @@ export async function setAcpSessionConfig(
     return { sessionUpdate: "config_option_update", configOptions: result.configOptions };
   });
   // F2 循環時不改最近清單的順序（見 nextRecentModel）；明確選擇才算「最近使用」。
-  if (changed && option.category === "model" && options?.recordRecent !== false) recordRecentModel(controller.key, value);
+  if (changed && option.category === "model" && typeof value === "string" && options?.recordRecent !== false) {
+    recordRecentModel(controller.key, value);
+  }
   return changed;
 }
 
@@ -1011,6 +1036,7 @@ export function chooseAcpPermission({ sessionId, promptId, index }: PromptSelect
 }
 
 function disposeController(controller: Controller): Promise<void> {
+  stopAcpHeartbeat(controller.id);
   if (controller.cleanup) return controller.cleanup;
   controller.client.dispose();
   controller.cleanup = controller.spawning
