@@ -90,6 +90,7 @@ import { runCommand } from "./commands/registry";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { onFileDrop } from "./ipc/fileDrop";
+import { dispatchAcpDrop } from "./acp/dropBus";
 import { buildDropInput } from "./components/Terminal/fileDrop";
 import { resolveDropTarget, toAreaPoint, type DropCandidate } from "./components/Terminal/dropTarget";
 import { ptyWrite } from "./ipc/pty";
@@ -824,6 +825,13 @@ function App() {
       const { candidates, activeId: fallbackId } = dropStateRef.current;
       const target = resolveDropTarget(toAreaPoint(x, y, area), candidates, fallbackId);
       if (!target) return;
+      // ACP pane 沒有自己的 PTY：路徑交給它的輸入框當附件。落在抽屜終端機上也一樣
+      //（整個 pane 一致處理，不寫進任何 PTY）。
+      if (useSessionStore.getState().sessions.find((item) => item.id === target)?.kind === "acp") {
+        useSessionStore.getState().setActive(target);
+        dispatchAcpDrop(target, paths);
+        return;
+      }
       const input = buildDropInput(paths, IS_WINDOWS ? "windows" : "posix");
       if (!input) return; // 全是空路徑：不要送出空輸入
       // 拖放同時把該 pane 帶到前景，跟點擊 pane 的行為一致 —— 否則使用者拖完

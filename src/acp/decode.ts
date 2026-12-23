@@ -3,6 +3,7 @@ import type {
   PermissionRequest, PlanEntry, PromptResult, SessionModeState, SessionUpdate,
   ToolCallContent, ToolCallUpdate, UsageCost,
 } from "./types.ts";
+import { MAX_IMAGE_BASE64 } from "./images.ts";
 
 type Decoder<T> = (value: unknown) => T;
 type Fields = Record<string, unknown>;
@@ -237,7 +238,7 @@ function contentBlock(value: unknown): ContentBlock | undefined {
       return { type, text: text(item.text) };
     case "image":
     case "audio":
-      return { type, data: string(item.data, MAX_TEXT), mimeType: id(item.mimeType), uri: optional(uri, item.uri) };
+      return { type, data: string(item.data, type === "image" ? MAX_IMAGE_BASE64 : MAX_TEXT), mimeType: id(item.mimeType), uri: optional(uri, item.uri) };
     case "resource": {
       const resource = record(item.resource);
       const base = { uri: uri(resource.uri), mimeType: optional(id, resource.mimeType) };

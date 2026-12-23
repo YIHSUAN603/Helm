@@ -474,6 +474,11 @@
 .acp-attachments .acp-shell-chip { border-color: color-mix(in srgb, var(--c-yellow) 45%, var(--border)); }
 .acp-attachments .acp-shell-chip[data-failed] { border-color: color-mix(in srgb, var(--c-red) 55%, var(--border)); }
 
+.acp-attachments { flex-wrap: wrap; }
+.acp-attachments .acp-image-chip .acp-image { max-width: 48px; max-height: 32px; border-radius: 3px; }
+.acp-image { display: block; max-width: min(100%, 420px); max-height: 320px; object-fit: contain; }
+.acp-image-placeholder { color: var(--acp-dim); font-size: .9em; }
+
 .acp-editing {
   display: flex;
   align-items: center;

@@ -1,4 +1,5 @@
 import { truncateDisplayText } from "./decode.ts";
+import { boundImage, capImages } from "./images.ts";
 import type { ChangedFile } from "../agents/extract.ts";
 import { TASK_TEXT_MAX } from "../agents/hookEvents.ts";
 import type { BriefTask } from "../agents/hookEvents.ts";
@@ -100,6 +101,8 @@ function boundedBlock(block: ContentBlock, budget: ContentBudget): ContentBlock 
     case "text":
       return { ...block, text: takeText(budget, block.text) };
     case "image":
+      // 圖片不佔文字預算：另有單張上限與整份紀錄的圖片預算（capImages）。
+      return boundImage(block);
     case "audio":
       return retainBinary(budget, block.data) ? block : undefined;
     case "resource":
@@ -115,6 +118,7 @@ function boundedBlock(block: ContentBlock, budget: ContentBudget): ContentBlock 
 function attachmentSize(block: Attachment): number {
   switch (block.type) {
     case "image":
+      return 0;
     case "audio":
       return block.data.length;
     case "resource":
@@ -141,7 +145,8 @@ function appendChunk(t: Transcript, kind: MessageKind, block: ContentBlock, mess
       ? [...attachments, bounded]
       : attachments,
   };
-  return merge ? { ...t, entries: [...t.entries.slice(0, -1), entry] } : append(t, entry);
+  const next = merge ? { ...t, entries: [...t.entries.slice(0, -1), entry] } : append(t, entry);
+  return block.type === "image" ? withImageBudget(next) : next;
 }
 
 function boundedToolContent(content: ToolCallContent[]): ToolCallContent[] {
@@ -188,7 +193,13 @@ function upsertTool(t: Transcript, update: ToolCallUpdate): Transcript {
   if ("rawInput" in update) tool.rawInput = boundedRaw(update.rawInput);
   if ("rawOutput" in update) tool.rawOutput = boundedRaw(update.rawOutput);
   const entry: ToolEntry = { kind: "tool", tool, agent: previous?.agent, peerKey: previous?.peerKey, revision: previous?.revision };
-  return index < 0 ? append(t, entry) : { ...t, entries: t.entries.map((item, i) => i === index ? entry : item) };
+  const next = index < 0 ? append(t, entry) : { ...t, entries: t.entries.map((item, i) => i === index ? entry : item) };
+  return update.content?.some((item) => item.type === "content" && item.content.type === "image") ? withImageBudget(next) : next;
+}
+
+function withImageBudget(t: Transcript): Transcript {
+  const entries = capImages(t.entries);
+  return entries === t.entries ? t : { ...t, entries };
 }
 
 export function applyUpdate(t: Transcript, update: SessionUpdate): Transcript {
@@ -227,11 +238,12 @@ export function appendUserPrompt(
   attachments: readonly Attachment[] = [],
   labels: readonly string[] = [],
 ): Transcript {
-  return append(t, {
+  const next = append(t, {
     kind: "user", local: true, at: Date.now(), text: truncateDisplayText(text, TRANSCRIPT_TEXT_CAP), attachments: [...attachments],
     // 行範圍與 shell 結果這類附件送出的是內容，對話紀錄只顯示標籤。
     ...(labels.length && { fileNames: labels.map((label) => truncateDisplayText(label, 512)) }),
   });
+  return attachments.some((block) => block.type === "image") ? withImageBudget(next) : next;
 }
 
 /** 加入一筆執行中的本機 shell 項目。 */

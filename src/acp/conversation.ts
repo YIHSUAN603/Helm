@@ -1,5 +1,6 @@
 import type { AgentLauncher, AcpLaunchSpec } from "../agents/types.ts";
 import { cleanAcpText, truncateDisplayText } from "./decode.ts";
+import { attachmentNames } from "./images.ts";
 import { MAX_ACP_FILES } from "./promptInput.ts";
 import type { Transcript, TranscriptEntry } from "./transcript.ts";
 import type { ContentBlock } from "./types.ts";
@@ -110,10 +111,11 @@ export function normalizeAcpConversation(value: unknown): AcpConversation | unde
 export function saveAcpHistory(entries: readonly TranscriptEntry[]): AcpHistoryEntry[] {
   return boundHistory(entries.flatMap((entry) => {
     if (entry.kind !== "user" && entry.kind !== "agent") return [];
-    // 封存項目只剩 fileNames；目前的項目另有 resource_link 附件，兩者合併（fileNames 是行範圍與 shell 結果的標籤）。
+    // 封存項目只剩 fileNames；目前的項目另有 resource_link 與圖片附件，兩者合併（fileNames 是行範圍與 shell 結果的標籤）。
+    // 圖片只存標籤，不存位元組。
     const fileNames = entry.kind === "user" && boundedFileNames([
       ...entry.fileNames ?? [],
-      ...entry.attachments.flatMap((block) => block.type === "resource_link" ? [block.name] : []),
+      ...attachmentNames(entry.attachments),
     ]);
     if (!entry.text && !fileNames) return [];
     return [{
@@ -181,7 +183,7 @@ export function archiveAcpEntries(entries: readonly TranscriptEntry[]): Transcri
 function replayMatches(entry: TranscriptEntry, saved: AcpHistoryEntry): boolean {
   if (entry.kind !== saved.kind) return false;
   if (!saved.text) {
-    const names = entry.attachments.flatMap((block) => block.type === "resource_link" ? [block.name] : []);
+    const names = attachmentNames(entry.attachments);
     return !entry.text && !!saved.fileNames?.length && saved.fileNames.length === names.length &&
       saved.fileNames.every((name, index) => name === names[index]);
   }

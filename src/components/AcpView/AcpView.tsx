@@ -18,6 +18,10 @@ import {
   acpFileLink, isAcpClearCommand, isAcpCommandPrefix, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES,
   opensAcpModelPicker, type AcpFileLink,
 } from "../../acp/promptInput";
+import { onAcpDrop } from "../../acp/dropBus";
+import { attachmentNames, imageBlock, imageLimitError, MAX_IMAGES, promptTooLarge } from "../../acp/images";
+import { AcpImageView } from "./AcpImageView";
+import { useImageAttachments } from "./useImageAttachments";
 import { contextLeftPercent } from "../../acp/transcript";
 import type { AvailableCommand, ConfigOption, ContentBlock } from "../../acp/types";
 import { getProfile, listLaunchers } from "../../agents/registry";
@@ -75,9 +79,9 @@ function AdapterSetup({ command, guide }: { command: string; guide?: AcpInstallG
   </div>;
 }
 
-function queuedPreview(queued: { text: string; files: readonly AcpFileLink[]; labels: readonly string[] }): string {
+function queuedPreview(queued: AcpPromptPayload): string {
   const text = cleanAcpText(queued.text).replace(/\s+/g, " ").trim();
-  return text || [...queued.labels, ...queued.files.map((file) => file.name)].join(", ");
+  return text || [...queued.labels, ...attachmentNames([...queued.files, ...(queued.images ?? []).map(imageBlock)])].join(", ");
 }
 
 function getAgentName(session: Session | undefined): string {
@@ -228,6 +232,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const [handoffChanged, setHandoffChanged] = useState(false);
   const [files, setFiles] = useState<AcpFileLink[]>([]);
   const [fileError, setFileError] = useState(false);
+  const pasted = useImageAttachments();
   const [commandIndex, setCommandIndex] = useState(0);
   const [commandsOpen, setCommandsOpen] = useState(false);
   // `!` shell 模式、shell 結果附件（下一則訊息的參考內容）、執行中的 shell 指令數。
@@ -334,7 +339,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const mentionSelected = mentionMatches[mentionSelectedIndex];
   const mentionListId = id + "-acp-mentions";
   const modeCount = modeConfig ? configChoices(modeConfig).length : modes?.availableModes.length ?? 0;
-  const hasContent = !!draft.trim() || files.length > 0 || shellContexts.length > 0;
+  const hasContent = !!draft.trim() || files.length > 0 || shellContexts.length > 0 || pasted.images.length > 0;
   const listboxId = selected ? commandListId : mentionSelected ? mentionListId : undefined;
   const activeOption = selected ? commandListId + "-" + selectedIndex
     : mentionSelected ? mentionListId + "-" + mentionSelectedIndex : undefined;
@@ -366,6 +371,12 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   useEffect(() => {
     if (!restored) startAcp(id);
   }, [id, restored]);
+
+  // OS 拖放的檔案（由 App 依落點分派）：不論目前是否就緒都先收成附件，避免遺失。
+  useEffect(() => onAcpDrop(id, (paths) => {
+    addPaths(paths);
+    requestAnimationFrame(() => input.current?.focus());
+  }), [id]);
 
   const updateScroll = useCallback(() => {
     const element = scroll.current;
@@ -463,16 +474,22 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     setShowModelPicker(true);
   }
 
+  /** 檔案選擇器與拖放共用：轉成 resource_link、去重並套用數量上限。只用 setter，可在舊的 closure 呼叫。 */
+  function addPaths(paths: readonly string[]) {
+    const links = paths.map((path) => acpFileLink(path)).filter((file) => file !== undefined);
+    setFiles((previous) => {
+      const combined = uniqueLinks([...previous, ...links]);
+      if (paths.length !== links.length || combined.length > MAX_ACP_FILES) setFileError(true);
+      return combined.slice(0, MAX_ACP_FILES);
+    });
+  }
+
   async function addFiles() {
     if (!canCompose || picking.current) return;
     picking.current = true;
     setFileError(false);
     try {
-      const paths = await pickFiles(directory);
-      const links = paths.map(acpFileLink).filter((file) => file !== undefined);
-      const combined = uniqueLinks([...files, ...links]);
-      if (paths.length !== links.length || combined.length > MAX_ACP_FILES) setFileError(true);
-      setFiles(combined.slice(0, MAX_ACP_FILES));
+      addPaths(await pickFiles(directory));
       if (draft.trim() === "@") setDraft("");
     } catch {
       setFileError(true);
@@ -490,6 +507,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     setDraft((current) => current.trim() ? queued.text + "\n" + current : queued.text);
     setFiles((previous) => uniqueLinks([...restore.files, ...previous]).slice(0, MAX_ACP_FILES));
     setShellContexts((previous) => [...restore.shellRuns, ...previous].slice(-MAX_SHELL_CONTEXTS));
+    pasted.restore(queued.images ?? []);
     setCommandsOpen(false);
     setMention(undefined);
     setShellMode(false);
@@ -502,6 +520,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     setMention(undefined);
     setFiles([]);
     setFileError(false);
+    pasted.reset();
     setShellContexts([]);
     setComposeError(undefined);
     setSkipHandoff(undefined);
@@ -549,7 +568,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
       setFileError(true);
       return;
     }
-    return { text, files: combined, context, labels, restore: { files, shellRuns: shellContexts } };
+    return { text, files: combined, context, labels, restore: { files, shellRuns: shellContexts }, images: pasted.images };
   }
 
   async function submit(interject = false) {
@@ -557,8 +576,8 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
       void runShell();
       return;
     }
-    if (editing || preparing || !hasContent) return;
-    if (draft.trim() === "@" && !files.length && !shellContexts.length) {
+    if (editing || preparing || pasted.reading || !hasContent) return;
+    if (draft.trim() === "@" && !files.length && !shellContexts.length && !pasted.images.length) {
       void addFiles();
       return;
     }
@@ -573,6 +592,14 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
       });
       return;
     }
+    // 切換到不支援圖片的 agent 後，附件仍在：擋下並提示，不默默丟掉。
+    if (pasted.images.length) {
+      const reason = view.imagePrompt ? imageLimitError(pasted.images) : "unsupported";
+      if (reason) {
+        pasted.setError(reason);
+        return;
+      }
+    }
     const text = draft;
     setPreparing(true);
     setComposeError(undefined);
@@ -585,10 +612,16 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     if (!payload) return;
     const current = getAcpView(id);
     if (current.phase !== "ready") return;
+    if (payload.images?.length && promptTooLarge([
+      { type: "text", text: payload.text }, ...payload.context, ...payload.files, ...payload.images.map(imageBlock),
+    ])) {
+      pasted.setError("promptTooLarge");
+      return;
+    }
     if (!current.busy && !current.permission && !current.configPending) {
       const result = sendAcpPrompt(id, payload.text, {
         handoff: handoff && skipHandoff !== handoffKey ? handoff : null,
-        files: payload.files, context: payload.context, labels: payload.labels,
+        files: payload.files, context: payload.context, labels: payload.labels, images: payload.images,
       });
       if (result.ok) {
         resetComposer();
@@ -910,6 +943,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
               startAcp(id, view.canRetry);
             }}
           >{t(view.canRetry ? "acp.retry" : "acp.start")}</button>
+            {files.length + pasted.images.length > 0 && <span className="acp-session-state" role="status">
+              {t("acp.attachmentsHeld", { count: files.length + pasted.images.length })}
+            </span>}
             {view.canSwitchBack && <button className="acp-primary" type="button" onClick={() => {
               statusControl.current?.focus({ preventScroll: true });
               void switchAcpAgent(id);
@@ -960,7 +996,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   input.current?.focus();
                 }} aria-label={t("acp.cancelQueued")} title={t("acp.cancelQueued")}>×</button>
               </div>}
-              {(files.length > 0 || shellContexts.length > 0) && <ul className="acp-attachments" aria-label={t("acp.attachments")}>
+              {(files.length > 0 || shellContexts.length > 0 || pasted.images.length > 0) && <ul className="acp-attachments" aria-label={t("acp.attachments")}>
                 {shellContexts.map((run) => <li key={run.id} className="acp-shell-chip"
                   data-failed={run.timedOut || run.exitCode !== 0 || undefined}>
                   <span title={cleanAcpText(run.command)}>{shellRunLabel(run)}</span>
@@ -972,8 +1008,20 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   {canCompose && <button type="button" onClick={() => setFiles((previous) => previous.filter(({ uri }) => uri !== file.uri))}
                     aria-label={t("acp.removeAttachment", { file: file.name })}>×</button>}
                 </li>)}
+                {pasted.images.map((image, index) => {
+                  const name = t("acp.imageName", { index: index + 1 });
+                  return <li key={image.id} className="acp-image-chip">
+                    <AcpImageView block={image} />
+                    <span>{name}</span>
+                    {canCompose && <button type="button" onClick={() => pasted.remove(image.id)}
+                      aria-label={t("acp.removeAttachment", { file: name })}>×</button>}
+                  </li>;
+                })}
               </ul>}
               {fileError && <div role="alert" className="acp-compose-error">{t("acp.fileError", { limit: MAX_ACP_FILES })}</div>}
+              {pasted.error && <div role="alert" className="acp-compose-error">
+                {t("acp.imageError." + pasted.error, { limit: pasted.error === "tooMany" ? MAX_IMAGES : pasted.maxMegabytes })}
+              </div>}
               {composeError && <div role="alert" className="acp-compose-error">{composeError}</div>}
               {editing && <div className="acp-editing" role="status">
                 <span>{t("acp.editorWaiting")}</span>
@@ -1033,7 +1081,12 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   readOnly={editing || preparing}
                   value={draft}
                   rows={1}
+                  onPaste={(event) => pasted.paste(event, {
+                    supported: view.imagePrompt === true, shellMode, locked: editing || preparing,
+                  })}
                   onChange={(event) => {
+                    // 圖片與文字一起貼上時，文字造成的 change 不能把圖片的提示清掉。
+                    if ((event.nativeEvent as InputEvent).inputType !== "insertFromPaste") pasted.setError(undefined);
                     const value = event.target.value;
                     setDraft(value);
                     setCommandIndex(0);
@@ -1063,7 +1116,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                     onClick={() => cancelAcpTurn(id)}
                   ><span aria-hidden="true">■</span> {t("acp.cancel")}</button>}
                   <button className="acp-primary acp-send" type="submit"
-                    disabled={!canCompose || editing || preparing || (shellMode ? !draft.trim() : !hasContent)}
+                    disabled={!canCompose || editing || preparing || pasted.reading || (shellMode ? !draft.trim() : !hasContent)}
                     aria-label={shellMode ? t("acp.shellRun") : sendsNow ? t("acp.send") : t("acp.queue")}
                     title={shellMode ? t("acp.shellRun") : sendsNow ? t("acp.send") : t("acp.queue")}>
                     <span aria-hidden="true">{shellMode ? "$" : "↵"}</span>
