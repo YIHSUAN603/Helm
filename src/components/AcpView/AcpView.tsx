@@ -40,6 +40,7 @@ import type { AcpInstallGuide } from "../../agents/types";
 import { SidebarMenu } from "../SessionSidebar/SidebarMenu";
 import { AgentMark } from "../AgentMark/AgentMark";
 import { TranscriptEntries } from "./AcpTranscript";
+import { AcpTrafficControls, AcpTrafficDialog } from "./AcpTraffic";
 import "./AcpView.css";
 
 const statusSymbols = {
@@ -869,9 +870,11 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             <strong>{t("acp.connection")}</strong>
             {command && <code className="acp-adapter">{command}</code>}
             <code>{cwd}</code>
+            <AcpTrafficControls paneId={id} />
           </div>
         </details>
       </header>
+      <AcpTrafficDialog paneId={id} />
       <div className="acp-body">
         <div className="acp-history">
           <div className="acp-transcript" ref={scroll} tabIndex={hasHistory ? 0 : undefined}

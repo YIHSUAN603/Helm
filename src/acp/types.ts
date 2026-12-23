@@ -31,7 +31,18 @@ export interface ToolCall {
   rawOutput?: unknown;
 }
 
-export type ToolCallUpdate = Partial<ToolCall> & Pick<ToolCall, "toolCallId">;
+export type ToolCallUpdate = Partial<ToolCall> & Pick<ToolCall, "toolCallId"> & {
+  /** 轉接器以 `_meta.terminal_*` 回報的指令輸出（見 terminalOutput.ts）。 */
+  terminal?: TerminalEvent[];
+};
+
+export interface TerminalExit {
+  code: number | null;
+  signal: string | null;
+}
+
+/** `replace` 為 true 是整段快照（terminal_output），否則附加（terminal_output_delta）。 */
+export type TerminalEvent = { terminalId: string } & ({ data: string; replace: boolean } | { exit: TerminalExit });
 
 export interface PlanEntry {
   content: string;
@@ -77,7 +88,7 @@ export interface UsageCost {
 
 export type SessionUpdate =
   | { sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk"; content: ContentBlock; messageId?: string }
-  | ({ sessionUpdate: "tool_call" } & ToolCall)
+  | ({ sessionUpdate: "tool_call" } & ToolCall & Pick<ToolCallUpdate, "terminal">)
   | ({ sessionUpdate: "tool_call_update" } & ToolCallUpdate)
   | { sessionUpdate: "plan"; entries: PlanEntry[] }
   | { sessionUpdate: "available_commands_update"; availableCommands: AvailableCommand[] }

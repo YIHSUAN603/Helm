@@ -15,6 +15,7 @@ mod notify;
 mod paths;
 mod pets;
 mod pty;
+mod save_text;
 mod session_tokens;
 mod sound;
 
@@ -340,6 +341,7 @@ pub fn run() {
             appstore::list_app_files,
             background::read_image_data_url,
             sound::read_sound_file,
+            save_text::save_text_file,
             pets::list_pets,
             pets::read_pet_sprite,
             pets::import_pet,

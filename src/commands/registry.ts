@@ -26,6 +26,7 @@ import {
 } from "./prefix";
 import { activeIsAcp, toggleActiveAcpDrawer } from "./acpDrawer";
 import { useAcpAutoApprove } from "../store/acpAutoApprove";
+import { openTrafficViewer } from "../acp/traffic";
 import { toggleWorktreeLazyGit } from "./workspaceFolder";
 import { toggleReview } from "./review";
 import {
@@ -285,6 +286,17 @@ function staticCommands(): Command[] {
       run: () => {
         const id = activeAcpId();
         if (id) useAcpAutoApprove.getState().toggle(id);
+      },
+    },
+    {
+      id: "acp:traffic-log",
+      title: t("command.acpTrafficLog"),
+      category: t("category.session"),
+      keywords: "acp traffic json-rpc debug log 流量 記錄 除錯",
+      enabled: () => activeAcpId() !== null,
+      run: () => {
+        const id = activeAcpId();
+        if (id) openTrafficViewer(id);
       },
     },
     {

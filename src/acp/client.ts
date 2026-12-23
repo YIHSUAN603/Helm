@@ -78,6 +78,9 @@ export class AcpClient {
         terminal: false,
         session: { configOptions: { boolean: {} } },
         ...this.elicitations.capability,
+        // 只是「顯示」轉接器回報的指令輸出，Helm 仍不提供 terminal 能力。兩個鍵同時宣告時，
+        // claude-agent-acp 與 codex-acp 都以 delta 附加，terminal_output 只用來整段取代。
+        _meta: { terminal_output: true, terminal_output_delta: true },
       },
       clientInfo: this.clientInfo,
     }, decodeInitializeResult);

@@ -29,6 +29,8 @@ import { attachmentNames, imageBlock, promptTooLarge, type AcpImage } from "./im
 import { isAcpClearCommand, isAcpSlashCommand, type AcpFileLink } from "./promptInput";
 import { AcpStartupTimeout, classifyAcpStartupFailure, isAcpSessionMissing, type AcpStartupFailure } from "./startup";
 import { cleanAcpText, truncateDisplayText } from "./decode";
+import { applyTerminalUpdate, dropPaneTerminals, paneTerminals, TerminalOutputStore } from "./terminalOutput";
+import { dropTraffic, recordTraffic } from "./traffic";
 import { deriveAcpAgentState, initialTurnState, reduceTurn, shouldMarkInterrupted, type TurnEvent } from "./stateMap";
 import {
   appendShellEntry, appendUserPrompt, applyUpdate, changedFilesFromTool, contextLeftPercent, createTranscript,
@@ -133,7 +135,7 @@ interface Controller {
   cleanup?: Promise<void>;
   closing?: boolean;
   sessionId?: string;
-  replay?: { sessionId: string; transcript: Transcript };
+  replay?: { sessionId: string; transcript: Transcript; terminals: TerminalOutputStore };
   setupUpdates: { sessionId: string; update: SessionUpdate }[];
   key: string;
   agent: string;
@@ -257,6 +259,9 @@ function persistConversation(controller: Controller): void {
 function updateSession(controller: Controller, update: SessionUpdate): void {
   const { id } = controller;
   if (update.sessionUpdate === "user_message_chunk" && controller.view.busy) return;
+  // 只有指令輸出的更新不碰對話紀錄，避免每個 chunk 重繪整份對話。
+  if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
+      applyTerminalUpdate(paneTerminals(id), controller.view.transcript.entries, update)) return;
   const transcript = attributeAcpEntries(applyUpdate(controller.view.transcript, update), controller.agent, controller.key, controller.revision);
   publish(controller, { transcript });
   const store = useSessionStore.getState();
@@ -432,6 +437,7 @@ async function launch(controller: Controller): Promise<void> {
       if (controllers.get(id) !== controller || controller.closing || controller.view.phase === "exited") return;
       switch (message.type) {
         case "line":
+          recordTraffic(id, "in", message.line);
           controller.client.receive(message.line);
           break;
         case "overflow":
@@ -464,6 +470,7 @@ async function launch(controller: Controller): Promise<void> {
     controller.sessionId = result.sessionId;
     useSessionStore.getState().setAcpSessionId(id, result.sessionId);
     const replay = controller.replay?.transcript;
+    if (controller.replay) paneTerminals(id).adopt(controller.replay.terminals);
     controller.replay = undefined;
     let entries = controller.view.transcript.entries;
     const recovered = replay && reconcileAcpReplay(entries, replay.entries, controller.key);
@@ -539,7 +546,7 @@ async function setupSession(controller: Controller, session: Session, cwd: strin
   if (agentCapabilities.sessionCapabilities?.resume) methods.push("session/resume");
   for (const method of methods) {
     if (!previous) break;
-    controller.replay = { sessionId: previous, transcript: createTranscript() };
+    controller.replay = { sessionId: previous, transcript: createTranscript(), terminals: new TerminalOutputStore() };
     try {
       return { session: await controller.client.reconnectSession(method, previous, cwd, supported), reconnected: true };
     } catch (error) {
@@ -603,12 +610,16 @@ function startController(
   const client = new AcpClient(
     (line) => {
       if (controllers.get(id) !== controller || controller.closing) return;
+      recordTraffic(id, "out", line);
       void acpWrite(id, line).catch((error) => endProcess(controller, error));
     },
     {
       onSessionUpdate(sessionId, update) {
         if (controller.replay?.sessionId === sessionId) {
           controller.replay.transcript = applyUpdate(controller.replay.transcript, update);
+          if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+            if (update.terminal) controller.replay.terminals.apply(update.terminal);
+          }
         } else if (controller.sessionId === sessionId) {
           beatAcp(controller);
           updateSession(controller, update);
@@ -870,6 +881,7 @@ export async function clearAcpConversation(id: string): Promise<boolean> {
       };
     }
     controller.turn = initialTurnState;
+    paneTerminals(id).clear();
     const store = useSessionStore.getState();
     store.setAcpSessionId(id, result.sessionId);
     store.resetAcpConversation(id, { ...EMPTY_CONVERSATION, activeKey: controller.key, revision: controller.revision });
@@ -1132,6 +1144,8 @@ function disposeController(controller: Controller): Promise<void> {
 
 export function stopAcp(id: string): void {
   useAcpAutoApprove.getState().set(id, false);
+  dropPaneTerminals(id);
+  dropTraffic(id);
   const controller = controllers.get(id);
   if (!controller) return;
   controllers.delete(id);

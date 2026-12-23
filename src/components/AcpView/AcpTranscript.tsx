@@ -1,4 +1,4 @@
-import { Component, lazy, memo, Suspense, useState } from "react";
+import { Component, lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import { cleanAcpText } from "../../acp/decode";
 import { changedFilesFromTool, type ShellEntry, type TranscriptEntry } from "../../acp/transcript";
 import { groupTranscript, summarizeToolGroup, toolGroupMustOpen, type ToolGroupItem } from "../../acp/toolGroups";
@@ -6,6 +6,7 @@ import type { ContentBlock, ToolCall } from "../../acp/types";
 import { useT } from "../../i18n";
 import { useUiStore } from "../../store/ui";
 import { AcpImageView } from "./AcpImageView";
+import { AcpTerminal, useTerminalView } from "./AcpTerminal";
 
 const AcpMarkdown = lazy(() => import("./AcpMarkdown"));
 
@@ -48,6 +49,17 @@ function ToolEntry({ tool, sessionId, author }: { tool: Readonly<ToolCall>; sess
     <span className="acp-tool-status">{statusLabel}</span>
   </>;
   const files = new Map(changedFilesFromTool(tool).map((file) => [file.path, file]));
+  // 部分轉接器的讀取／搜尋指令只送輸出、沒有 terminal 內容項，這時以 toolCallId 對應。
+  const terminalId = tool.content?.find((item) => item.type === "terminal")?.terminalId;
+  const terminal = useTerminalView(sessionId, terminalId ?? tool.toolCallId);
+  const hasTerminal = terminalId !== undefined || terminal !== undefined;
+  const running = status === "pending" || status === "in_progress";
+  // 執行中第一次出現輸出時展開一次；之後由使用者決定開合。
+  const card = useRef<HTMLDetailsElement>(null);
+  const live = running && !!terminal?.text;
+  useEffect(() => {
+    if (live && card.current) card.current.open = true;
+  }, [live]);
   const output = tool.content?.map((item, index) => {
     if (item.type === "diff") {
       const file = files.get(item.path);
@@ -71,20 +83,23 @@ function ToolEntry({ tool, sessionId, author }: { tool: Readonly<ToolCall>; sess
   });
   const raw = tool.rawOutput ?? tool.rawInput;
   const hasOutput = output?.some(Boolean);
-  const fallback = !hasOutput && raw != null
+  const fallback = !hasOutput && !hasTerminal && raw != null
     ? cleanAcpText(typeof raw === "string" ? raw : JSON.stringify(raw))
     : "";
-  if (!hasOutput && !fallback) {
+  if (!hasOutput && !hasTerminal && !fallback) {
     return <div className="acp-entry acp-tool" data-status={status} role="group" aria-label={author}>
       <div className="acp-tool-heading">{heading}</div>
     </div>;
   }
-  return <details className="acp-entry acp-tool" data-status={status}>
+  return <details ref={card} className="acp-entry acp-tool" data-status={status}>
     <summary className="acp-tool-heading" aria-label={`${author} · ${kind} ${title} · ${statusLabel}`}>
       {heading}
       <span className="acp-tool-disclosure" aria-hidden="true">▸</span>
     </summary>
-    <div className="acp-tool-output">{fallback ? <pre>{fallback}</pre> : output}</div>
+    <div className="acp-tool-output">
+      {fallback ? <pre>{fallback}</pre> : output}
+      {hasTerminal && <AcpTerminal view={terminal} running={running} />}
+    </div>
   </details>;
 }
 
