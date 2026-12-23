@@ -16,7 +16,7 @@ function session(id: string, agentState?: SidebarSession["agentState"], extra: P
 
 function group(id: string, ...sessions: SidebarSession[]) {
   return {
-    workspace: { id, name: id, collapsed: false },
+    workspace: { id, name: id },
     sessions: sessions.map((s) => ({ ...s, workspaceId: id })),
   };
 }

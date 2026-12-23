@@ -288,14 +288,10 @@ export const en: Record<string, string> = {
   "sidebar.hide": "Hide sidebar",
   "sidebar.resize": "Drag to resize the sidebar (arrow keys to nudge, double-click to reset)",
   "sidebar.settings": "Settings",
-  "sidebar.pendingApprovalBadge": "{count} awaiting your input — click to go",
-  "sidebar.addSession": "New shell in this workspace",
   "sidebar.removeWorkspace": "Delete Space and its terminals",
-  "sidebar.selectFolder": "Choose a folder and open a session (replaces the unused initial session)",
   "sidebar.clearFolder": "Clear default folder",
   "sidebar.folderMissing":
     "This folder is not reachable right now — new sessions will start in your home directory.",
-  "sidebar.editRecipe": "Startup environment and command for new sessions",
   "sidebar.close": "Close",
   "sidebar.renameSession":
     "Rename (double-click, or F2 / r) — clear the name to go back to the automatic one",
@@ -311,7 +307,6 @@ export const en: Record<string, string> = {
   "sidebar.state.busy": "Running",
   "sidebar.state.idle": "Idle",
   "sidebar.state.exited": "Exited",
-  "sidebar.workspaceState": "Workspace: {state}",
 
   // Desktop notifications (titles by prompt kind)
   "notify.approval": "{label} needs your approval",

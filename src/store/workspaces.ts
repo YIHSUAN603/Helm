@@ -1,5 +1,5 @@
-// Workspace list state, persisted to localStorage (names, folders, and
-// collapse state survive a restart; sessions and the split layout do not).
+// Workspace list state, persisted to localStorage (names, folders,
+// and startup recipes survive a restart).
 // Cross-store orchestration (e.g. moving sessions on delete) lives in
 // src/commands/actions.ts to keep stores free of circular imports.
 import { create } from "zustand";
@@ -8,10 +8,10 @@ import {
   nextWorkspaceName,
   normalizeRecipe,
   normalizeWorkspaces,
+  serializeWorkspaces,
   type Workspace,
   type WorkspaceRecipe,
 } from "./workspaceGroups";
-import { moveWorkspaceRelative } from "./sidebarOrder";
 
 interface WorkspaceState {
   workspaces: Workspace[];
@@ -24,12 +24,8 @@ interface WorkspaceState {
    *  Normalized on the way in, so a reserved or malformed env key never lands
    *  in the store at all — the UI reports it, the store simply never holds it. */
   setWorkspaceRecipe: (id: string, recipe: WorkspaceRecipe | undefined) => void;
-  /** Reposition a workspace relative to another one. Sidebar order IS array
-   *  order, so this is the whole feature. */
-  reorderWorkspace: (dragId: string, targetId: string, edge: "before" | "after") => void;
   /** Remove the workspace itself; refuses the default one. */
   deleteWorkspace: (id: string) => void;
-  toggleCollapsed: (id: string) => void;
 }
 
 const STORAGE_KEY = "helm.workspaces";
@@ -53,7 +49,7 @@ function loadWorkspaces(): Workspace[] {
  *  change itself — losing persistence is better than losing the workspace. */
 function persist(list: Workspace[]): Workspace[] {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    localStorage.setItem(STORAGE_KEY, serializeWorkspaces(list));
   } catch {
     /* ignore */
   }
@@ -68,7 +64,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     set((s) => ({
       workspaces: persist([
         ...s.workspaces,
-        { id, name: nextWorkspaceName(s.workspaces), collapsed: false },
+        { id, name: nextWorkspaceName(s.workspaces) },
       ]),
     }));
     return id;
@@ -93,27 +89,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       ),
     })),
 
-  reorderWorkspace: (dragId, targetId, edge) =>
-    set((s) => ({
-      workspaces: persist(moveWorkspaceRelative(s.workspaces, dragId, targetId, edge)),
-    })),
-
   deleteWorkspace: (id) => {
     if (id === DEFAULT_WORKSPACE_ID) return;
     set((s) => ({ workspaces: persist(s.workspaces.filter((w) => w.id !== id)) }));
   },
 
-  toggleCollapsed: (id) =>
-    set((s) => ({
-      workspaces: persist(
-        s.workspaces.map((w) => (w.id === id ? { ...w, collapsed: !w.collapsed } : w)),
-      ),
-    })),
 }));
-
-/** Expand a workspace so its sessions are visible (activation helper). */
-export function expandWorkspace(id: string): void {
-  const { workspaces } = useWorkspaceStore.getState();
-  const target = workspaces.find((w) => w.id === id);
-  if (target?.collapsed) useWorkspaceStore.getState().toggleCollapsed(id);
-}

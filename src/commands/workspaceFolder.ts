@@ -3,7 +3,7 @@ import { focusActiveTerminal } from "../focus/focusUtils";
 import { initialSessionTracker } from "../store/initialSession";
 import { findWorkspaceByFolder } from "../store/launchFolder";
 import { useSessionStore } from "../store/sessions";
-import { expandWorkspace, useWorkspaceStore } from "../store/workspaces";
+import { useWorkspaceStore } from "../store/workspaces";
 import { newSession, openFolderSession } from "./actions";
 
 /** Both sidebar folder entry points share the same initialization behavior. */
@@ -47,7 +47,6 @@ export function openWorktreeSpace(path: string): string {
   }
 
   sessions.selectWorkspace(existing.id);
-  expandWorkspace(existing.id);
   requestAnimationFrame(() => focusActiveTerminal());
   return existing.id;
 }

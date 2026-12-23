@@ -286,13 +286,9 @@ export const zhTW: Record<string, string> = {
   "sidebar.hide": "隱藏側欄",
   "sidebar.resize": "拖曳調整側欄寬度（方向鍵微調，雙擊回預設）",
   "sidebar.settings": "設定",
-  "sidebar.pendingApprovalBadge": "{count} 個待處理 — 點擊前往",
-  "sidebar.addSession": "在此 Workspace 新增 Shell",
   "sidebar.removeWorkspace": "刪除 Space 與其中的終端",
-  "sidebar.selectFolder": "選擇資料夾並開啟 session（未使用的初始 session 會被取代）",
   "sidebar.clearFolder": "清除預設資料夾",
   "sidebar.folderMissing": "目前找不到這個資料夾——新 session 會改由家目錄啟動。",
-  "sidebar.editRecipe": "設定新 session 的啟動環境與指令",
   "sidebar.close": "關閉",
   "sidebar.renameSession": "重新命名（雙擊，或按 F2 / r）——清空名稱可回到自動標題",
   "sidebar.confirmClose": "關閉這個 session？",
@@ -307,7 +303,6 @@ export const zhTW: Record<string, string> = {
   "sidebar.state.busy": "執行中",
   "sidebar.state.idle": "閒置",
   "sidebar.state.exited": "已結束",
-  "sidebar.workspaceState": "工作區狀態：{state}",
 
   // Desktop notifications (titles by prompt kind)
   "notify.approval": "{label} 需要你核准",

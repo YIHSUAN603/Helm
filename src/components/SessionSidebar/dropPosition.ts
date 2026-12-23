@@ -5,9 +5,7 @@
 // The drag *transport* is pointer events, not HTML5 DnD, so there are no
 // dataTransfer MIME types to inspect any more — what is being dragged travels
 // as `ActiveDrag` from dragContext.tsx, which also documents why HTML5 DnD is
-// unusable inside Tauri on Windows. `DragKind` stays here because it is the
-// vocabulary both halves share.
-export type DragKind = "session" | "workspace";
+// unusable inside Tauri on Windows.
 
 /** Which half of a row the pointer is in. Exactly on the midpoint counts as
  *  "before", so the two halves partition the row and a pointer resting on the

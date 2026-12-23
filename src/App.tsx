@@ -933,7 +933,7 @@ function App() {
         openFolderSession(launchedFolder);
       } else if (!restored) {
         // Via newSession (not createSession) so it picks up the focused
-        // workspace's persisted folder and expands it if left collapsed.
+        // workspace's persisted folder.
         newSession();
       }
       // App 已在執行時又從資料夾啟動一次：single-instance 已把視窗帶到前景，

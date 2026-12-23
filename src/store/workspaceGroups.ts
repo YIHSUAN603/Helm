@@ -22,7 +22,6 @@ export interface WorkspaceRecipe {
 export interface Workspace {
   id: string;
   name: string;
-  collapsed: boolean;
   /** Default working directory for new sessions created in this workspace. */
   folder?: string;
   /** Startup env / command for new sessions created in this workspace. */
@@ -130,7 +129,7 @@ export interface WorkspaceGroup<S extends { workspaceId: string }> {
 }
 
 function defaultWorkspace(): Workspace {
-  return { id: DEFAULT_WORKSPACE_ID, name: "Workspace 1", collapsed: false };
+  return { id: DEFAULT_WORKSPACE_ID, name: "Workspace 1" };
 }
 
 /**
@@ -146,13 +145,13 @@ export function normalizeWorkspaces(raw: unknown, windows = false): Workspace[] 
   const out: Workspace[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
-    const { id, name, collapsed, folder, recipe } = item as Record<string, unknown>;
+    const { id, name, folder, recipe } = item as Record<string, unknown>;
     if (typeof id !== "string" || id === "") continue;
-    if (typeof name !== "string" || typeof collapsed !== "boolean") continue;
+    if (typeof name !== "string") continue;
     if (folder !== undefined && typeof folder !== "string") continue;
     if (seen.has(id)) continue;
     seen.add(id);
-    const entry: Workspace = { id, name, collapsed };
+    const entry: Workspace = { id, name };
     if (folder !== undefined) entry.folder = folder;
     const cleanRecipe = normalizeRecipe(recipe, windows);
     if (cleanRecipe) entry.recipe = cleanRecipe;
@@ -161,6 +160,11 @@ export function normalizeWorkspaces(raw: unknown, windows = false): Workspace[] 
   if (out.length === 0) return [defaultWorkspace()];
   if (!seen.has(DEFAULT_WORKSPACE_ID)) out.unshift(defaultWorkspace());
   return out;
+}
+
+/** 存檔格式。`collapsed` 已無作用，仍寫入是因為舊版 Helm 讀取時會丟棄缺少這個布林值的項目。 */
+export function serializeWorkspaces(workspaces: Workspace[]): string {
+  return JSON.stringify(workspaces.map((w) => ({ ...w, collapsed: false })));
 }
 
 /**
@@ -229,7 +233,7 @@ export function workspaceChangedFileCount(
   );
 }
 
-/** Session ids in sidebar visual order (collapsed groups still included). */
+/** Session ids in sidebar visual order. */
 export function flattenGroupedIds(
   groups: WorkspaceGroup<{ id: string; workspaceId: string }>[],
 ): string[] {

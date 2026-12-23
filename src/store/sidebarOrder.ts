@@ -9,7 +9,6 @@
 // first, then compute the insertion index against the SHORTENED array.
 // Computing it against the original array is off by one for every downward
 // move — the classic splice bug, and invisible in a two-row demo.
-import type { Workspace } from "./workspaceGroups";
 
 interface Positioned {
   id: string;
@@ -77,37 +76,6 @@ function endOfWorkspace<S extends Positioned>(rest: S[], workspaceId: string): n
 
 function sameOrder<T>(a: T[], b: T[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
-}
-
-/** Move `dragId` before/after `targetId`. Workspaces always have a target (the
- *  list is never empty), so this takes target + edge rather than the session
- *  flavour's nullable beforeId. */
-export function moveWorkspaceRelative(
-  list: Workspace[],
-  dragId: string,
-  targetId: string,
-  edge: "before" | "after",
-): Workspace[] {
-  if (dragId === targetId) return list;
-  const item = list.find((w) => w.id === dragId);
-  if (!item) return list;
-  const rest = list.filter((w) => w.id !== dragId);
-  const at = rest.findIndex((w) => w.id === targetId);
-  if (at < 0) return list;
-  const insertAt = edge === "before" ? at : at + 1;
-  const next = [...rest.slice(0, insertAt), item, ...rest.slice(insertAt)];
-  return sameOrder(list, next) ? list : next;
-}
-
-/** Keyboard neighbour; null at the edge. Moves clamp, never wrap — a held key
- *  that teleports a workspace from bottom to top is not a reorder gesture. */
-export function neighborWorkspaceId(
-  list: Workspace[],
-  id: string,
-  delta: 1 | -1,
-): string | null {
-  const i = list.findIndex((w) => w.id === id);
-  return i < 0 ? null : (list[i + delta]?.id ?? null);
 }
 
 /** [start, end) of the split-cluster run containing rows[i]. */

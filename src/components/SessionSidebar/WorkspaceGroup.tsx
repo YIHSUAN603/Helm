@@ -54,7 +54,7 @@ export const WorkspaceGroup = memo(function WorkspaceGroup({
   const clearDrag = useCallback(() => setDropIndex(undefined), []);
   const onDragOver = useCallback(
     (clientY: number, target: Element | null, active: ActiveDrag) => {
-      if (active.kind !== "session" || active.sourceWorkspaceId !== workspaceId) {
+      if (active.sourceWorkspaceId !== workspaceId) {
         clearDrag();
         return;
       }
@@ -77,7 +77,7 @@ export const WorkspaceGroup = memo(function WorkspaceGroup({
   const onDrop = useCallback(
     (active: ActiveDrag) => {
       const index = dropRef.current;
-      if (active.kind !== "session" || active.sourceWorkspaceId !== workspaceId || index === undefined) return;
+      if (active.sourceWorkspaceId !== workspaceId || index === undefined) return;
       reorderSession(active.id, workspaceId, index === null ? null : rowsRef.current[index]?.id ?? null);
     },
     [reorderSession, workspaceId],

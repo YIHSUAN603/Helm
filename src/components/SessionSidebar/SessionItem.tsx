@@ -57,7 +57,7 @@ export const SessionItem = memo(function SessionItem({
   // Drag transport comes from the provider rather than dataTransfer; see
   // dragContext.tsx for why HTML5 DnD cannot be used here.
   const { active, startDrag } = useSidebarDragContext();
-  const dragging = active?.kind === "session" && active.id === s.id;
+  const dragging = active?.id === s.id;
   const closeSession = useSessionStore((x) => x.closeSession);
   const renameSession = useSessionStore((x) => x.renameSession);
   // Rename state comes from the ui store (not props) so this memo still skips
@@ -160,7 +160,7 @@ export const SessionItem = memo(function SessionItem({
       onPointerDown={(e) => {
         // The source workspace rides along so a group can refuse a session
         // from elsewhere: dragging only reorders within one workspace.
-        if (!renaming && !confirming) startDrag("session", s.id, s.workspaceId, e);
+        if (!renaming && !confirming) startDrag(s.id, s.workspaceId, e);
       }}
       // Rename starts on the second mousedown, not on dblclick: WebKitGTK used
       // to hand the gesture to the HTML5 drag machinery, so dblclick never

@@ -36,24 +36,21 @@ import {
   useState,
 } from "react";
 import { autoScrollStep } from "./autoScroll";
-import type { DragKind } from "./dropPosition";
 
 /** Pointer travel before a press counts as a drag rather than a click. A
  *  sidebar row is both a button and a drag source, so every click starts as a
  *  potential drag; 5px is the usual desktop figure. */
 export const DRAG_THRESHOLD_PX = 5;
 
-/** The active drag's payload -- the pointer-event equivalent of the two
- *  dataTransfer MIME types, and the same thing `dragKind` used to report. */
+/** The session being dragged. */
 export interface ActiveDrag {
-  kind: DragKind;
   id: string;
-  /** The workspace a dragged session started in; null for a workspace drag.
+  /** The workspace the dragged session started in.
    *  Sessions may only be reordered inside their own workspace, so every group
    *  compares this against its own id and declines to be a target otherwise.
    *  The store's reorderSession still supports the cross-workspace move (the
    *  keyboard path shares it) -- the restriction is this UI's, not the API's. */
-  sourceWorkspaceId: string | null;
+  sourceWorkspaceId: string;
 }
 
 /** What one workspace group exposes to the controller. Mirrors the old
@@ -74,9 +71,8 @@ interface DragContextValue {
   active: ActiveDrag | null;
   /** Arm a potential drag from a row's onPointerDown. */
   startDrag: (
-    kind: DragKind,
     id: string,
-    sourceWorkspaceId: string | null,
+    sourceWorkspaceId: string,
     e: React.PointerEvent,
   ) => void;
   /** Register a group's drop handlers; called by each WorkspaceGroup. */
@@ -99,9 +95,8 @@ export function useSidebarDragContext(): DragContextValue {
 }
 
 interface Pending {
-  kind: DragKind;
   id: string;
-  sourceWorkspaceId: string | null;
+  sourceWorkspaceId: string;
   startX: number;
   startY: number;
   pointerId: number;
@@ -126,11 +121,10 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
   }, []);
 
   const startDrag = useCallback(
-    (kind: DragKind, id: string, sourceWorkspaceId: string | null, e: React.PointerEvent) => {
+    (id: string, sourceWorkspaceId: string, e: React.PointerEvent) => {
       // Left button only: a right-click must still reach the context menu.
       if (e.button !== 0) return;
       pending.current = {
-        kind,
         id,
         sourceWorkspaceId,
         startX: e.clientX,
@@ -172,7 +166,6 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
      *  stationary pointer. */
     const paint = (p: Pending, x: number, y: number) => {
       const drag: ActiveDrag = {
-        kind: p.kind,
         id: p.id,
         sourceWorkspaceId: p.sourceWorkspaceId,
       };
@@ -241,7 +234,7 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
           // Element already detached, or capture refused -- the window-level
           // listeners below still work, just without native-drag immunity.
         }
-        setActive({ kind: p.kind, id: p.id, sourceWorkspaceId: p.sourceWorkspaceId });
+        setActive({ id: p.id, sourceWorkspaceId: p.sourceWorkspaceId });
         rootRef.current?.setAttribute("data-dragging", "true");
         startAutoScroll();
       }
@@ -279,7 +272,7 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
       // before click, so React state cannot gate it -- swallow it here.
       window.addEventListener("click", swallowClick, { capture: true, once: true });
       if (commit && target) {
-        target.drop({ kind: p.kind, id: p.id, sourceWorkspaceId: p.sourceWorkspaceId });
+        target.drop({ id: p.id, sourceWorkspaceId: p.sourceWorkspaceId });
       }
     };
 

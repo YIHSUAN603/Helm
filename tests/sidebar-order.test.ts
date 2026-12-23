@@ -5,23 +5,16 @@ import {
   beforeIdAt,
   insertIndexAt,
   moveSessionOrder,
-  moveWorkspaceRelative,
-  neighborWorkspaceId,
   runRange,
   stepInsertIndex,
   type OrderRow,
 } from "../src/store/sidebarOrder.ts";
-import { DEFAULT_WORKSPACE_ID, type Workspace } from "../src/store/workspaceGroups.ts";
 
 let passed = 0;
 function check(name: string, cond: boolean) {
   assert.ok(cond, `FAIL: ${name}`);
   passed++;
   console.log(`  ok - ${name}`);
-}
-
-function ws(id: string, name = id): Workspace {
-  return { id, name, collapsed: false };
 }
 
 function sess(id: string, workspaceId: string) {
@@ -151,43 +144,6 @@ function inWs<S extends { id: string; workspaceId: string }>(list: S[], w: strin
   check("stepInsertIndex：cluster 任一員往上都夾在頂端", stepInsertIndex(rows, 2, -1) === 0);
   check("stepInsertIndex：往下一步跨過整個 cluster", stepInsertIndex(rows, 0, 1) === 3);
   check("stepInsertIndex：cluster 整團往下跨過下一列", stepInsertIndex(rows, 1, 1) === 4);
-}
-
-// --- moveWorkspaceRelative ------------------------------------------------
-{
-  const list = [ws(DEFAULT_WORKSPACE_ID, "D"), ws("w1"), ws("w2")];
-
-  check(
-    "workspace 移到目標之前",
-    ids(moveWorkspaceRelative(list, "w2", "w1", "before")) === "default,w2,w1",
-  );
-  check(
-    "workspace 移到目標之後",
-    ids(moveWorkspaceRelative(list, DEFAULT_WORKSPACE_ID, "w1", "after")) === "w1,default,w2",
-  );
-  // The default workspace is only special by id (deletability), never by index.
-  check(
-    "預設 workspace 可以離開第 0 位",
-    moveWorkspaceRelative(list, DEFAULT_WORKSPACE_ID, "w2", "after")[2].id ===
-      DEFAULT_WORKSPACE_ID,
-  );
-  check("拖到自己身上是 no-op", moveWorkspaceRelative(list, "w1", "w1", "before") === list);
-  check("目標不存在是 no-op", moveWorkspaceRelative(list, "w1", "nope", "before") === list);
-  check("來源不存在是 no-op", moveWorkspaceRelative(list, "nope", "w1", "before") === list);
-  check(
-    "移到原本就在的位置回傳同一個參考",
-    moveWorkspaceRelative(list, "w1", "w2", "before") === list,
-  );
-}
-
-// --- neighborWorkspaceId --------------------------------------------------
-{
-  const list = [ws("a"), ws("b"), ws("c")];
-  check("neighborWorkspaceId：往下取下一個", neighborWorkspaceId(list, "a", 1) === "b");
-  check("neighborWorkspaceId：往上取上一個", neighborWorkspaceId(list, "c", -1) === "b");
-  check("neighborWorkspaceId：第一個往上夾住", neighborWorkspaceId(list, "a", -1) === null);
-  check("neighborWorkspaceId：最後一個往下夾住", neighborWorkspaceId(list, "c", 1) === null);
-  check("neighborWorkspaceId：不存在的 id 回 null", neighborWorkspaceId(list, "zz", 1) === null);
 }
 
 console.log(`\nsidebar-order: ${passed} checks passed`);
