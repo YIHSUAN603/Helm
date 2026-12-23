@@ -1,5 +1,6 @@
 import { homeDir, isAbsolute, resolve } from "@tauri-apps/api/path";
 import { acpKill, acpSpawn, acpStderr, acpWrite } from "../ipc/acp";
+import { routeAlert } from "../store/alertRoute";
 import { clearNotifyDedupe } from "../store/notificationRouter";
 import type { PromptSelection } from "../store/promptNotifications";
 import { getAcpWorkspaceMcp, listLaunchers } from "../agents/registry";
@@ -17,6 +18,8 @@ import {
   matchesAcpLauncher, restoreAcpHistory, saveAcpHistory, reconcileAcpReplay, updateAcpPeer,
 } from "./conversation";
 import { createAcpLaunch } from "./launch";
+import type { ElicitationRequest, ElicitationResponse } from "./elicitation";
+import { elicitationPrompt, ElicitationQueue, type ElicitationView, type OpenedElicitation } from "./elicitationQueue";
 import { selectWorkspaceMcp, type AcpMcpServer } from "./mcp";
 import {
   nextRecentModel, parseRecentModels, pushRecent, queueReleaseAfterTurn, type QueueHoldReason, type ShellRun, type TurnOutcome,
@@ -97,6 +100,9 @@ interface AcpViewState {
   notices: readonly AcpNotice[];
   cwd?: string;
   permission?: PermissionView;
+  /** agent 的提問，依收到的順序；不是審批，只能由使用者在 pane 裡作答。 */
+  elicitations?: readonly ElicitationView[];
+  openedUrls?: readonly OpenedElicitation[];
 }
 
 interface PendingPermission {
@@ -139,6 +145,11 @@ interface Controller {
   embeddedContext?: boolean;
   /** 本輪被要求取消（cancelAcpTurn 設定、prompt-sent 重設）：有些 adapter 取消後仍回 end_turn。 */
   cancelRequested?: boolean;
+  elicitations: ElicitationQueue;
+  /** 目前寫進 session store 的提問；換掉或答完時要先清掉 waiting。 */
+  shownQuestion?: ElicitationView;
+  /** 啟動期間有效：使用者回答提問後重新計算啟動逾時。 */
+  extendStartup?: (minimumMs: number) => void;
 }
 
 const blank: AcpViewState = { phase: "idle", busy: false, transcript: createTranscript(), notices: [] };
@@ -172,8 +183,8 @@ function notice(controller: Controller, entry: AcpNotice): void {
   publish(controller, { notices: [...controller.view.notices.slice(-9), entry] });
 }
 
-function syncTurn(controller: Controller, event: TurnEvent): void {
-  controller.turn = reduceTurn(controller.turn, event);
+function syncTurn(controller: Controller, event?: TurnEvent): void {
+  if (event) controller.turn = reduceTurn(controller.turn, event);
   const permission = controller.permissions[0]?.view;
   const busy = controller.turn.phase === "running";
   if (controller.view.busy !== busy || controller.view.permission !== permission) {
@@ -182,8 +193,17 @@ function syncTurn(controller: Controller, event: TurnEvent): void {
   }
   const store = useSessionStore.getState();
   const state = deriveAcpAgentState(controller.turn);
+  const question = state === "waiting" && permission ? undefined : controller.elicitations.blocking;
+  if (controller.shownQuestion && controller.shownQuestion !== question) {
+    // 先離開 waiting，下一個提問或審批才會重新觸發通知。
+    store.clearApproval(controller.id);
+    clearNotifyDedupe(controller.id);
+  }
+  controller.shownQuestion = question;
   if (state === "waiting" && permission) {
     store.setAgentState(controller.id, "waiting", permission.title, "approval", permission.summary);
+  } else if (question) {
+    store.setAgentState(controller.id, "waiting", elicitationPrompt(question.request), "question");
   } else if (state) {
     store.setAgentState(controller.id, state);
   } else {
@@ -286,6 +306,42 @@ function requestPermission(
   });
 }
 
+function elicitationsChanged(controller: Controller): void {
+  const { views, opened } = controller.elicitations;
+  publish(controller, { elicitations: views, openedUrls: opened });
+  if (controllers.get(controller.id) === controller && controller.view.phase !== "exited") syncTurn(controller);
+}
+
+function requestElicitation(controller: Controller, request: ElicitationRequest, signal: AbortSignal): Promise<ElicitationResponse> {
+  // 啟動與 /clear 期間新的 sessionId 還沒回來，先收下，確定後由 keepSession 篩掉不屬於它的。
+  const settingUp = controller.view.phase === "starting" || controller.clearing;
+  if (request.sessionId !== undefined && request.sessionId !== controller.sessionId && !settingUp) {
+    return Promise.resolve({ action: "cancel" });
+  }
+  const answer = controller.elicitations.ask(request, signal, controller.view.busy);
+  const store = useSessionStore.getState();
+  const session = store.sessions.find((item) => item.id === controller.id);
+  if (!request.blocking && session) {
+    // 非同步提問不會讓 session 進入 waiting，沒有狀態邊緣可用，所以直接送一次提醒。
+    const text = elicitationPrompt(request);
+    routeAlert(session, "question", { center: text, dedupe: text, body: text, resolved: true }, store);
+  }
+  return answer;
+}
+
+/** 使用者在 pane 裡回答提問。刻意只有這一個入口：自動核准、全部核准與 helm-ctl 都不會走到這裡。 */
+export function respondAcpElicitation(id: string, elicitation: ElicitationView, response: ElicitationResponse): boolean {
+  const controller = controllers.get(id);
+  if (!controller?.elicitations.respond(elicitation.id, response)) return false;
+  // 登入網址開啟後，使用者還要在瀏覽器完成流程。
+  controller.extendStartup?.(elicitation.request.mode === "url" && response.action === "accept" ? AUTHENTICATION_TIMEOUT_MS : 0);
+  return true;
+}
+
+export function dismissAcpOpenedUrl(id: string, elicitationId: string): void {
+  controllers.get(id)?.elicitations.dismissOpened(elicitationId);
+}
+
 async function endProcess(controller: Controller, error: unknown): Promise<void> {
   const { id } = controller;
   if (controllers.get(id) !== controller || controller.closing || controller.view.phase === "exited") return;
@@ -301,6 +357,7 @@ async function endProcess(controller: Controller, error: unknown): Promise<void>
     phase: "exited", busy: false, configPending: false, permission: undefined, turnStartedAt: undefined, queued: undefined,
   });
   controller.client.dispose(message);
+  controller.elicitations.dismissOpened();
   store.clearApproval(id);
   store.setStatus(id, "exited");
   store.setAgentRunning(id, false);
@@ -359,7 +416,14 @@ async function launch(controller: Controller): Promise<void> {
     const timeout = new Promise<never>((_, reject) => {
       const launchTimeout = controller.key.startsWith("launcher:registry.") ? REGISTRY_STARTUP_TIMEOUT_MS : STARTUP_TIMEOUT_MS;
       const limit = controller.loginMethodId ? AUTHENTICATION_TIMEOUT_MS : launchTimeout;
-      timer = setTimeout(() => reject(new AcpStartupTimeout()), limit);
+      controller.extendStartup = (minimumMs) => {
+        clearTimeout(timer);
+        const wait = Math.max(limit, minimumMs);
+        // 還在等使用者回答提問時不算逾時。
+        timer = setTimeout(() => controller.elicitations.views.length
+          ? controller.extendStartup?.(minimumMs) : reject(new AcpStartupTimeout()), wait);
+      };
+      controller.extendStartup(0);
     });
     const { session: result, reconnected } = await Promise.race([
       setupSession(controller, session, cwd),
@@ -400,12 +464,14 @@ async function launch(controller: Controller): Promise<void> {
     controller.setupUpdates = [];
     const connection = reconnected ? "reconnected" : session.acp.sessionId ? "replaced" : "new";
     publish(controller, { phase: "ready", transcript, connection, embeddedContext: controller.embeddedContext });
+    controller.elicitations.keepSession(result.sessionId);
     persistConversation(controller);
     const model = modelOption(transcript.configOptions);
     if (model) recordRecentModel(controller.key, model.currentValue);
   } catch (error) {
     await endProcess(controller, error);
   } finally {
+    controller.extendStartup = undefined;
     clearTimeout(timer);
   }
 }
@@ -521,6 +587,8 @@ function startController(
         }
       },
       onPermissionRequest: (request, context) => requestPermission(controller, request, context),
+      onElicitation: (request, signal) => requestElicitation(controller, request, signal),
+      onElicitationComplete: (elicitationId) => controller.elicitations.complete(elicitationId),
       onProtocolError: (detail) => notice(controller, { key: "acp.protocolError", detail }),
     },
   );
@@ -531,6 +599,7 @@ function startController(
     id, client, key, agent, revision: conversation.revision, seenRevision, localRevision, previousAgent, loginMethodId,
     view: { ...blank, transcript: { ...createTranscript(), entries } },
     turn: initialTurnState, permissions: [], setupUpdates: [],
+    elicitations: new ElicitationQueue(() => elicitationsChanged(controller)),
   };
   controllers.set(id, controller);
   store.setStatus(id, "idle");
@@ -695,6 +764,7 @@ export function sendAcpPrompt(id: string, text: string, options?: {
       publish(controller, { lastTurnStats: { outputTokens: result.outputTokens, durationMs: Date.now() - turnStartedAt } });
     }
     for (const permission of [...controller.permissions]) permission.finish(CANCELLED);
+    controller.elicitations.endTurn();
     if (result.stopReason !== "cancelled" || !handoff) {
       if (!pending || handoff) controller.seenRevision = controller.revision;
       controller.localRevision = controller.revision;
@@ -707,6 +777,7 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   }, (error) => {
     if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
     for (const permission of [...controller.permissions]) permission.finish(CANCELLED);
+    controller.elicitations.endTurn();
     persistConversation(controller);
     const message = truncateDisplayText(cleanAcpText(String(error)), 1_000);
     syncTurn(controller, { type: "prompt-failed", message });
@@ -766,6 +837,7 @@ export async function clearAcpConversation(id: string): Promise<boolean> {
     store.resetAcpConversation(id, { ...EMPTY_CONVERSATION, activeKey: controller.key, revision: controller.revision });
     store.clearApproval(id);
     publish(controller, { transcript, notices: [], connection: "new", turnStartedAt: undefined });
+    controller.elicitations.keepSession(result.sessionId);
     persistConversation(controller);
     return true;
   } catch (error) {

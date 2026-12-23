@@ -502,3 +502,6 @@ export function decodeConfigResult(value: unknown): { configOptions: ConfigOptio
 export function decodeModeResult(value: unknown): object | null {
   return value === null ? {} : read(record, value);
 }
+
+// elicitation.ts 沿用同一套嚴格驗證。
+export { array, boolean, count, displayText, integer, key, number, oneOf, optional, read, record, rpcId, string };

@@ -62,6 +62,8 @@
 | C→A | `session/close` | 需 `sessionCapabilities.close` |
 | A→C | `session/update` | notification，見 §2.4 |
 | A→C | `session/request_permission` | 見 §2.5 |
+| A→C | `elicitation/create`、`elicitation/complete` | 向使用者提問，見 §2.6 |
+| A→C | `$/cancel_request` | 目前只處理 `elicitation/create`：回 `-32800` 並收掉表單 |
 
 ### 2.3 Client 能力：v1 刻意全部不宣告
 
@@ -91,6 +93,17 @@
 - params：`sessionId`、`toolCall`（ToolCallUpdate）、`options[] { optionId, name, kind }`，`kind` 為 `allow_once`／`allow_always`／`reject_once`／`reject_always`。
 - result：`{ outcome: { outcome: "selected", optionId } }` 或 `{ outcome: { outcome: "cancelled" } }`。
 - `*_always` 的範圍與有效期由 agent 決定，client 不必實作。
+
+### 2.6 `elicitation/create`（agent 向使用者提問）
+
+宣告 `elicitation: { form: {}, url: {} }`。回覆 `{ action: "accept", content? }`、`decline` 或 `cancel`；無效請求回 `-32602`。
+
+- **範圍**：綁在 `sessionId`，或綁在尚未完成的 `requestId`（例如登入、建立 session 期間）；後者在那個請求有結果時一併取消。啟動期間等使用者回答時不計入啟動逾時。
+- **form**：支援 schema 的全部欄位型別。數量與長度有上限（64 欄、每欄 512 個選項、同時 16 個請求）。`pattern` 只顯示、不執行：它是不可信的正規表示式，JS 引擎可能因回溯卡住 UI，由 agent 自己再驗。表單裡的網址不可點。
+- **url**：只收 http／https。顯示正規化後的完整網址並突顯網域，對非 HTTPS、punycode 與 `帳號@網域` 警示；按下「在瀏覽器開啟」才回 `accept` 並開啟，不預先載入。
+- **阻塞與非同步**：預設視為阻塞型，session 進入 `waiting`（kind `question`）。Codex 的 `_meta.codex.delivery: "async"` 不阻塞：只發一次提醒，回合結束或取消後仍可作答，回答後可能在沒有 `session/prompt` 的情況下繼續串流。
+- **收尾**：`session/cancel` 與回合結束取消該回合的阻塞型提問；`/clear` 取消舊工作階段的全部提問；行程結束、切換 agent、關閉時直接丟棄。閒置時收到的阻塞型提問照常顯示。
+- **不是審批**：自動核准、全部核准、ApprovalPanel 與 helm-ctl 的 `approve`／`reject` 都不會代答，`send` 回 `invalid_state`。唯一入口是 `respondAcpElicitation`。
 
 ## 3. 可用的 agent（2026-12 查證）
 
@@ -179,6 +192,7 @@ acp?: {
 | `agent_thought_chunk`／`agent_message_chunk` | `thinking` |
 | 有任何 `tool_call` 為 `pending`／`in_progress` | `tool` |
 | 有待回覆的 `request_permission` | `waiting`（kind `approval`） |
+| 有待回答的阻塞型 `elicitation/create`（不限回合中） | `waiting`（kind `question`）；同時有審批時審批優先 |
 | `stopReason: end_turn` | `done` |
 | `stopReason: cancelled` | 清除狀態（使用者自己取消，不發完成通知） |
 | `refusal`／`max_tokens`／`max_turn_requests`、JSON-RPC error | `error` |
@@ -373,6 +387,7 @@ acpStderr(id: string): Promise<string>
 | `types.ts` | v1 協定型別的子集（§2） |
 | `decode.ts` | 一行文字 → 型別化的 JSON-RPC 訊息或拒收原因；`session/update` 各變體的驗證 |
 | `client.ts` | `AcpClient`：與傳輸無關（建構時給 `send(line)`），`receive(line)` 餵入收到的行；提供 `initialize`／`newSession`／`prompt`／`cancel`，以 handler 回報 `session/update` 與 `session/request_permission`；`dispose()` 讓所有等待中的 request 失敗 |
+| `elicitation.ts`、`elicitationRequests.ts`、`elicitationQueue.ts` | 提問的解碼與表單／URL 驗證、JSON-RPC 請求的收尾（每個請求只回一次）、等待回答的清單（§2.6） |
 | `stateMap.ts` | turn 狀態的 reducer 與 → `AgentState` 的推導（§5.1） |
 | `transcript.ts` | 對話紀錄的 reducer（chunk 合併、tool call upsert）、最後回覆、plan → `BriefTask[]`、diff → `ChangedFile[]` |
 
