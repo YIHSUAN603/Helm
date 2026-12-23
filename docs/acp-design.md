@@ -241,6 +241,7 @@ acp?: {
 - 點選輸入框下方的模型按鈕或輸入 `/model`，依序選擇模型與推理強度（清單以 ↑↓ 選擇、Enter 確認、Esc 關閉）。選定模型後重新讀取 adapter 回報的推理強度選項，有選項才進入第二步。adapter 沒有提供模型設定、但宣告了自己的 `/model` 指令時，`/model` 照常送給 adapter（`opensAcpModelPicker`）。
 - 權限模式是輸入框下方獨立的下拉選單；只支援舊版 `modes` 的 adapter 使用 `session/set_mode`。工作目錄與剩餘 context 顯示在標頭。
 - **鍵盤分層**：`isTextEntry` 將帶有 `data-agent-input` 的 ACP 輸入框視為終端輸入區，保留 `Ctrl+A` 前綴。一般文字欄位維持原生編輯快捷鍵。
+- **對話操作**：複製訊息、匯出 Markdown、對話內搜尋與程式碼上色都只在前端處理既有的對話紀錄，不新增任何 ACP 訊息；匯出的寫檔走 `save_text_file`（儲存對話框與寫入都在 Rust）。行為細節見 CLAUDE.md「ACP 對話操作」。
 - **圖片與拖放**：把 OS 檔案拖到 ACP pane 會加成 `resource_link` 附件。輸入框可貼上 PNG、JPEG、WebP、GIF（需 adapter 宣告 `promptCapabilities.image`），以 `image` content block 送出；單張上限 5 MB、每則最多 5 張。對話紀錄以 data URL 顯示使用者與 agent 的圖片，不載入遠端 URI；記憶體預算每個 pane 48 MiB，超出時清掉最舊的；歷史快照只留標籤。
 
 ## 6. 對話切換、持久化與重啟

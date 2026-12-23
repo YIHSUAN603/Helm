@@ -21,6 +21,9 @@ import {
 import { onAcpDrop } from "../../acp/dropBus";
 import { attachmentNames, imageBlock, imageLimitError, MAX_IMAGES, promptTooLarge } from "../../acp/images";
 import { AcpImageView } from "./AcpImageView";
+import { AcpSearch, focusAcpSearch } from "./AcpSearch";
+import "./AcpTranscriptOps.css";
+import { exportAcpConversation, onAcpExport } from "../../commands/acpExport";
 import { useImageAttachments } from "./useImageAttachments";
 import { contextLeftPercent } from "../../acp/transcript";
 import type { AvailableCommand, ConfigOption, ContentBlock } from "../../acp/types";
@@ -275,6 +278,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const history = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const controlsOwnFocus = useRef(false);
+  const searching = useUiStore((state) => state.searchSessionId === id);
   const canSend = view.phase === "ready" && !view.busy;
   // 執行中輸入框仍可使用：Enter 排隊、Ctrl+Enter 插話、`!` 執行本機指令。
   const canCompose = view.phase === "ready";
@@ -381,6 +385,22 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     addPaths(paths);
     requestAnimationFrame(() => input.current?.focus());
   }), [id]);
+
+  useEffect(() => onAcpExport(id, (result) => setFlash({
+    text: result.ok ? t("acp.export.saved", { path: result.path })
+      : result.error ? t("acp.export.failed", { error: result.error }) : t("acp.export.empty"),
+    at: ++flashSeq.current,
+  })), [id, t]);
+
+  function openSearch() {
+    if (searching) focusAcpSearch(pane.current);
+    else useUiStore.getState().setSearchSessionId(id);
+  }
+
+  function closeSearch() {
+    useUiStore.getState().setSearchSessionId(null);
+    focusActiveTerminal();
+  }
 
   const updateScroll = useCallback(() => {
     const element = scroll.current;
@@ -732,6 +752,13 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return;
     const inInput = event.target === input.current;
     const plain = !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+    // Ctrl+F（macOS 為 ⌘F，Ctrl+F 在文字框是游標右移）：對話內搜尋，同時擋掉 WebView 內建的尋找列。
+    const mod = navigator.platform.startsWith("Mac") ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      openSearch();
+      return;
+    }
     if (event.key === "F2" && plain && canCompose) {
       event.preventDefault();
       void cycleAcpModel(id).then((result) => showCycleResult(result, "acp.modelSwitched"));
@@ -869,11 +896,19 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             <strong>{t("acp.connection")}</strong>
             {command && <code className="acp-adapter">{command}</code>}
             <code>{cwd}</code>
+            {[{ label: "acp.search.open", run: openSearch }, { label: "acp.export.action", run: () => void exportAcpConversation(id) }]
+              .map(({ label, run }) => <button type="button" key={label} onClick={(event) => {
+                const details = event.currentTarget.closest("details");
+                if (details) details.open = false;
+                run();
+              }}>{t(label)}</button>)}
           </div>
         </details>
       </header>
       <div className="acp-body">
         <div className="acp-history">
+          {searching && <AcpSearch scroll={scroll} content={history} onClose={closeSearch}
+            onReveal={() => { stickToBottom.current = false; }} />}
           <div className="acp-transcript" ref={scroll} tabIndex={hasHistory ? 0 : undefined}
             role={hasHistory ? "region" : undefined} aria-label={hasHistory ? t("acp.history") : undefined}
             onScroll={updateScroll}
@@ -883,7 +918,8 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             }}>
             <div className="acp-entries" ref={history}>
               <TranscriptEntries entries={entries} agentName={agentName} sessionId={id}
-                showThoughts={showThoughts} permissionToolCallId={permission?.toolCallId} busy={view.busy} />
+                showThoughts={showThoughts} permissionToolCallId={permission?.toolCallId} busy={view.busy}
+                searching={searching} />
               {view.notices.map((entry, index) => <div className="acp-entry acp-notice" key={index}>
                 <strong role={entry.key === "acp.startError" ? "alert" : undefined}>
                   {entry.hint === "acp.hintInstall" ? t("acp.adapterMissing", { command }) :

@@ -1,0 +1,94 @@
+/* 複製訊息、對話內搜尋、程式碼區塊語法上色。 */
+.acp-pane :is(.acp-user, .acp-agent) { position: relative; }
+
+.acp-message-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  gap: 4px;
+}
+
+.acp-pane .acp-message-copy {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 2px 6px;
+  font-size: .8em;
+  opacity: 0;
+}
+
+.acp-pane :is(.acp-user, .acp-agent):is(:hover, :focus-within) .acp-message-copy,
+.acp-pane .acp-message-copy[data-result] { opacity: 1; }
+
+@media (hover: none) {
+  .acp-pane .acp-message-copy { opacity: 1; }
+}
+
+.acp-search {
+  position: absolute;
+  z-index: 2;
+  top: 6px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  max-width: calc(100% - 20px);
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--app-bg);
+  box-shadow: 0 4px 16px #0002;
+  font-size: .9em;
+}
+
+.acp-search input {
+  flex: 1 1 14em;
+  width: 14em;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--term-bg);
+  color: var(--fg);
+  font: inherit;
+}
+
+.acp-search-count {
+  flex: none;
+  min-width: 3.5em;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.acp-pane .acp-search button {
+  flex: none;
+  padding: 2px 8px;
+}
+
+::highlight(acp-search) { background-color: color-mix(in srgb, var(--c-yellow) 35%, transparent); }
+::highlight(acp-search-current) { background-color: var(--c-peach); color: var(--app-bg); }
+
+.acp-pane [data-search-hit] { background-color: color-mix(in srgb, var(--c-yellow) 18%, transparent); }
+.acp-pane [data-search-current] { outline: 1px dashed var(--c-peach); outline-offset: 2px; }
+
+.acp-pane .acp-tool-group-body[hidden] { display: none; }
+.acp-pane .acp-tool-group[data-search-reveal] > .acp-tool-group-body[hidden] { display: flex; flex-direction: column; }
+
+.acp-code-block :is(.hljs-keyword, .hljs-tag, .hljs-selector-tag, .hljs-meta) { color: var(--c-blue); }
+.acp-code-block :is(.hljs-string, .hljs-regexp, .hljs-attribute, .hljs-selector-class) {
+  color: color-mix(in srgb, var(--c-green) 75%, var(--fg));
+}
+.acp-code-block :is(.hljs-literal, .hljs-number, .hljs-built_in, .hljs-type) {
+  color: color-mix(in srgb, var(--c-peach) 75%, var(--fg));
+}
+.acp-code-block :is(.hljs-title, .hljs-name, .hljs-attr) { color: color-mix(in srgb, var(--c-yellow) 65%, var(--fg)); }
+.acp-code-block .hljs-comment { color: var(--muted); font-style: italic; }
+.acp-code-block .hljs-addition { color: var(--c-green); }
+.acp-code-block .hljs-deletion { color: var(--c-red); }
+
+/* 讓出右上角給複製按鈕，避免蓋住第一行文字或程式碼區塊自己的複製按鈕。 */
+.acp-pane :is(.acp-user, .acp-agent):has(.acp-message-actions) > .acp-message-body { padding-right: 34px; }
+.acp-pane .acp-agent:has(.acp-message-copy + .acp-message-copy) > .acp-message-body { padding-right: 68px; }

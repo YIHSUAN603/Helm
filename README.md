@@ -320,7 +320,7 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | `Tab` | Cycle Focus Region |
 | `Shift+Tab` | Cycle Focus Region (Backward) |
 | `i` | Back to Terminal |
-| `/` | Find in Terminal |
+| `/` | Find in Terminal or ACP Conversation |
 | `?` | Keyboard Shortcuts |
 | `a` | Send Ctrl+A to Terminal |
 
@@ -445,6 +445,8 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | `Ctrl+E` | Edit the draft in an external editor |
 | `Shift+Tab` | Cycle agent modes (when there are two or more) |
 | `F2` | Cycle recently used models |
+| `Ctrl+F · ⌘F` | Find in the conversation |
+| `Enter · Shift+Enter · Esc` | In the find bar: next, previous, close |
 
 ### Terminal
 

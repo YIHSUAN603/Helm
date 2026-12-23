@@ -15,6 +15,7 @@ mod notify;
 mod paths;
 mod pets;
 mod pty;
+mod save_text;
 mod session_tokens;
 mod sound;
 
@@ -330,6 +331,7 @@ pub fn run() {
             acp::acp_write,
             acp::acp_kill,
             acp::acp_stderr,
+            save_text::save_text_file,
             acp_registry::fetch_acp_registry,
             ctl::ctl_reply,
             config::read_agents_config,
