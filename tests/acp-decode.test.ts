@@ -200,3 +200,38 @@ check("keeps usable plan entries when priority or status grows new values", () =
     { content: "Last", priority: "low", status: "completed" },
   ] });
 });
+
+check("decodes prompt suggestions, dropping bad ones and keeping the rest", () => {
+  const text = (value: unknown) => ({ type: "text", text: value });
+  const link = { type: "resource_link", uri: "file:///a", name: "a" };
+  const decode = (suggestions: unknown) => update({ sessionUpdate: "prompt_suggestions_update", suggestions });
+  const decoded = decode([
+    { prompt: [text("Run\x1b[31m the\x00"), text(" tests")] },
+    { prompt: [text("Review README.md"), link] },
+    { prompt: [link] },
+    null,
+    { prompt: "no" },
+    { prompt: [text("ok"), { type: "image", data: "x", mimeType: "image/png" }] },
+    { prompt: [text("ok"), text(3)] },
+    { prompt: [text("ok"), { type: "future" }] },
+    { prompt: [text("  \n\t")] },
+    { prompt: [] },
+    { prompt: [text("second")] },
+  ]);
+  assert.ok(decoded?.sessionUpdate === "prompt_suggestions_update");
+  assert.deepEqual(decoded.suggestions, [{ text: "Run the tests" }, { text: "second" }]);
+  const bounded = decode(Array.from({ length: 20 }, () => ({ prompt: [text("x".repeat(4096))] })));
+  assert.ok(bounded?.sessionUpdate === "prompt_suggestions_update");
+  assert.equal(bounded.suggestions.length, 8);
+  assert.equal(bounded.suggestions[0].text.length, 4096);
+  const combined = decode([
+    { prompt: [text("x".repeat(4097))] },
+    { prompt: [text("x".repeat(4000)), text("y".repeat(97))] },
+    { prompt: [text(" "), text("\n\t")] },
+    { prompt: [text("  "), text("kept")] },
+  ]);
+  assert.ok(combined?.sessionUpdate === "prompt_suggestions_update");
+  assert.deepEqual(combined.suggestions, [{ text: "  kept" }]);
+  assert.deepEqual(decode([]), { sessionUpdate: "prompt_suggestions_update", suggestions: [] });
+  for (const invalid of [undefined, null, {}, "x"]) assert.equal(decode(invalid), null);
+});

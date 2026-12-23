@@ -45,7 +45,7 @@ check("initialize, new session and prompt round trip with capability restriction
   assert.equal(params.clientInfo.name, "helm");
   assert.deepEqual(params.clientCapabilities, {
     fs: { readTextFile: false, writeTextFile: false }, terminal: false,
-    session: { configOptions: { boolean: {} }, compaction: {}, notices: {} }, subagents: {},
+    session: { configOptions: { boolean: {} }, compaction: {}, notices: {} },
     _meta: { terminal_output: true, terminal_output_delta: true },
   });
   reply({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
@@ -288,4 +288,15 @@ check("exposes only protocol-driven authentication methods and authenticates an 
   assert.deepEqual(sent[1].params, { methodId: "account" });
   reply({});
   assert.deepEqual(await authenticating, {});
+});
+
+check("initialize advertises prompt suggestions only when enabled", () => {
+  const base = { configOptions: { boolean: {} }, compaction: {}, notices: {} };
+  for (const [promptSuggestions, session] of [[true, { ...base, promptSuggestions: {} }], [false, base]] as const) {
+    const { client, sent } = fake();
+    void client.initialize({ promptSuggestions }).catch(() => {});
+    const params = sent[0].params as { clientCapabilities: { session?: object } };
+    assert.deepEqual(params.clientCapabilities.session, session);
+    client.dispose();
+  }
 });

@@ -347,5 +347,7 @@ export function applyTerminalUpdate(
   if (!update.terminal) return false;
   store.apply(update.terminal.map((event) => ({ ...event, terminalId: terminalKey(scope, event.terminalId) })));
   return update.sessionUpdate === "tool_call_update" &&
-    Object.keys(update).every((name) => name === "sessionUpdate" || name === "toolCallId" || name === "terminal");
+    Object.keys(update).every((name) =>
+      name === "sessionUpdate" || name === "toolCallId" || name === "terminal" ||
+      name === "toolName" || name === "parentToolUseId");
 }

@@ -17,7 +17,7 @@ import {
 } from "../store/resumeState";
 import { resolveResumePlan, type ResumePlan } from "../agents/resume";
 import { groupTreeOf, useLayoutStore } from "../store/layout";
-import { useWorkspaceStore, expandWorkspace } from "../store/workspaces";
+import { useWorkspaceStore } from "../store/workspaces";
 import { findWorkspaceByFolder, workspaceNameForFolder } from "../store/launchFolder";
 import { projectSidebarSessions } from "../store/sidebarProjection";
 import { sectionOf, sectionOrderIds, sessionListSections } from "../store/sessionListSections";
@@ -27,12 +27,10 @@ import {
   groupSessions,
   pendingApprovalsInWorkspace,
   recipeStartup,
-  sessionsInWorkspace,
   type RecipeStartup,
 } from "../store/workspaceGroups";
 import {
   beforeIdAt,
-  neighborWorkspaceId,
   stepInsertIndex,
   type OrderRow,
 } from "../store/sidebarOrder";
@@ -58,11 +56,7 @@ import type { AgentLauncher } from "../agents/types";
  * its split group's layout when grouped, fullscreen otherwise.
  */
 export function activateSession(id: string): void {
-  const store = useSessionStore.getState();
-  const target = store.sessions.find((s) => s.id === id);
-  store.setActive(id);
-  // Keep the newly active session visible in the sidebar.
-  if (target) expandWorkspace(target.workspaceId);
+  useSessionStore.getState().setActive(id);
   // Terminal's focused-effect does not rerun when activeId is unchanged,
   // and the DOM updates after the next render — focus explicitly, post-paint.
   requestAnimationFrame(() => {
@@ -131,12 +125,7 @@ export function newSession(
     { activate: focus, worktreeBranch: options.worktreeBranch },
   );
   if (options.title !== undefined) store.renameSession(id, options.title);
-  // 不搶焦點時也不去展開側欄的 workspace：展開狀態會持久化，腳本不該改動它。
-  if (!focus) return id;
-  // A new session must be visible, and the collapse state now survives a
-  // restart — so bootstrap can land in a workspace the user left collapsed.
-  expandWorkspace(targetWs);
-  requestAnimationFrame(() => focusActiveTerminal());
+  if (focus) requestAnimationFrame(() => focusActiveTerminal());
   return id;
 }
 
@@ -195,7 +184,6 @@ export function openFolderSession(folder: string): string {
   useSessionStore
     .getState()
     .createSession(undefined, targetWs, folder, startupForWorkspace(targetWs, false));
-  expandWorkspace(targetWs);
   requestAnimationFrame(() => focusActiveTerminal());
   return targetWs;
 }
@@ -207,7 +195,6 @@ export function renameActiveSession(): void {
   if (!active) return;
   const ui = useUiStore.getState();
   if (ui.sidebarHidden) ui.setSidebarHidden(false);
-  expandWorkspace(active.workspaceId);
   // Deliberately NOT focusSidebar(): its requestAnimationFrame(focusRegion)
   // fires after React mounts the rename input, moves focus to the row, and the
   // input's onBlur commits and closes the rename in the same frame. The
@@ -296,14 +283,6 @@ export function moveSessionInSidebar(sessionId: string, delta: 1 | -1): void {
   reorderSession(sessionId, session.workspaceId, beforeIdAt(rows, at));
 }
 
-/** Move the focused workspace one step up (-1) or down (+1); clamps at the ends. */
-export function moveWorkspaceInSidebar(workspaceId: string, delta: 1 | -1): void {
-  const { workspaces, reorderWorkspace } = useWorkspaceStore.getState();
-  const target = neighborWorkspaceId(workspaces, workspaceId, delta);
-  if (!target) return;
-  reorderWorkspace(workspaceId, target, delta === -1 ? "before" : "after");
-}
-
 /** Activate the next (+1) or previous (-1) session in sidebar order. */
 export function cycleSession(step: 1 | -1): void {
   const ids = sessionIdsInSidebarOrder();
@@ -348,8 +327,10 @@ export function unarchiveSession(archivedId: string): string | null {
   const store = useSessionStore.getState();
   const entry = store.archived.find((a) => a.id === archivedId);
   if (!entry) return null;
-  const known = useWorkspaceStore.getState().workspaces.some((w) => w.id === entry.workspaceId);
-  const workspaceId = known ? entry.workspaceId : DEFAULT_WORKSPACE_ID;
+  const workspaces = useWorkspaceStore.getState().workspaces;
+  const workspaceId = workspaces.some((w) => w.id === entry.workspaceId)
+    ? entry.workspaceId
+    : (workspaces[0]?.id ?? DEFAULT_WORKSPACE_ID);
   // 新 id 而非沿用舊 id：helm-ctl 的 influence／lineage 等執行期記帳是以
   // session id 為 key、關閉後刻意保留的，沿用舊 id 會讓新 pane 繼承上一輪的紀錄。
   const session = sessionFromArchived(entry, crypto.randomUUID(), workspaceId);
@@ -357,7 +338,6 @@ export function unarchiveSession(archivedId: string): string | null {
   store.appendSession(session);
   // 同還原：資料夾不在時側欄劃掉路徑，Terminal 自己會退回家目錄並跳過指令。
   if (session.cwd) useFolderStatusStore.getState().probe(session.cwd);
-  expandWorkspace(workspaceId);
   requestAnimationFrame(() => focusActiveTerminal());
   return session.id;
 }
@@ -383,8 +363,12 @@ export function newEmptyWorkspace(): string {
 }
 
 /** Delete a workspace together with every session in it (PTYs die on unmount). */
-export function removeWorkspace(id: string, fallbackId = DEFAULT_WORKSPACE_ID): void {
-  if (id === DEFAULT_WORKSPACE_ID) return;
+export function removeWorkspace(id: string, fallbackId?: string): void {
+  const { workspaces } = useWorkspaceStore.getState();
+  if (workspaces.length <= 1 || !workspaces.some((w) => w.id === id)) return;
+  // 焦點退路必須是刪除後仍存在的 Space。
+  const fallback = workspaces.find((w) => w.id === fallbackId && w.id !== id)
+    ?? workspaces.find((w) => w.id !== id)!;
   const sessionStore = useSessionStore.getState();
   for (const s of sessionStore.sessions) {
     if (s.workspaceId === id) {
@@ -393,7 +377,7 @@ export function removeWorkspace(id: string, fallbackId = DEFAULT_WORKSPACE_ID): 
   }
   useWorkspaceStore.getState().deleteWorkspace(id);
   const current = useSessionStore.getState();
-  if (focusedWorkspaceId(current) === id) current.selectWorkspace(fallbackId);
+  if (focusedWorkspaceId(current) === id) current.selectWorkspace(fallback.id);
 }
 
 /** Write the profile's approve/reject key sequence to the PTY and clear the prompt. */
@@ -451,14 +435,6 @@ export function activateNextInFleetState(state: FleetState): void {
   };
   const next = nextIdInState(sessionIdsInSidebarOrder(), stateOf, activeId, state);
   if (next) activateSession(next);
-}
-
-export function activateFirstPendingApproval(workspaceId: string): void {
-  const { sessions } = useSessionStore.getState();
-  const target = sessionsInWorkspace(sessions, workspaceId).find(
-    (s) => s.agentState === "waiting",
-  );
-  if (target) activateSession(target.id);
 }
 
 export function respondActiveApproval(approve: boolean): void {

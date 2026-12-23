@@ -17,6 +17,7 @@ import {
 } from "./notificationRouter";
 import { useSettingsStore } from "./settings";
 import { resolveFocusedWorkspace } from "./workspaceGroups";
+import { useWorkspaceStore } from "./workspaces";
 import type { NotifyKind } from "./notificationCenter";
 import type { Session } from "./sessions";
 import { notify } from "../ipc/notify";
@@ -48,7 +49,12 @@ export function desktopNotifyContext(
     enabled: st.notificationsEnabled && perKind,
     windowFocused: document.hasFocus(),
     inFocusedWorkspace:
-      sess.workspaceId === resolveFocusedWorkspace(scope.sessions, scope.activeId, scope.emptyWorkspaceId),
+      sess.workspaceId === resolveFocusedWorkspace(
+        scope.sessions,
+        scope.activeId,
+        scope.emptyWorkspaceId,
+        useWorkspaceStore.getState().workspaces[0].id,
+      ),
     paneVisible: visibleIds.includes(sess.id),
     notifyHiddenPanes: st.notifyHiddenPanes,
   };

@@ -1,6 +1,7 @@
 """Run a fake ACP agent through the real pane, ApprovalPanel, and helm-ctl."""
 
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -21,6 +22,7 @@ export async function acpSpawn(options, receive) {
   }
   const deliver = (msg) => receive({ type: "line", line: JSON.stringify({ jsonrpc: "2.0", ...msg }) });
   processes.set(options.id, { deliver, turn: 0, command: options.command });
+  (window.__acpDeliver ??= {})[options.id] = deliver;
 }
 export async function acpKill(id) {
   processes.delete(id);
@@ -103,6 +105,15 @@ export async function acpWrite(id, line) {
   }
   if (request.method === "session/prompt") {
     process.prompt = request.id;
+    const sentText = request.params.prompt[0]?.text ?? "";
+    process.held = sentText.startsWith("hold");
+    process.cancelReason = sentText.startsWith("hold, then finish") ? "end_turn" : "cancelled";
+    process.denyCancels = sentText.startsWith("deny ends as cancelled");
+    if (process.held) return;
+    if (sentText.startsWith("echo") || sentText.startsWith("/review echo")) {
+      reply({ stopReason: "end_turn" });
+      return;
+    }
     if (window.__switchTest) {
       update({ sessionUpdate: "agent_message_chunk", content: { type: "text",
         text: request.params.prompt[0]?.text?.startsWith("/review ") ? "Review command executed." :
@@ -132,6 +143,10 @@ export async function acpWrite(id, line) {
       ],
     } });
   }
+  if (request.method === "session/cancel" && process.held) {
+    process.held = false;
+    deliver({ id: process.prompt, result: { stopReason: process.cancelReason } });
+  }
   if (request.result?.outcome) {
     if (request.result.outcome.optionId === "permit") {
       update({
@@ -144,7 +159,8 @@ export async function acpWrite(id, line) {
       });
       update({ sessionUpdate: "usage_update", used: 25, size: 100 });
     }
-    const stopReason = request.result.outcome.outcome === "cancelled" ? "cancelled" : "end_turn";
+    const stopReason = request.result.outcome.outcome === "cancelled" ||
+      (process.denyCancels && request.result.outcome.optionId === "deny") ? "cancelled" : "end_turn";
     deliver({ id: process.prompt, result: { stopReason } });
   }
 }
@@ -157,12 +173,11 @@ export async function resolve(path) { return "/repo/" + path; }
 """
 
 
-def main():
-    r = Results()
-    with dev_server(), sync_playwright() as p:
-        browser = p.chromium.launch()
-        ctx, page = fresh_page(browser)
-
+@contextmanager
+def open_app(browser):
+    """載入 app 並換掉 IPC，提供 (ctx, page, caller, ctl)。"""
+    ctx, page = fresh_page(browser)
+    try:
         def mock(pattern, source):
             page.route(pattern, lambda route: route.fulfill(body=source, content_type="text/javascript"))
 
@@ -171,7 +186,7 @@ def main():
             ("**/src/ipc/ctl.ts", CTL),
             ("**/src/ipc/acp.ts", ACP),
             ("**/src/ipc/dialog.ts", """
-                export async function pickFiles() { return ["/repo/spec #1.txt"]; }
+                export async function pickFiles() { return window.__noPick ? [] : ["/repo/spec #1.txt"]; }
                 export async function pickFolder() { return null; }
                 export async function pickImage() { return null; }
                 export async function pickSpriteSheet() { return null; }
@@ -207,6 +222,13 @@ def main():
             page.wait_for_function("id => id in window.__ctlReplies", arg=req)
             return page.evaluate("id => window.__ctlReplies[id]", req)
 
+        yield ctx, page, caller, ctl
+    finally:
+        ctx.close()
+
+
+def check_session(r, browser):
+    with open_app(browser) as (ctx, page, caller, ctl):
         page.locator(".sidebar-session-launchers").first.click()
         claude_mark = '[data-agent-mark="claude-code"]'
         codex_mark = '[data-agent-mark="codex"]'
@@ -733,7 +755,449 @@ def main():
         page.get_by_role("menuitem", name="ACP", exact=True).click()
         expect(page.get_by_role("menuitem", name="Registry Example (ACP)", exact=True)).to_be_visible()
 
-        ctx.close()
+        page.evaluate("window.__switchTest = false")
+        composing = ctl("new", {"launcher": "Claude Code (ACP)", "focus": True})["result"]["id"]
+        expect(prompt).to_be_enabled()
+        cancel_turn = active_pane.get_by_role("button", name="取消本輪")
+        chips = active_pane.locator(".acp-attachments li")
+        attach = active_pane.get_by_role("button", name="附加檔案")
+        sent_count = """id => window.__acpWrites.filter(x => x.processId === id &&
+          x.method === 'session/prompt').length"""
+        caret_at_end = "e => e.selectionStart === e.value.length && e.selectionEnd === e.value.length"
+
+        def send(text):
+            prompt.fill(text)
+            prompt.press("Enter")
+            expect(prompt).to_be_enabled()
+            expect(prompt).to_have_value("")
+
+        r.check("prompt suggestions are advertised by default", page.evaluate("""id =>
+          !!window.__acpWrites.find(x => x.processId === id && x.method === 'initialize')
+            .params.clientCapabilities.session?.promptSuggestions""", composing))
+
+        attach.click()
+        send("echo one")
+        send("echo two\nsecond line")
+        send("/review echo")
+        prompt.fill("my draft")
+        attach.click()
+        prompt.press("Shift+ArrowUp")
+        expect(prompt).to_have_value("my draft")
+        prompt.evaluate("e => e.setSelectionRange(e.value.length, e.value.length)")
+        prompt.press("ArrowUp")
+        expect(prompt).to_have_value("/review echo")
+        expect(active_pane.locator(".acp-command-list")).to_have_count(0)
+        expect(chips).to_have_count(0)
+        # 取消選檔不能結束瀏覽，之後仍要走得回原本的草稿。
+        page.evaluate("window.__noPick = true")
+        attach.click()
+        expect(prompt).to_be_focused()
+        page.evaluate("window.__noPick = false")
+        prompt.press("ArrowUp")
+        expect(prompt).to_have_value("echo two\nsecond line")
+        r.check("recall puts the caret at the end", prompt.evaluate(caret_at_end))
+        # 游標在第二行，第一次按只會移動游標。
+        prompt.press("ArrowUp")
+        expect(prompt).to_have_value("echo two\nsecond line")
+        prompt.evaluate("e => e.setSelectionRange(0, 0)")
+        prompt.press("ArrowUp")
+        expect(prompt).to_have_value("echo one")
+        expect(chips).to_have_count(1)
+        prompt.press("ArrowUp")
+        expect(prompt).to_have_value("echo one")
+        prompt.press("ArrowDown")
+        prompt.press("ArrowDown")
+        expect(prompt).to_have_value("/review echo")
+        prompt.press("ArrowDown")
+        expect(prompt).to_have_value("my draft")
+        expect(chips).to_have_count(1)
+
+        prompt.fill("hold this")
+        prompt.press("Enter")
+        expect(chips).to_have_count(0)
+        cancel_turn.press("Enter")
+        expect(prompt).to_have_value("hold this")
+        expect(chips).to_have_count(1)
+        expect(prompt).to_be_focused()
+        r.check("cancel restore puts the caret at the end", prompt.evaluate(caret_at_end))
+        active_pane.get_by_role("button", name="移除 spec #1.txt").click()
+
+        def watch_restore():
+            page.evaluate("""async id => {
+              const { getAcpView, subscribeAcp } = await import('/src/acp/runtime.ts');
+              window.__restoreSeen = false;
+              const stop = subscribeAcp(id, () => {
+                if (!getAcpView(id).restore) return;
+                window.__restoreSeen = true;
+                stop();
+              });
+            }""", composing)
+
+        def settle():
+            """等回合真的結束、待還原的提示已取用，畫面也更新完。"""
+            page.evaluate("""async id => {
+              const { getAcpView } = await import('/src/acp/runtime.ts');
+              const frame = () => new Promise(requestAnimationFrame);
+              while (getAcpView(id).busy || getAcpView(id).restore) await frame();
+              await frame();
+              await frame();
+            }""", composing)
+            expect(prompt).to_be_enabled()
+
+        def cancel_ctl_turn():
+            """取消由 ctl 送出的回合，並等到待還原的提示確實出現且被取用。"""
+            ctl("send", {"target": composing, "text": "hold from ctl"})
+            expect(cancel_turn).to_be_visible()
+            watch_restore()
+            cancel_turn.press("Enter")
+            page.wait_for_function("window.__restoreSeen")
+            settle()
+
+        def expect_nothing_restored(label):
+            settle()
+            r.eq(label, [page.evaluate("window.__restoreSeen"), prompt.input_value(), chips.count()],
+                 [False, "", 0])
+
+        prompt.fill("deny ends as cancelled")
+        watch_restore()
+        prompt.press("Enter")
+        decline = active_pane.locator(".acp-permission").get_by_role("button", name="Decline this edit")
+        decline.press("Enter")
+        expect_nothing_restored("a rejected permission ending as cancelled restores nothing")
+
+        prompt.fill("hold, then finish anyway")
+        watch_restore()
+        prompt.press("Enter")
+        cancel_turn.press("Enter")
+        expect_nothing_restored("a cancel answered with end_turn restores nothing")
+
+        prompt.fill("unsent draft")
+        cancel_ctl_turn()
+        expect(prompt).to_have_value("unsent draft")
+
+        prompt.fill("")
+        attach.click()
+        expect(chips).to_have_count(1)
+        cancel_ctl_turn()
+        r.eq("a files-only composer is not overwritten", [prompt.input_value(), chips.count()], ["", 1])
+        active_pane.get_by_role("button", name="移除 spec #1.txt").click()
+
+        send("echo completed")
+        r.eq("a completed turn restores nothing", [prompt.input_value(), chips.count()], ["", 0])
+
+        def suggest(*texts, target_id=None):
+            page.evaluate("""([id, suggestions]) => window.__acpDeliver[id]({ method: "session/update", params: {
+              sessionId: "session-" + id,
+              update: { sessionUpdate: "prompt_suggestions_update", suggestions },
+            } })""", [target_id or composing, [{"prompt": [{"type": "text", "text": text}]} for text in texts]])
+
+        fill_button = active_pane.get_by_role("button", name="填入建議的提示")
+        suggest("Run the tests")
+        expect(prompt).to_have_attribute("placeholder", "Run the tests")
+        before = page.evaluate(sent_count, composing)
+        prompt.press("Enter")
+        prompt.press("Shift+Tab")
+        expect(prompt).not_to_be_focused()
+        expect(prompt).to_have_value("")
+        prompt.focus()
+        prompt.press("Tab")
+        expect(prompt).to_have_value("Run the tests")
+        expect(prompt).to_be_focused()
+        expect(fill_button).to_have_count(0)
+        r.eq("filling a suggestion sends nothing", page.evaluate(sent_count, composing), before)
+        prompt.fill("")
+        prompt.press("ArrowRight")
+        expect(prompt).to_have_value("Run the tests")
+        prompt.fill("")
+        suggest("/rev")
+        fill_button.click()
+        expect(prompt).to_have_value("/rev")
+        expect(prompt).to_be_focused()
+        expect(active_pane.locator(".acp-command-list")).to_have_count(0)
+        prompt.fill("")
+        suggest()
+        expect(fill_button).to_have_count(0)
+        suggest("Stale suggestion")
+        expect(fill_button).to_be_visible()
+        send("echo clears the suggestion")
+        expect(fill_button).to_have_count(0)
+
+        set_suggestions = """async on => (await import('/src/store/settings.ts'))
+          .useSettingsStore.getState().setPromptSuggestions(on)"""
+        page.evaluate(set_suggestions, False)
+        suggest("Still on for this connection")
+        expect(fill_button).to_be_visible()
+        muted = ctl("new", {"launcher": "Claude Code (ACP)", "focus": True})["result"]["id"]
+        expect(prompt).to_be_enabled()
+        page.evaluate(set_suggestions, True)
+        suggest("Ignored by this connection", target_id=muted)
+        r.check("a connection started with suggestions off ignores them", page.evaluate(
+            "async id => !(await import('/src/acp/runtime.ts')).getAcpView(id).suggestions", muted))
+        expect(fill_button).to_have_count(0)
+
+
+def check_scroll_and_workers(r, page, ctl):
+    """捲動跟隨，以及 subagent 與 helm-ctl 子 session 的 worker 列。"""
+    target = ctl("new", {"launcher": "Claude Code (ACP)", "focus": True})["result"]["id"]
+    pane = page.locator('.pane[data-active="true"]')
+    prompt = pane.locator("[data-agent-input]")
+    transcript = pane.locator(".acp-transcript")
+    latest = pane.get_by_role("button", name="回到最新訊息")
+    strip = pane.locator(".acp-workers")
+    rows = strip.locator(".acp-worker")
+    expect(prompt).to_be_enabled()
+
+    def deliver(*updates):
+        page.evaluate("""([id, updates]) => updates.forEach(update => window.__acpDeliver[id]({
+          method: "session/update", params: { sessionId: "session-" + id, update } }))""", [target, list(updates)])
+
+    def finish():
+        page.evaluate("""id => window.__acpDeliver[id]({
+          id: window.__acpWrites.filter(x => x.processId === id && x.method === "session/prompt").at(-1).id,
+          result: { stopReason: "end_turn" } })""", target)
+        expect(prompt).to_be_enabled()
+
+    def stream(frames):
+        """每個 frame 送一段文字，等畫面更新完才回來。"""
+        page.evaluate("""async ([id, frames]) => {
+          const frame = () => new Promise(requestAnimationFrame);
+          for (let i = 0; i < frames; i++) {
+            window.__acpDeliver[id]({ method: "session/update", params: { sessionId: "session-" + id, update: {
+              sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Streamed paragraph.\\n\\n" } } } });
+            await frame();
+          }
+          for (let i = 0; i < 4; i++) await frame();
+        }""", [target, frames])
+
+    def gap():
+        return transcript.evaluate("e => e.scrollHeight - e.scrollTop - e.clientHeight")
+
+    def at_end(label):
+        try:
+            page.wait_for_function("""() => {
+              const e = document.querySelector('.pane[data-active="true"] .acp-transcript');
+              return e.scrollHeight > e.clientHeight && e.scrollHeight - e.scrollTop - e.clientHeight < 3;
+            }""", timeout=3000)
+            r.check(label, True)
+        except Exception:
+            r.check(label + f" (gap {gap()})", False)
+
+    def stays_put(label):
+        # 等平滑捲動停下來再取基準位置。
+        transcript.evaluate("""async e => {
+          for (let top = NaN, still = 0; still < 10; still = e.scrollTop === top ? still + 1 : 0) {
+            top = e.scrollTop;
+            await new Promise(requestAnimationFrame);
+          }
+        }""")
+        top = transcript.evaluate("e => e.scrollTop")
+        stream(20)
+        r.check(label, abs(transcript.evaluate("e => e.scrollTop") - top) < 2 and gap() > 32)
+
+    prompt.fill("hold while streaming")
+    prompt.press("Enter")
+    stream(60)
+    at_end("streamed output is followed")
+
+    transcript.hover()
+
+    def stream_in_background():
+        """串流約一秒，不等它結束。"""
+        page.evaluate("""id => { (async () => {
+          for (let i = 0; i < 60; i++) {
+            window.__acpDeliver[id]({ method: "session/update", params: { sessionId: "session-" + id, update: {
+              sessionUpdate: "agent_message_chunk", content: { type: "text", text: "More.\\n\\n" } } } });
+            await new Promise(requestAnimationFrame);
+          }
+        })(); }""", target)
+
+    # 串流進行中往上滾一小格，不能被拉回結尾。
+    stream_in_background()
+    page.mouse.wheel(0, -20)
+    expect(latest).to_be_visible()
+    stays_put("a small wheel step during streaming is not pulled back")
+    latest.click()
+    at_end("jump to latest returns to the end")
+    stream(10)
+    at_end("jump to latest resumes following")
+    transcript.press("PageUp")
+    expect(latest).to_be_visible()
+    stays_put("keyboard scrolling stops following")
+    transcript.press("End")
+    expect(latest).to_have_count(0)
+    stream(10)
+    at_end("returning to the end resumes following")
+
+    def drag_scrollbar(delta):
+        """拖曳捲軸滑塊；先算出滑塊目前的位置。"""
+        x, y, width = transcript.evaluate("""e => {
+          const box = e.getBoundingClientRect();
+          const middle = (e.scrollTop + e.clientHeight / 2) / e.scrollHeight;
+          return [box.right - (e.offsetWidth - e.clientWidth) / 2, box.top + middle * box.height,
+            e.offsetWidth - e.clientWidth];
+        }""")
+        r.check("the transcript has a scrollbar to drag", width > 0)
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x, y + delta, steps=5)
+        page.mouse.up()
+
+    drag_scrollbar(-120)
+    expect(latest).to_be_visible()
+    stays_put("dragging the scrollbar stops following")
+    stream_in_background()
+    drag_scrollbar(400)
+    expect(latest).to_have_count(0)
+    page.wait_for_timeout(1000)
+    at_end("dragging back to the end while streaming resumes following")
+    transcript.press("PageUp")
+    expect(latest).to_be_visible()
+    stream_in_background()
+    transcript.press("End")
+    page.wait_for_timeout(1200)
+    at_end("pressing End while streaming resumes following")
+
+    # 瀏覽器夾住位置後、捲動事件送達前內容又恢復或成長，不算使用者捲動。
+    for height in ("60px", "400px"):
+        transcript.evaluate("""async (e, height) => {
+          const entries = e.querySelector(".acp-entries");
+          const spacer = entries.appendChild(document.createElement("div"));
+          spacer.style.height = "60px";
+          for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+          spacer.style.height = "0px";
+          void e.scrollTop;
+          spacer.style.height = height;
+          for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+          spacer.remove();
+        }""", height)
+        stream(5)
+        at_end(f"a clamped position does not stop following ({height})")
+    transcript.evaluate("e => { e.scrollTop -= 300; }")
+    at_end("a programmatic scroll does not stop following")
+
+    page.evaluate("async id => (await import('/src/store/sessions.ts')).useSessionStore.getState().setActive(id)",
+                  page.evaluate("window.__ptySpawned[0]"))
+    stream(20)
+    page.evaluate("async id => (await import('/src/store/sessions.ts')).useSessionStore.getState().setActive(id)", target)
+    at_end("a pane that streamed while hidden is shown at the end")
+    finish()
+
+    transcript.press("Home")
+    expect(latest).to_be_visible()
+    prompt.fill("hold for workers")
+    prompt.press("Enter")
+    at_end("sending after scrolling up lands at the end")
+    stream(20)
+    at_end("the new turn is followed")
+    expect(strip).to_have_count(0)
+
+    def meta(**claude):
+        return {"_meta": {"claudeCode": claude}}
+
+    def launch(tool_id, title):
+        return {"sessionUpdate": "tool_call", "toolCallId": tool_id, "title": title, "kind": "think",
+                "status": "in_progress", **meta(toolName="Agent")}
+
+    def child(tool_id, parent, title):
+        return {"sessionUpdate": "tool_call", "toolCallId": tool_id, "title": title, "kind": "read",
+                "status": "in_progress", **meta(toolName="Read", parentToolUseId=parent)}
+
+    deliver(launch("fg", "Review the parser"), launch("bg", "Audit the docs"),
+            child("fg-1", "fg", "Read parser.ts"),
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Subagent note"},
+             **meta(parentToolUseId="fg")},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "bg", "status": "completed",
+             **meta(toolName="Agent", toolResponse={"status": "async_launched"})})
+    expect(rows).to_have_count(2)
+    expect(strip.locator("summary")).to_have_text("Worker：2 個執行中")
+    expect(rows.nth(0)).to_contain_text("Review the parser")
+    expect(rows.nth(0)).to_contain_text("Read parser.ts")
+    expect(rows.nth(1)).to_contain_text("背景執行中")
+    at_end("the worker strip keeps the end in view")
+    launched = transcript.locator(".acp-entries > .acp-tool")
+    expect(launched).to_have_count(2)
+    expect(launched.nth(1)).to_contain_text("已在背景啟動")
+    expect(launched.nth(0).locator(".acp-subagent")).to_contain_text("Subagent note")
+
+    page.evaluate("""id => window.__acpDeliver[id]({ id: "bg-permission", method: "session/request_permission", params: {
+      sessionId: "session-" + id,
+      toolCall: { toolCallId: "bg-1", title: "Write notes.md", _meta: { claudeCode: { parentToolUseId: "bg" } } },
+      options: [{ optionId: "once", name: "Allow it", kind: "allow_once" }],
+    } })""", target)
+    expect(rows.nth(0)).to_contain_text("Audit the docs")
+    expect(rows.nth(0)).to_contain_text("等待核准")
+    at_end("the approval box keeps the end in view")
+    # 這個替身把任何核准結果都當成回合結束，所以核准後整輪結束，worker 也要離開。
+    pane.get_by_role("button", name="Allow it").click()
+    expect(prompt).to_be_enabled()
+    expect(strip).to_have_count(0)
+
+    prompt.fill("hold until cancelled")
+    prompt.press("Enter")
+    deliver(launch("fg-2", "Doomed worker"))
+    expect(rows).to_have_count(1)
+
+    # 看得見但沒有焦點的分割 pane 要繼續計時；隱藏後再出現要立即更新。
+    set_active = "async id => (await import('/src/store/sessions.ts')).useSessionStore.getState().setActive(id)"
+    neighbour = ctl("split", {"target": target, "dir": "right", "launcher": "Codex (ACP)", "focus": True})["result"]["id"]
+    beside = page.locator('.pane[data-in-layout="true"][data-active="false"]')
+    clocks = beside.locator(".acp-worker-time, .acp-working")
+    expect(clocks).to_have_count(2)
+    before = clocks.all_text_contents()
+    page.wait_for_timeout(2200)
+    after = clocks.all_text_contents()
+    r.check("an unfocused split pane keeps its clocks running", all(a != b for a, b in zip(before, after)))
+    page.evaluate(set_active, page.evaluate("window.__ptySpawned[0]"))
+    page.wait_for_timeout(2200)
+    page.evaluate(set_active, neighbour)
+    page.wait_for_timeout(200)
+    r.check("clocks refresh as soon as the pane is shown again",
+            all(a != b for a, b in zip(after, clocks.all_text_contents())))
+    ctl("close", {"target": neighbour})
+    page.evaluate(set_active, target)
+    pane.get_by_role("button", name="取消本輪").click()
+    expect(strip).to_have_count(0)
+
+    child_id = page.evaluate("""async parent => {
+      const id = window.__ctlSend(parent, "new", { launcher: "Claude Code (ACP)", name: "reviewer" });
+      while (!(id in window.__ctlReplies)) await new Promise(requestAnimationFrame);
+      return window.__ctlReplies[id].result.id;
+    }""", target)
+    # 建立後不再有任何狀態變化，名稱也要出現。
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text("reviewer")
+    page.evaluate("""async id => (await import('/src/store/sessions.ts')).useSessionStore.getState()
+      .setAgentState(id, "waiting", "Bash: npm test\\nsecond line", "approval")""", child_id)
+    expect(strip.locator("summary")).to_have_text("Worker：1 個等待中")
+    expect(rows.first).to_contain_text("Bash: npm test")
+    expect(rows.first).not_to_contain_text("second line")
+    pane_style = pane.get_attribute("style")
+    pane.evaluate("e => { e.style.width = '200px'; e.style.height = '300px'; }")
+    rows.first.click(trial=True)
+    r.check("the strip fits a narrow pane", strip.evaluate("e => e.scrollWidth <= e.clientWidth"))
+    pane.evaluate("(e, style) => e.setAttribute('style', style ?? '')", pane_style)
+    rows.first.press("Enter")
+    r.eq("choosing a session worker activates it", page.evaluate(
+        "async () => (await import('/src/store/sessions.ts')).useSessionStore.getState().activeId"), child_id)
+
+
+def check_workers(r, browser):
+    with open_app(browser) as (_, page, _, ctl):
+        page.set_default_timeout(8000)
+        check_scroll_and_workers(r, page, ctl)
+
+
+PARTS = {"session": check_session, "workers": check_workers}
+
+
+def main():
+    """預設全部執行；給名稱就只跑那一部分，例如 `test_acp_session.py workers`。"""
+    r = Results()
+    with dev_server(), sync_playwright() as p:
+        # headless 預設隱藏捲軸，拖曳測試需要它。
+        browser = p.chromium.launch(ignore_default_args=["--hide-scrollbars"])
+        for name in sys.argv[1:] or PARTS:
+            PARTS[name](r, browser)
         browser.close()
     return r.report("ACP session")
 

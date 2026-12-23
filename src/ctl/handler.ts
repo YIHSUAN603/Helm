@@ -212,6 +212,12 @@ async function runNew(req: Extract<CtlRequest, { cmd: "new" }>, callerId: string
     // 不像還原流程那樣退回 $HOME：腳本應該明確失敗，而不是讓 agent 在錯的 repo 啟動。
     return fail({ code: "bad_request", message: `Directory does not exist: ${req.cwd}` });
   }
+  // 上面的 await 期間目標 Space 可能已被刪除：拒絕，而不是開到別的地方。
+  // 只比對 id：findWorkspace 也比對名稱，同名的另一個 Space 會讓它誤放行。
+  if (workspaceId !== undefined &&
+      !useWorkspaceStore.getState().workspaces.some((w) => w.id === workspaceId)) {
+    return fail({ code: "not_found", message: `No workspace matches ${workspaceId}` });
+  }
   // preflight 查過一次，但上面的 await 期間可能有另一個請求拿走了同一個名稱。
   // 從這裡到 recordSpawn 之間沒有 await，所以不會再被搶。
   if (req.name !== undefined && currentNames().has(req.name)) {

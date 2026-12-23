@@ -16,7 +16,7 @@ function session(id: string, agentState?: SidebarSession["agentState"], extra: P
 
 function group(id: string, ...sessions: SidebarSession[]) {
   return {
-    workspace: { id, name: id, collapsed: false },
+    workspace: { id, name: id },
     sessions: sessions.map((s) => ({ ...s, workspaceId: id })),
   };
 }
@@ -25,57 +25,42 @@ const running = session("tool", "tool");
 const thinking = session("thinking", "thinking");
 const approval = session("permission", "waiting", { pendingApproval: "Edit file?" });
 const reply = session("question", "waiting", { promptText: "Which file?" });
-const mixed = group("api", running, approval, reply);
 const groups = [
   group("empty"),
   group("build", thinking, session("compile", "tool"), session("failed", "error")),
-  mixed,
+  group("api", running, approval, reply),
   group("review", session("completed", "done")),
   group("web", session("input", "waiting")),
-  group("terminal", session("shell", undefined, { status: "busy" })),
   group("finished", session("seen", "done", { doneSeen: true }), session("stale", "waiting", { status: "exited" })),
-  group("deploy", session("working", "thinking")),
 ];
-const { rows, idle, orderedIds, waitingCount } = spaceNavigationLayout(groups, false);
-check("priority buckets are stable, and a mixed Space appears only once",
-  orderedIds, ["api", "web", "build", "deploy", "empty", "review", "terminal", "finished"]);
-check("waiting count is per session and excludes stale exited prompts", waitingCount, 3);
-check("only waiting sessions get quick actions; idle stays collapsed",
+const { rows, spaces, orderedIds } = spaceNavigationLayout(groups);
+check("status never moves a Space", orderedIds, ["empty", "build", "api", "review", "web", "finished"]);
+check("waiting sessions sit directly beneath their Space; stale exited prompts are dropped",
   rows.map((row) => row.key),
-  ["space:api", "session:permission", "session:question", "space:web", "session:input", "space:build", "space:deploy", "idle"]);
-check("thinking and tool count as running; error badges survive grouping",
-  rows.flatMap((row) => row.kind === "space" ? [[row.space.busy, row.space.error]] : []),
-  [[1, false], [0, false], [2, true], [1, false]]);
-check("idle includes active shells and unseen review retains its hint",
-  idle.map(({ id, done }) => [id, done]), [["empty", false], ["review", true], ["terminal", false], ["finished", false]]);
-check("expanding idle reveals each idle Space in existing order",
-  spaceNavigationLayout(groups, true).rows.slice(-4).map((row) => row.key),
-  ["space:empty", "space:review", "space:terminal", "space:finished"]);
-check("adjacent Space follows visual order, including collapsed idle", adjacentSpace(orderedIds, "deploy"), "empty");
-check("last Space falls back to previous", adjacentSpace(orderedIds, "finished"), "terminal");
+  ["space:empty", "space:build", "space:api", "session:permission", "session:question",
+    "space:review", "space:web", "session:input", "space:finished"]);
+check("thinking and tool count as running; error and unseen done survive",
+  spaces.map(({ busy, error, done }) => [busy, error, done]),
+  [[0, false, false], [2, true, false], [1, false, false], [0, false, true], [0, false, false], [0, false, false]]);
+check("adjacent Space follows list order", adjacentSpace(orderedIds, "api"), "review");
+check("last Space falls back to previous", adjacentSpace(orderedIds, "finished"), "web");
 
 const previous = (index: number) => ({ row: rows[index], index });
-const next = spaceNavigationLayout([group("web", session("input", "waiting")), group("api", running)], false);
-check("resolving final prompt moves the Space into running", next.rows.map((row) => row.key),
-  ["space:web", "session:input", "space:api"]);
-check("focused Space follows status changes", resolveSpaceFocus(next.rows, previous(0))?.key, "space:api");
-check("focused prompt follows its session across movement", resolveSpaceFocus(next.rows, previous(4))?.key, "session:input");
-check("vanished prompt returns focus to its Space", resolveSpaceFocus(next.rows, previous(1))?.key, "space:api");
-check("missing Space chooses nearest remaining action", resolveSpaceFocus(next.rows, previous(6))?.key, "space:api");
-const collapsed = spaceNavigationLayout([group("api")], false);
-check("last prompt disappearing into collapsed idle leaves an operable toggle",
-  resolveSpaceFocus(collapsed.rows, previous(1))?.key, "idle");
-check("default focus enters first action", resolveSpaceFocus(rows, null)?.key, "space:api");
+const next = spaceNavigationLayout([group("web", session("input", "waiting")), group("api", running)]).rows;
+check("focused Space follows a reorder", resolveSpaceFocus(next, previous(2))?.key, "space:api");
+check("focused prompt follows its session", resolveSpaceFocus(next, previous(7))?.key, "session:input");
+check("vanished prompt returns focus to its Space", resolveSpaceFocus(next, previous(3))?.key, "space:api");
+check("missing Space chooses nearest remaining action", resolveSpaceFocus(next, previous(8))?.key, "space:api");
+check("default focus enters first row", resolveSpaceFocus(rows, null)?.key, "space:empty");
 check("no rows tolerate missing focus", resolveSpaceFocus([], previous(0)), undefined);
 
-// 篩選「只看需要處理的」：只留 waiting／error／未讀 done 的 Space。
+// 篩選「只看需要處理的」：只留 waiting／error／未讀 done 的 Space，維持 workspaces[] 順序。
 {
-  const attention = spaceNavigationLayout(groups, false, true);
-  check("attention-only keeps waiting Spaces first, then error / unseen-done Spaces",
-    attention.orderedIds, ["api", "web", "build", "review"]);
-  check("attention-only drops the idle toggle and labels the alerts block",
-    attention.rows.map((row) => row.kind === "space" ? `${row.key}:${row.heading ?? ""}` : row.key),
-    ["space:api:waiting", "session:permission", "session:question", "space:web:",
-      "session:input", "space:build:alerts", "space:review:"]);
-  check("attention-only has no idle bucket", attention.idle, []);
+  const attention = spaceNavigationLayout(groups, true);
+  check("attention-only keeps waiting, error and unseen-done Spaces in workspace order",
+    attention.orderedIds, ["build", "api", "review", "web"]);
+  check("attention-only keeps waiting sessions beneath their Space",
+    attention.rows.map((row) => row.key),
+    ["space:build", "space:api", "session:permission", "session:question",
+      "space:review", "space:web", "session:input"]);
 }

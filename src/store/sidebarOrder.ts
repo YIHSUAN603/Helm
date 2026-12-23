@@ -9,6 +9,7 @@
 // first, then compute the insertion index against the SHORTENED array.
 // Computing it against the original array is off by one for every downward
 // move — the classic splice bug, and invisible in a two-row demo.
+
 import type { Workspace } from "./workspaceGroups";
 
 interface Positioned {
@@ -79,9 +80,10 @@ function sameOrder<T>(a: T[], b: T[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
-/** Move `dragId` before/after `targetId`. Workspaces always have a target (the
- *  list is never empty), so this takes target + edge rather than the session
- *  flavour's nullable beforeId. */
+/**
+ * 把 `dragId` 移到 `targetId` 之前或之後。Space 清單永遠不是空的，所以用「目標＋邊」
+ * 表示落點。插入位置以移除後的陣列計算；沒有實際移動時回傳原陣列參照。
+ */
 export function moveWorkspaceRelative(
   list: Workspace[],
   dragId: string,
@@ -99,10 +101,9 @@ export function moveWorkspaceRelative(
   return sameOrder(list, next) ? list : next;
 }
 
-/** Keyboard neighbour; null at the edge. Moves clamp, never wrap — a held key
- *  that teleports a workspace from bottom to top is not a reorder gesture. */
+/** 鍵盤移動的鄰居；到頭尾回傳 null（夾住，不繞回）。 */
 export function neighborWorkspaceId(
-  list: Workspace[],
+  list: readonly Workspace[],
   id: string,
   delta: 1 | -1,
 ): string | null {

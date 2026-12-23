@@ -106,6 +106,7 @@ export const WorkspaceGroup = memo(function WorkspaceGroup({
 
   useEffect(
     () => registerGroup(workspaceId, {
+      accepts: "session",
       element: () => groupRef.current,
       over: onDragOver,
       drop: onDrop,

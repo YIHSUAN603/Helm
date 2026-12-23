@@ -1,9 +1,9 @@
 import { Component, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cleanAcpText } from "../../acp/decode";
 import { replySegments, replyText, type ReplySegment } from "../../acp/replyCopy";
-import { changedFilesFromTool, type ShellEntry, type TranscriptEntry } from "../../acp/transcript";
+import { changedFilesFromTool, isSubagent, type ShellEntry, type ToolEntry as ToolEntryData, type TranscriptEntry } from "../../acp/transcript";
 import { groupTranscript, summarizeToolGroup, toolGroupMustOpen, type ToolGroupItem } from "../../acp/toolGroups";
-import type { ContentBlock, ToolCall } from "../../acp/types";
+import type { ContentBlock } from "../../acp/types";
 import { useT } from "../../i18n";
 import { useUiStore } from "../../store/ui";
 import { AcpImageView } from "./AcpImageView";
@@ -38,17 +38,20 @@ export function blockText(block: ContentBlock): string | undefined {
   if (block.type === "resource" && "text" in block.resource) return block.resource.text;
 }
 
-function ToolEntry({ tool, stale, sessionId, author }: {
-  tool: Readonly<ToolCall>;
+function ToolEntry({ entry, stale, sessionId, author }: {
+  entry: ToolEntryData;
   /** 所屬的子 agent 已停止或狀態不明，沒結束的工具不能顯示成進行中。 */
   stale?: "cancelled" | "unknown";
   sessionId: string;
   author: string;
 }) {
   const t = useT();
-  const status = stale ?? tool.status ?? "pending";
+  const { tool, children } = entry;
+  // 背景 subagent 一啟動就回報 completed，只能說它已經啟動。
+  const status = stale ?? (isSubagent(entry) && tool.background && tool.status === "completed"
+    ? "background" : tool.status ?? "pending");
   const kind = t("acp.toolKind." + (tool.kind ?? "other"));
-  const title = cleanAcpText(tool.title);
+  const title = children && tool.title === tool.toolCallId ? t("acp.workers.subagent") : cleanAcpText(tool.title);
   const statusLabel = t("acp.toolStatus." + status);
   const heading = <>
     <span className="acp-tool-mark" aria-hidden="true">
@@ -97,7 +100,7 @@ function ToolEntry({ tool, stale, sessionId, author }: {
   const fallback = !hasOutput && !hasTerminal && raw != null
     ? cleanAcpText(typeof raw === "string" ? raw : JSON.stringify(raw))
     : "";
-  if (!hasOutput && !hasTerminal && !fallback) {
+  if (!hasOutput && !hasTerminal && !fallback && !children) {
     return <div className="acp-entry acp-tool" data-status={status} role="group" aria-label={author}>
       <div className="acp-tool-heading">{heading}</div>
     </div>;
@@ -108,6 +111,9 @@ function ToolEntry({ tool, stale, sessionId, author }: {
       <span className="acp-tool-disclosure" aria-hidden="true">▸</span>
     </summary>
     <div className="acp-tool-output">
+      {children && <div className="acp-subagent" role="group" aria-label={t("acp.workers.activity")}>
+        <TranscriptEntries entries={children} agentName={title} sessionId={sessionId} showThoughts={true} busy={running} />
+      </div>}
       {fallback ? <pre>{fallback}</pre> : output}
       {hasTerminal && <AcpTerminal view={terminal} running={running} />}
     </div>
@@ -202,7 +208,7 @@ const Entry = memo(function Entry({ entry, index, agentName, startsReply, sessio
   if (entry.kind === "subagent") return <SubagentCard paneId={sessionId} childId={entry.childId} />;
   if (entry.kind === "sessionMessage") return <SessionMessageRow entry={entry} paneId={sessionId} />;
   if (entry.kind === "compaction") return <CompactionRow entry={entry} />;
-  if (entry.kind === "tool") return <ToolEntry tool={entry.tool} stale={entry.stale} sessionId={sessionId} author={author} />;
+  if (entry.kind === "tool") return <ToolEntry entry={entry} stale={entry.stale} sessionId={sessionId} author={author} />;
   if (entry.kind === "shell") return <LocalShellEntry entry={entry} />;
   if (entry.kind === "thought" && !showThoughts) {
     return <div className="acp-entry acp-thought-hidden" role="note">

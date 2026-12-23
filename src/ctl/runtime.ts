@@ -181,6 +181,8 @@ export function recordSpawn(caller: string, child: string, name: string | undefi
   influence = withSpawnInfluence(influence, caller, child);
   spawnedBy.set(child, caller);
   if (name !== undefined) names.set(child, name);
+  // 建立 session 時的通知早於這筆紀錄，補一次，ACP 的 worker 列才看得到它。
+  emitChange();
 }
 
 export function recordSendInfluence(caller: string, target: string): void {

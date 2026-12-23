@@ -2,7 +2,7 @@ import { useMemo, useRef, type KeyboardEvent } from "react";
 import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
 import { projectSidebarSessions } from "../../store/sidebarProjection";
 import { useWorkspaceStore } from "../../store/workspaces";
-import { groupSessions, DEFAULT_WORKSPACE_ID } from "../../store/workspaceGroups";
+import { groupSessions } from "../../store/workspaceGroups";
 import {
   filterSections,
   needsAttention,
@@ -84,9 +84,9 @@ function SessionSidebarBody() {
   const showNavigation = filter !== "workspace";
 
   const deleteSpace = (id: string) => {
-    const neighbor = navigation.current?.adjacentSpace(id) ?? DEFAULT_WORKSPACE_ID;
+    const neighbor = navigation.current?.adjacentSpace(id);
     removeWorkspace(id, neighbor);
-    requestAnimationFrame(() => navigation.current?.focusSpace(neighbor));
+    if (neighbor) requestAnimationFrame(() => navigation.current?.focusSpace(neighbor));
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -182,7 +182,7 @@ function SessionSidebarBody() {
             key={selected.workspace.id}
             workspace={selected.workspace}
             sessionCount={selected.sessions.length}
-            deletable={selected.workspace.id !== DEFAULT_WORKSPACE_ID}
+            deletable={workspaces.length > 1}
             onDelete={() => deleteSpace(selected.workspace.id)}
           />
         )}

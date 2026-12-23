@@ -11,17 +11,12 @@ import {
   stepInsertIndex,
   type OrderRow,
 } from "../src/store/sidebarOrder.ts";
-import { DEFAULT_WORKSPACE_ID, type Workspace } from "../src/store/workspaceGroups.ts";
 
 let passed = 0;
 function check(name: string, cond: boolean) {
   assert.ok(cond, `FAIL: ${name}`);
   passed++;
   console.log(`  ok - ${name}`);
-}
-
-function ws(id: string, name = id): Workspace {
-  return { id, name, collapsed: false };
 }
 
 function sess(id: string, workspaceId: string) {
@@ -153,41 +148,22 @@ function inWs<S extends { id: string; workspaceId: string }>(list: S[], w: strin
   check("stepInsertIndex：cluster 整團往下跨過下一列", stepInsertIndex(rows, 1, 1) === 4);
 }
 
-// --- moveWorkspaceRelative ------------------------------------------------
+// --- moveWorkspaceRelative / neighborWorkspaceId --------------------------
 {
-  const list = [ws(DEFAULT_WORKSPACE_ID, "D"), ws("w1"), ws("w2")];
+  const list = ["a", "b", "c"].map((id) => ({ id, name: id }));
 
-  check(
-    "workspace 移到目標之前",
-    ids(moveWorkspaceRelative(list, "w2", "w1", "before")) === "default,w2,w1",
-  );
-  check(
-    "workspace 移到目標之後",
-    ids(moveWorkspaceRelative(list, DEFAULT_WORKSPACE_ID, "w1", "after")) === "w1,default,w2",
-  );
-  // The default workspace is only special by id (deletability), never by index.
-  check(
-    "預設 workspace 可以離開第 0 位",
-    moveWorkspaceRelative(list, DEFAULT_WORKSPACE_ID, "w2", "after")[2].id ===
-      DEFAULT_WORKSPACE_ID,
-  );
-  check("拖到自己身上是 no-op", moveWorkspaceRelative(list, "w1", "w1", "before") === list);
-  check("目標不存在是 no-op", moveWorkspaceRelative(list, "w1", "nope", "before") === list);
-  check("來源不存在是 no-op", moveWorkspaceRelative(list, "nope", "w1", "before") === list);
-  check(
-    "移到原本就在的位置回傳同一個參考",
-    moveWorkspaceRelative(list, "w1", "w2", "before") === list,
-  );
-}
-
-// --- neighborWorkspaceId --------------------------------------------------
-{
-  const list = [ws("a"), ws("b"), ws("c")];
-  check("neighborWorkspaceId：往下取下一個", neighborWorkspaceId(list, "a", 1) === "b");
-  check("neighborWorkspaceId：往上取上一個", neighborWorkspaceId(list, "c", -1) === "b");
-  check("neighborWorkspaceId：第一個往上夾住", neighborWorkspaceId(list, "a", -1) === null);
-  check("neighborWorkspaceId：最後一個往下夾住", neighborWorkspaceId(list, "c", 1) === null);
-  check("neighborWorkspaceId：不存在的 id 回 null", neighborWorkspaceId(list, "zz", 1) === null);
+  // 以原陣列計算插入位置的話，往下移會多跑一格。
+  check("Space 往下移到下一個之後", ids(moveWorkspaceRelative(list, "a", "b", "after")) === "b,a,c");
+  check("Space 往下移到最後", ids(moveWorkspaceRelative(list, "a", "c", "after")) === "b,c,a");
+  check("Space 往上移到最前", ids(moveWorkspaceRelative(list, "c", "a", "before")) === "c,a,b");
+  check("放到自己身上回傳同一參照", moveWorkspaceRelative(list, "a", "a", "before") === list);
+  check("放回原位（下一個之前）回傳同一參照", moveWorkspaceRelative(list, "a", "b", "before") === list);
+  check("放回原位（上一個之後）回傳同一參照", moveWorkspaceRelative(list, "b", "a", "after") === list);
+  check("拖曳目標不存在是 no-op", moveWorkspaceRelative(list, "zz", "a", "before") === list);
+  check("落點不存在是 no-op", moveWorkspaceRelative(list, "a", "zz", "before") === list);
+  check("鍵盤鄰居", neighborWorkspaceId(list, "b", 1) === "c" && neighborWorkspaceId(list, "b", -1) === "a");
+  check("頭尾沒有鄰居（夾住）", neighborWorkspaceId(list, "a", -1) === null && neighborWorkspaceId(list, "c", 1) === null);
+  check("未知 id 沒有鄰居", neighborWorkspaceId(list, "zz", 1) === null);
 }
 
 console.log(`\nsidebar-order: ${passed} checks passed`);

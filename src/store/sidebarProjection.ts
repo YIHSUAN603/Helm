@@ -16,6 +16,7 @@ export type SidebarSession = Pick<
   acpAgentId?: string | null;
   agentLabel?: string;
   promptText?: string;
+  promptKind?: NonNullable<Session["pendingPrompt"]>["kind"];
 };
 
 /** 分類所需的最小形狀（SidebarSession 與 sessionListSections 的列都符合）。 */
@@ -72,7 +73,8 @@ function sameProjected(
     s.doneSeen === p.doneSeen &&
     s.pendingApproval === p.pendingApproval &&
     Boolean(s.pinned) === Boolean(p.pinned) &&
-    s.pendingPrompt?.text === p.promptText
+    s.pendingPrompt?.text === p.promptText &&
+    s.pendingPrompt?.kind === p.promptKind
   );
 }
 
@@ -104,6 +106,7 @@ export function projectSidebarSessions(sessions: Session[]): SidebarSession[] {
             pendingApproval: s.pendingApproval,
             pinned: s.pinned || undefined,
             promptText: s.pendingPrompt?.text,
+            promptKind: s.pendingPrompt?.kind,
           };
     nextCache.set(s.id, proj);
     if (proj !== prevOutput[i]) changed = true;

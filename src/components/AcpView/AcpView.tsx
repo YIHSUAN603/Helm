@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 import {
   addAcpShellEntry, authenticateAcp, cancelAcpTurn, clearAcpConversation, clearAcpQueue, cycleAcpMode, cycleAcpModel,
   finishAcpShellEntry, getAcpHandoff, getAcpView, queueAcpPrompt, selectAcpPermission, sendAcpPrompt, sendAcpQueued,
-  setAcpSessionConfig, setAcpSessionMode, startAcp, switchAcpAgent, type AcpCycleResult, type AcpPromptPayload,
+  setAcpSessionConfig, setAcpSessionMode, startAcp, switchAcpAgent, takeAcpRestore, type AcpCycleResult, type AcpPromptPayload,
 } from "../../acp/runtime";
 import {
   activeMention, addShellContext, completeMention, fuzzyMatchFiles, joinCwd, MAX_SHELL_CONTEXTS, mentionLabel, normalizeEditedText,
@@ -14,10 +14,12 @@ import { listComposerFiles } from "../../acp/fileIndex";
 import { composerEditText, composerReadLines, composerRunShell, type ComposerFileList } from "../../ipc/composer";
 import { acpLauncherKey, matchesAcpLauncher, restoreAcpHistory } from "../../acp/conversation";
 import { cleanAcpText } from "../../acp/decode";
+import { promptHistory, type RecalledPrompt } from "../../acp/promptHistory";
 import {
   acpFileLink, isAcpClearCommand, isAcpCommandPrefix, isAcpSlashCommand, matchAcpCommands, MAX_ACP_FILES,
   opensAcpModelPicker, type AcpFileLink,
 } from "../../acp/promptInput";
+import { distanceToEnd, NEAR_END_PX, shouldFollow, type ScrollInput, type ScrollMark } from "../../acp/scroll";
 import { onAcpDrop } from "../../acp/dropBus";
 import { attachmentNames, imageBlock, imageLimitError, MAX_IMAGES, promptTooLarge } from "../../acp/images";
 import { AcpImageView } from "./AcpImageView";
@@ -47,6 +49,8 @@ import { SessionNotices } from "./AcpSessionEntries";
 import { SubagentBar } from "./AcpSubagents";
 import { subscribeOnFrame } from "./subscribeOnFrame";
 import { AcpTrafficControls, AcpTrafficDialog } from "./AcpTraffic";
+import { AcpWorkers } from "./AcpWorkers";
+import { formatElapsed, useVisibleNow } from "./elapsed";
 import "./AcpView.css";
 
 const statusSymbols = {
@@ -194,20 +198,11 @@ function ModelPicker({ id, model, effort, active, disabled, pending, error, onCl
   </div>;
 }
 
-function WorkingLine({ startedAt, active }: { startedAt: number; active: boolean }) {
+function WorkingLine({ startedAt }: { startedAt: number }) {
   const t = useT();
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    const update = () => setSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
-  }, [active, startedAt]);
-  const duration = seconds < 60
-    ? t("acp.elapsedSeconds", { seconds })
-    : t("acp.elapsedMinutes", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 });
-  return <div className="acp-working">
-    <span aria-hidden="true">•</span> {t("acp.working", { duration })}
+  const [now, visibleRef] = useVisibleNow();
+  return <div className="acp-working" ref={visibleRef}>
+    <span aria-hidden="true">•</span> {t("acp.working", { duration: formatElapsed(t, startedAt, now) })}
   </div>;
 }
 
@@ -229,6 +224,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const pasted = useImageAttachments();
   const [commandIndex, setCommandIndex] = useState(0);
   const [commandsOpen, setCommandsOpen] = useState(false);
+  const [caretRequest, setCaretRequest] = useState(0);
+  // 開始瀏覽時取快照，之後新增的對話紀錄不會讓位置跑掉。
+  const browsing = useRef<{ prompts: RecalledPrompt[]; index: number; stash: RecalledPrompt }>(null);
   // `!` shell 模式、shell 結果附件（下一則訊息的參考內容）、執行中的 shell 指令數。
   const [shellMode, setShellMode] = useState(false);
   const [shellContexts, setShellContexts] = useState<ShellRun[]>([]);
@@ -266,6 +264,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const scroll = useRef<HTMLDivElement>(null);
   const history = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  const scrollMark = useRef<ScrollMark>({ top: 0, height: 0, client: 0 });
+  /** until 之前的捲動可能來自這個輸入；按住指標（拖曳捲軸）期間是 Infinity。 */
+  const scrollInput = useRef<ScrollInput & { until: number }>({ direction: "unknown", until: 0 });
   const controlsOwnFocus = useRef(false);
   const searching = useUiStore((state) => state.searchSessionId === id);
   const canSend = view.phase === "ready" && !view.busy;
@@ -340,6 +341,38 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const listboxId = selected ? commandListId : mentionSelected ? mentionListId : undefined;
   const activeOption = selected ? commandListId + "-" + selectedIndex
     : mentionSelected ? mentionListId + "-" + mentionSelectedIndex : undefined;
+  const suggestion = canSend && !shellMode && !draft && !files.length && !shellContexts.length && !pasted.images.length
+    ? view.suggestions?.[0] : undefined;
+
+  // 程式填入的內容不展開斜線清單，否則方向鍵會被清單接走。
+  const fillComposer = useCallback(({ text, files }: RecalledPrompt) => {
+    setDraft(text);
+    setFiles(files.slice(0, MAX_ACP_FILES));
+    setFileError(files.length > MAX_ACP_FILES);
+    setCommandIndex(0);
+    setCommandsOpen(false);
+    setCaretRequest((request) => request + 1);
+  }, []);
+
+  useLayoutEffect(() => {
+    const element = input.current;
+    // WebKit 對沒有焦點的欄位設定選取範圍，可能把焦點搶過去。
+    if (!caretRequest || !element || document.activeElement !== element) return;
+    element.setSelectionRange(element.value.length, element.value.length);
+    element.scrollTop = element.scrollHeight;
+  }, [caretRequest]);
+
+  useEffect(() => {
+    if (!view.restore) return;
+    // 在回呼裡才取用：被取消的 frame 會把提示留給下一次執行。
+    const frame = requestAnimationFrame(() => {
+      const restored = takeAcpRestore(id);
+      if (!restored || draft || files.length || shellContexts.length || pasted.images.length) return;
+      browsing.current = null;
+      fillComposer(restored);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [id, view.restore, draft, files.length, shellContexts.length, pasted.images.length, fillComposer]);
 
   useEffect(() => {
     if (!showMentions || !workingDir) return;
@@ -393,16 +426,30 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
 
   const updateScroll = useCallback(() => {
     const element = scroll.current;
-    if (!element || !element.clientHeight) return;
-    const nearEnd = element.scrollHeight - element.scrollTop - element.clientHeight < 32;
-    stickToBottom.current = nearEnd;
-    setShowLatest(!nearEnd);
+    if (!element) return;
+    if (!element.clientHeight) {
+      // 隱藏的 pane 保留跟隨狀態；尺寸歸零讓重新顯示時的位置變化不會被當成使用者捲動。
+      scrollMark.current = { top: 0, height: 0, client: 0 };
+      return;
+    }
+    const measure = (): ScrollMark =>
+      ({ top: element.scrollTop, height: element.scrollHeight, client: element.clientHeight });
+    stickToBottom.current = shouldFollow(
+      stickToBottom.current, scrollMark.current, measure(),
+      performance.now() < scrollInput.current.until ? scrollInput.current : undefined,
+    );
+    if (stickToBottom.current) element.scrollTop = element.scrollHeight;
+    scrollMark.current = measure();
+    setShowLatest(!stickToBottom.current && distanceToEnd(scrollMark.current) >= NEAR_END_PX);
   }, []);
 
   const jumpToLatest = useCallback(() => {
+    stickToBottom.current = true;
+    // 先前往上捲的平滑動畫可能還沒停，不能讓它取消這次跳轉。
+    scrollInput.current = { direction: "down", until: performance.now() + 500 };
     const element = scroll.current;
-    if (!element) return;
-    element.scrollTop = element.scrollHeight;
+    // 先移到結尾，updateScroll 才不會把目前位置當成使用者往上捲。
+    if (element) element.scrollTop = element.scrollHeight;
     updateScroll();
   }, [updateScroll]);
 
@@ -428,14 +475,11 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     const content = history.current;
     if (!element || !content) return;
     // Follow both streamed text and late layout changes (Markdown, split resize).
-    const observer = new ResizeObserver(() => {
-      if (stickToBottom.current) jumpToLatest();
-      else updateScroll();
-    });
+    const observer = new ResizeObserver(updateScroll);
     observer.observe(element);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [jumpToLatest, updateScroll]);
+  }, [updateScroll]);
 
   useLayoutEffect(() => {
     if (!active) return;
@@ -466,6 +510,41 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     else if (view.busy) cancel.current?.focus();
   }, [active, canCompose, view.busy]);
 
+  function markScrollInput(direction: ScrollInput["direction"]) {
+    const element = scroll.current;
+    const end = direction === "down" && element ? element.scrollHeight - element.clientHeight : undefined;
+    // 涵蓋按鍵與滾輪的平滑捲動。
+    scrollInput.current = { direction, end, until: performance.now() + 500 };
+  }
+
+  function fillSuggestion() {
+    if (!suggestion) return;
+    browsing.current = null;
+    fillComposer({ text: suggestion.text, files: [] });
+    input.current?.focus();
+  }
+
+  /** 像 shell 一樣叫回歷史。回傳 false 代表把按鍵交給 textarea。 */
+  function browseHistory(element: HTMLTextAreaElement, older: boolean): boolean {
+    if (element.selectionStart !== element.selectionEnd) return false;
+    const caret = element.selectionStart;
+    const edge = older ? element.value.slice(0, caret) : element.value.slice(caret);
+    if (edge.includes("\n")) return false;
+    let state = browsing.current;
+    if (!state) {
+      if (!older) return false;
+      const prompts = promptHistory(entries);
+      if (!prompts.length) return false;
+      state = { prompts, index: prompts.length, stash: { text: draft, files } };
+    }
+    const index = state.index + (older ? -1 : 1);
+    if (index < 0) return true;
+    const prompt = state.prompts[index];
+    browsing.current = prompt ? { ...state, index } : null;
+    fillComposer(prompt ?? state.stash);
+    return true;
+  }
+
   function toggleCommands() {
     if (!draft.trim()) setDraft("/");
     setCommandIndex(0);
@@ -475,6 +554,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   }
 
   function completeCommand(command: AvailableCommand) {
+    browsing.current = null;
     const args = isAcpCommandPrefix(draft) ? "" : draft;
     setDraft("/" + command.name + " " + args);
     setCommandsOpen(false);
@@ -517,6 +597,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     const queued = clearAcpQueue(id);
     if (!queued) return;
     const restore = queued.restore ?? { files: queued.files, shellRuns: [] };
+    browsing.current = null;
     setDraft((current) => current.trim() ? queued.text + "\n" + current : queued.text);
     setFiles((previous) => uniqueLinks([...restore.files, ...previous]).slice(0, MAX_ACP_FILES));
     setShellContexts((previous) => [...restore.shellRuns, ...previous].slice(-MAX_SHELL_CONTEXTS));
@@ -528,6 +609,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   }
 
   function resetComposer() {
+    browsing.current = null;
     setDraft("");
     setCommandsOpen(false);
     setMention(undefined);
@@ -590,6 +672,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
       return;
     }
     if (editing || preparing || pasted.reading || !hasContent) return;
+    browsing.current = null;
     if (draft.trim() === "@" && !files.length && !shellContexts.length && !pasted.images.length) {
       void addFiles();
       return;
@@ -738,6 +821,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
+    // WebKit 只能從 keyCode 229 看出這個按鍵用來結束輸入法組字。
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return;
     const inInput = event.target === input.current;
     const plain = !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
@@ -809,9 +893,21 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         return;
       }
     }
-    if (inInput && plain && event.key === "ArrowUp" && !draft && focusElicitation(pane.current)) {
-      event.preventDefault();
-      return;
+    if (inInput && input.current && plain) {
+      if (suggestion && (event.key === "Tab" || event.key === "ArrowRight")) {
+        event.preventDefault();
+        fillSuggestion();
+        return;
+      }
+      if ((event.key === "ArrowUp" || event.key === "ArrowDown") &&
+          browseHistory(input.current, event.key === "ArrowUp")) {
+        event.preventDefault();
+        return;
+      }
+      if (event.key === "ArrowUp" && !draft && focusElicitation(pane.current)) {
+        event.preventDefault();
+        return;
+      }
     }
     if (inInput && event.key === "Enter" && !event.shiftKey && !event.altKey) {
       event.preventDefault();
@@ -917,7 +1013,23 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             onReveal={() => { stickToBottom.current = false; }} />}
           <div className="acp-transcript" ref={scroll} tabIndex={hasHistory ? 0 : undefined}
             role={hasHistory ? "region" : undefined} aria-label={hasHistory ? t("acp.history") : undefined}
+            // 跟隨時由這裡控制位置；瀏覽器的捲動錨定會往上修正，看起來像使用者捲動。
+            style={{ overflowAnchor: showLatest ? undefined : "none" }}
             onScroll={updateScroll}
+            onWheel={(event) => { if (event.deltaY) markScrollInput(event.deltaY < 0 ? "up" : "down"); }}
+            onTouchMove={() => markScrollInput("unknown")}
+            onKeyDown={(event) => {
+              if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) markScrollInput("up");
+              else if (["ArrowDown", "PageDown", "End", " "].includes(event.key)) markScrollInput("down");
+            }}
+            // 用 Tab 移到上方的按鈕時，瀏覽器會把它捲進畫面。
+            onFocus={(event) => { if (event.target !== event.currentTarget) markScrollInput("unknown"); }}
+            onPointerDown={() => { scrollInput.current = { direction: "unknown", until: Infinity }; }}
+            onPointerMove={(event) => {
+              // 拖曳捲軸時不一定收得到 pointerup，改由放開後的移動解除。
+              if (!event.buttons && scrollInput.current.until === Infinity) markScrollInput("unknown");
+            }}
+            onPointerUp={() => markScrollInput("unknown")}
             onClickCapture={(event) => {
               // Keep a disclosure in place when the user expands a large output.
               if (event.target instanceof Element && event.target.closest("summary, .acp-subagent-toggle, .acp-subagent-link")) stickToBottom.current = false;
@@ -961,8 +1073,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             <span aria-hidden="true">↓</span> {t("acp.latest")}
           </button>}
         </div>
+        <AcpWorkers id={id} busy={view.busy} transcript={view.transcript} waitingTools={view.waitingTools} />
         {status === "running" && view.turnStartedAt !== undefined && (
-          <WorkingLine key={view.turnStartedAt} startedAt={view.turnStartedAt} active={active} />
+          <WorkingLine key={view.turnStartedAt} startedAt={view.turnStartedAt} />
         )}
         <SubagentBar paneId={id} tree={view.subagents} onReveal={() => { stickToBottom.current = false; }} />
         <SessionNotices paneId={id} notices={view.sessionNotices} active={active} />
@@ -1068,7 +1181,10 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                 </li>)}
                 {files.map((file) => <li key={file.uri}>
                   <span title={file.uri}>{file.name}</span>
-                  {canCompose && <button type="button" onClick={() => setFiles((previous) => previous.filter(({ uri }) => uri !== file.uri))}
+                  {canCompose && <button type="button" onClick={() => {
+                    browsing.current = null;
+                    setFiles((previous) => previous.filter(({ uri }) => uri !== file.uri));
+                  }}
                     aria-label={t("acp.removeAttachment", { file: file.name })}>×</button>}
                 </li>)}
                 {pasted.images.map((image, index) => {
@@ -1138,8 +1254,8 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   aria-activedescendant={activeOption}
                   aria-describedby={listboxId ? listboxId + "-keys" : undefined}
                   aria-busy={editing || preparing || undefined}
-                  placeholder={shellMode ? t("acp.shellPrompt", { cwd }) : view.busy ? t("acp.promptQueue", { agent: agentName })
-                    : t("acp.prompt", { agent: agentName })}
+                  placeholder={shellMode ? t("acp.shellPrompt", { cwd }) : suggestion?.text ?? (view.busy ? t("acp.promptQueue", { agent: agentName })
+                    : t("acp.prompt", { agent: agentName }))}
                   disabled={!canCompose}
                   readOnly={editing || preparing}
                   value={draft}
@@ -1149,6 +1265,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                   })}
                   onChange={(event) => {
                     pasted.setError(undefined);
+                    browsing.current = null;
                     const value = event.target.value;
                     setDraft(value);
                     setCommandIndex(0);
@@ -1170,15 +1287,21 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
                       aria-expanded={showCommands} aria-controls={selected ? commandListId : undefined} aria-haspopup="listbox">/</button>
                     <button type="button" onClick={() => void addFiles()} title={t("acp.attachFile")} aria-label={t("acp.attachFile")}>@</button>
                   </>}
+                  {suggestion && <button type="button" onClick={fillSuggestion}
+                    title={t("acp.fillSuggestion")} aria-label={t("acp.fillSuggestion")}>
+                    {t("acp.fillSuggestionShort")}
+                  </button>}
                   {view.busy && <button
+                    key="cancel"
                     ref={cancel}
                     className="acp-cancel"
                     data-acp-focus={view.permission ? undefined : ""}
                     type="button"
                     onClick={() => cancelAcpTurn(id)}
                   ><span aria-hidden="true">■</span> {t("acp.cancel")}</button>}
-                  <button className="acp-primary acp-send" type="submit"
+                  <button key="send" className="acp-primary acp-send" type="submit"
                     disabled={!canCompose || editing || preparing || pasted.reading || (shellMode ? !draft.trim() : !hasContent)}
+                    onClick={(event) => { if (event.detail > 1) event.preventDefault(); }}
                     aria-label={shellMode ? t("acp.shellRun") : sendsNow ? t("acp.send") : t("acp.queue")}
                     title={shellMode ? t("acp.shellRun") : sendsNow ? t("acp.send") : t("acp.queue")}>
                     <span aria-hidden="true">{shellMode ? "$" : "↵"}</span>

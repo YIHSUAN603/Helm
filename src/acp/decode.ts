@@ -1,7 +1,7 @@
 import type {
   AgentAuthMethod, AvailableCommand, ConfigOption, ContentBlock, InitializeResult, NewSessionResult,
-  PermissionRequest, PlanEntry, PromptResult, SessionModeState, SessionUpdate, SubagentWorkState, TerminalEvent,
-  ToolCallContent, ToolCallUpdate, UsageCost,
+  PermissionRequest, PlanEntry, PromptResult, PromptSuggestion, SessionModeState, SessionUpdate, SubagentWorkState, TerminalEvent,
+  ToolCallContent, ToolCallUpdate, ToolOrigin, UsageCost,
 } from "./types.ts";
 import { MAX_IMAGE_BASE64 } from "./images.ts";
 
@@ -21,6 +21,7 @@ const MAX_TEXT = 1024 * 1024;
 const MAX_LABEL = 4096;
 const MAX_ID = 256;
 const MAX_ITEMS = 1024;
+const MAX_SUGGESTIONS = 8;
 
 const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 const UNSAFE_KEY = /[\x00-\x1f\x7f-\x9f]/;
@@ -312,8 +313,35 @@ function terminalEvents(value: unknown): TerminalEvent[] {
   return events;
 }
 
+function claudeMeta(item: Fields): Fields | null {
+  return read((value) => record(record(value).claudeCode), item._meta);
+}
+
+// 每個欄位各自驗證；格式錯誤的 _meta 只會被忽略，不影響整筆更新。
+function toolOrigin(meta: Fields | null): ToolOrigin {
+  const toolName = read(id, meta?.toolName);
+  const parentToolUseId = read(id, meta?.parentToolUseId);
+  return { ...(toolName !== null && { toolName }), ...(parentToolUseId !== null && { parentToolUseId }) };
+}
+
+export function runsInBackground(rawInput: unknown): boolean {
+  return read(record, rawInput)?.run_in_background === true;
+}
+
+/** 啟動結果表示 subagent 在背景執行；文字的判斷方式和 Claude adapter 相同。 */
+export function isAsyncLaunch(value: unknown): boolean {
+  const result = read(record, value);
+  if (result) return result.isAsync === true || result.status === "async_launched";
+  const first: unknown = Array.isArray(value) ? value[0] : value;
+  const output = typeof first === "string" ? first : read(record, first)?.text;
+  return typeof output === "string" && /^\s*Async agent launched\b/.test(output);
+}
+
 function toolCall(item: Fields): ToolCallUpdate {
-  const tool: ToolCallUpdate = { toolCallId: id(item.toolCallId) };
+  const meta = claudeMeta(item);
+  const tool: ToolCallUpdate = { toolCallId: id(item.toolCallId), ...toolOrigin(meta) };
+  // rawInput 與 rawOutput 的標記要先知道工具是 Agent／Task，由 transcript 合併時判斷。
+  if (isAsyncLaunch(meta?.toolResponse)) tool.background = true;
   const title = optional(label, item.title);
   const kind = optional((v) => knownValue(v, "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other") ?? "other", item.kind);
   const status = optional((v) => knownValue(v, "pending", "in_progress", "completed", "failed"), item.status);
@@ -426,13 +454,27 @@ function requiredBlock(value: unknown): ContentBlock {
   return content;
 }
 
+// 只接受純文字：agent 給的附件名稱可能和實際檔案不符，所以含其他區塊時丟掉整筆建議。
+// 文字合計過長也整筆丟掉，絕不截斷，免得有人送出被切掉一半的提示。
+function promptSuggestion(value: unknown): PromptSuggestion | null {
+  let text = "";
+  for (const block of array(contentBlock, record(value).prompt)) {
+    if (block?.type !== "text") throw INVALID;
+    text += block.text;
+    if (text.length > MAX_LABEL) throw INVALID;
+  }
+  return text.trim() ? { text } : null;
+}
+
 function sessionUpdate(item: Fields): SessionUpdate {
   const sessionUpdate = item.sessionUpdate;
   switch (sessionUpdate) {
     case "user_message_chunk":
     case "agent_message_chunk":
-    case "agent_thought_chunk":
-      return { sessionUpdate, content: requiredBlock(item.content), messageId: optional(id, item.messageId) };
+    case "agent_thought_chunk": {
+      const { parentToolUseId } = toolOrigin(claudeMeta(item));
+      return { sessionUpdate, content: requiredBlock(item.content), messageId: optional(id, item.messageId), ...(parentToolUseId && { parentToolUseId }) };
+    }
     case "subagent_update":
       return {
         sessionUpdate, sessionId: id(item.sessionId),
@@ -481,6 +523,8 @@ function sessionUpdate(item: Fields): SessionUpdate {
       };
     case "usage_update":
       return { sessionUpdate, used: count(item.used), size: count(item.size), cost: optional(cost, item.cost) };
+    case "prompt_suggestions_update":
+      return { sessionUpdate, suggestions: validItems(promptSuggestion, item.suggestions).slice(0, MAX_SUGGESTIONS) };
     default:
       throw INVALID;
   }

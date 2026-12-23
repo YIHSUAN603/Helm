@@ -189,8 +189,8 @@ function reviewSection(): ShortcutSection {
   return { titleKey: "shortcut.section.review", rows };
 }
 
-// The remaining sections describe per-component handlers that have no
-// table to read from; they are hand-maintained, but at least in one place.
+// 其餘區段描述各元件自己的按鍵處理，沒有鍵表可讀，
+// 只能手寫維護，但至少集中在這裡。
 const PANEL_ROWS: ShortcutRow[] = [
   { keys: "Esc", titleKey: "shortcut.panels.dismiss" },
   { keys: "Tab · Shift+Tab", titleKey: "shortcut.panels.trap" },
@@ -212,6 +212,9 @@ const ACP_ROWS: ShortcutRow[] = [
   { keys: "F2", titleKey: "shortcut.acp.model" },
   { keys: "Ctrl+F · ⌘F", titleKey: "shortcut.acp.search" },
   { keys: "Enter · Shift+Enter · Esc", titleKey: "shortcut.acp.searchStep" },
+  { keys: "↑ · ↓", titleKey: "shortcut.acp.history" },
+  { keys: "Tab · →", titleKey: "shortcut.acp.suggestion" },
+  { keys: "Esc · Ctrl+C", titleKey: "shortcut.acp.cancel" },
 ];
 
 const TERMINAL_ROWS: ShortcutRow[] = [

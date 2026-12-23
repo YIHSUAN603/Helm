@@ -49,7 +49,8 @@
 /* During a drag the rAF loop in dragContext owns scrolling (pointer capture
    stops the list scrolling itself); leaving overflow live lets a stray wheel or
    momentum scroll fight it mid-gesture. */
-.sidebar[data-dragging="true"] .session-list {
+.sidebar[data-dragging="true"] .session-list,
+.sidebar[data-dragging="true"] .space-navigation {
   overflow-y: hidden;
 }
 
@@ -270,8 +271,7 @@
 /* ---- 形狀模式（設定 →「狀態燈用形狀區分」）----
    顏色之外再用形狀區分狀態，色弱也讀得出來。clip-path 會連 box-shadow 光暈
    一起裁掉，所以這個模式下不帶光暈；尺寸放大到 8px 才看得出形狀。 */
-.app[data-status-symbols="true"] .status-dot,
-.app[data-status-symbols="true"] .tb-chip-dot {
+.app[data-status-symbols="true"] .status-dot {
   width: 8px;
   height: 8px;
   box-shadow: none;
@@ -283,15 +283,13 @@
 }
 
 /* 等待：三角形（警示）。 */
-.app[data-status-symbols="true"] .status-dot.agent-waiting,
-.app[data-status-symbols="true"] .tb-chip[data-state="waiting"] .tb-chip-dot {
+.app[data-status-symbols="true"] .status-dot.agent-waiting {
   border-radius: 0;
   clip-path: polygon(50% 0, 100% 100%, 0 100%);
 }
 
 /* 錯誤：叉叉。 */
-.app[data-status-symbols="true"] .status-dot.agent-error,
-.app[data-status-symbols="true"] .tb-chip[data-state="error"] .tb-chip-dot {
+.app[data-status-symbols="true"] .status-dot.agent-error {
   border-radius: 0;
   clip-path: polygon(
     20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%,
@@ -300,8 +298,7 @@
 }
 
 /* 完成（未看）：菱形。 */
-.app[data-status-symbols="true"] .status-dot.agent-done,
-.app[data-status-symbols="true"] .tb-chip[data-state="done"] .tb-chip-dot {
+.app[data-status-symbols="true"] .status-dot.agent-done {
   border-radius: 0;
   clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
 }

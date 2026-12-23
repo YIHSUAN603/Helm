@@ -12,6 +12,7 @@ import {
   nextWorkspaceName,
   normalizeRecipe,
   normalizeWorkspaces,
+  serializeWorkspaces,
   pendingApprovalsInWorkspace,
   recipeStartup,
   resolveFocusedWorkspace,
@@ -30,7 +31,7 @@ function check(name: string, cond: boolean) {
 }
 
 function ws(id: string, name = id): Workspace {
-  return { id, name, collapsed: false };
+  return { id, name };
 }
 
 function sess(
@@ -70,12 +71,12 @@ function sess(
 // resolveFocusedWorkspace
 {
   const sessions = [sess("s1", DEFAULT_WORKSPACE_ID), sess("s2", "w2")];
-  check("active session's workspace wins", resolveFocusedWorkspace(sessions, "s2") === "w2");
-  check("null active → default", resolveFocusedWorkspace(sessions, null) === DEFAULT_WORKSPACE_ID);
-  check("unknown active → default", resolveFocusedWorkspace(sessions, "nope") === DEFAULT_WORKSPACE_ID);
-  check("no sessions → default", resolveFocusedWorkspace([], "s1") === DEFAULT_WORKSPACE_ID);
-  check("an explicitly selected empty space remains focused", resolveFocusedWorkspace(sessions, null, "w3") === "w3");
-  check("an active terminal takes precedence over the previous empty space", resolveFocusedWorkspace(sessions, "s2", "w3") === "w2");
+  check("active session's workspace wins", resolveFocusedWorkspace(sessions, "s2", null, "w9") === "w2");
+  check("null active → first space", resolveFocusedWorkspace(sessions, null, null, "w9") === "w9");
+  check("unknown active → first space", resolveFocusedWorkspace(sessions, "nope", null, "w9") === "w9");
+  check("no sessions → first space", resolveFocusedWorkspace([], "s1", undefined, "w9") === "w9");
+  check("an explicitly selected empty space remains focused", resolveFocusedWorkspace(sessions, null, "w3", "w9") === "w3");
+  check("an active terminal takes precedence over the previous empty space", resolveFocusedWorkspace(sessions, "s2", "w3", "w9") === "w2");
 }
 
 // sessionsInWorkspace: membership and order
@@ -201,17 +202,17 @@ function sess(
   }
 
   {
-    const out = normalizeWorkspaces([{ id: "x", name: "X", collapsed: false }]);
+    const out = normalizeWorkspaces([{ id: "x", name: "X" }]);
     check(
-      "缺少 default → 補在最前（否則所有 workspace 都可刪）",
-      out.length === 2 && out[0].id === DEFAULT_WORKSPACE_ID && out[1].id === "x",
+      "缺少 default（已被刪除）→ 不補回來",
+      out.length === 1 && out[0].id === "x",
     );
   }
 
   {
     const out = normalizeWorkspaces([
-      { id: DEFAULT_WORKSPACE_ID, name: "First", collapsed: false },
-      { id: DEFAULT_WORKSPACE_ID, name: "Second", collapsed: true },
+      { id: DEFAULT_WORKSPACE_ID, name: "First" },
+      { id: DEFAULT_WORKSPACE_ID, name: "Second" },
     ]);
     check("重複 id → 保留第一個", out.length === 1 && out[0].name === "First");
   }
@@ -219,27 +220,44 @@ function sess(
   {
     const out = normalizeWorkspaces([
       { id: DEFAULT_WORKSPACE_ID, name: "Keep", collapsed: true, folder: "/tmp/a" },
-      { id: "bad", name: "Bad", collapsed: "yes" },
-      { id: "", name: "Empty id", collapsed: false },
-      { id: "badfolder", name: "BadFolder", collapsed: false, folder: 7 },
+      { id: "bad", name: 7 },
+      { id: "", name: "Empty id" },
+      { id: "badfolder", name: "BadFolder", folder: 7 },
       null,
       "nope",
     ]);
     check("壞元素被丟掉、好的兄弟存活", out.length === 1 && out[0].name === "Keep");
-    check("collapsed 與 folder 能 round-trip", out[0].collapsed === true && out[0].folder === "/tmp/a");
+    check("folder 能 round-trip", out[0].folder === "/tmp/a");
+    check("舊版存檔的 collapsed 讀得進來但不保留", !("collapsed" in out[0]));
   }
 
   {
     const out = normalizeWorkspaces([
-      { id: DEFAULT_WORKSPACE_ID, name: "D", collapsed: false, evil: "x" },
+      { id: DEFAULT_WORKSPACE_ID, name: "D", evil: "x" },
     ]);
     check("未知欄位不被帶過去", !("evil" in out[0]));
   }
 
   {
-    const out = normalizeWorkspaces([{ id: DEFAULT_WORKSPACE_ID, name: "D", collapsed: false }]);
+    const out = normalizeWorkspaces([{ id: DEFAULT_WORKSPACE_ID, name: "D" }]);
     check("沒有 folder 時不生出 folder 欄位", !("folder" in out[0]));
   }
+}
+
+// --- serializeWorkspaces ---
+{
+  const list = [
+    { id: DEFAULT_WORKSPACE_ID, name: "D" },
+    { id: "b", name: "B", folder: "/tmp/b", recipe: { command: "claude" } },
+    { id: "a", name: "A" },
+  ];
+  const saved = serializeWorkspaces(list);
+  check(
+    "每筆都寫入 collapsed: false（舊版缺了會丟棄整筆）",
+    JSON.parse(saved).every((w: { collapsed?: unknown }) => w.collapsed === false),
+  );
+  assert.deepStrictEqual(normalizeWorkspaces(JSON.parse(saved)), list);
+  check("folder、recipe 與順序能 round-trip", true);
 }
 
 // --- nextWorkspaceName (derived, not a module counter) ---
@@ -344,7 +362,7 @@ function sess(
 {
   console.log("\nnormalizeWorkspaces + recipe:");
   const out = normalizeWorkspaces(
-    [{ id: DEFAULT_WORKSPACE_ID, name: "D", collapsed: false, recipe: { command: "claude" } }],
+    [{ id: DEFAULT_WORKSPACE_ID, name: "D", recipe: { command: "claude" } }],
     false,
   );
   check("recipe 一起還原", out[0].recipe?.command === "claude");
@@ -354,7 +372,6 @@ function sess(
       {
         id: DEFAULT_WORKSPACE_ID,
         name: "D",
-        collapsed: false,
         recipe: { env: { HELM_SESSION_ID: "hijack" } },
       },
     ],
@@ -366,13 +383,13 @@ function sess(
   );
 
   const noRecipe = normalizeWorkspaces(
-    [{ id: DEFAULT_WORKSPACE_ID, name: "D", collapsed: false }],
+    [{ id: DEFAULT_WORKSPACE_ID, name: "D" }],
     false,
   );
   check("沒有 recipe 時不生出 recipe 欄位", !("recipe" in noRecipe[0]));
 
   const badRecipe = normalizeWorkspaces(
-    [{ id: DEFAULT_WORKSPACE_ID, name: "D", collapsed: false, recipe: "nope" }],
+    [{ id: DEFAULT_WORKSPACE_ID, name: "D", recipe: "nope" }],
     false,
   );
   check("壞掉的 recipe 不連累整個 workspace 被丟掉", badRecipe.length === 1);

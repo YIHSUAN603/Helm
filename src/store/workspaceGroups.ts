@@ -22,7 +22,6 @@ export interface WorkspaceRecipe {
 export interface Workspace {
   id: string;
   name: string;
-  collapsed: boolean;
   /** Default working directory for new sessions created in this workspace. */
   folder?: string;
   /** Startup env / command for new sessions created in this workspace. */
@@ -130,15 +129,13 @@ export interface WorkspaceGroup<S extends { workspaceId: string }> {
 }
 
 function defaultWorkspace(): Workspace {
-  return { id: DEFAULT_WORKSPACE_ID, name: "Workspace 1", collapsed: false };
+  return { id: DEFAULT_WORKSPACE_ID, name: "Workspace 1" };
 }
 
 /**
  * Validate a workspace list read back from storage. Rebuilds every entry
- * field by field (never spreads unknown keys through) and guarantees the
- * default workspace exists — the sidebar derives "deletable" from
- * `id !== DEFAULT_WORKSPACE_ID`, so without it every workspace could be
- * deleted and its sessions orphaned.
+ * field by field (never spreads unknown keys through) and guarantees the list
+ * is never empty. 只有清單為空時才補上預設 Space：使用者刪掉它之後，重啟不可讓它復活。
  */
 export function normalizeWorkspaces(raw: unknown, windows = false): Workspace[] {
   if (!Array.isArray(raw)) return [defaultWorkspace()];
@@ -146,21 +143,24 @@ export function normalizeWorkspaces(raw: unknown, windows = false): Workspace[] 
   const out: Workspace[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
-    const { id, name, collapsed, folder, recipe } = item as Record<string, unknown>;
+    const { id, name, folder, recipe } = item as Record<string, unknown>;
     if (typeof id !== "string" || id === "") continue;
-    if (typeof name !== "string" || typeof collapsed !== "boolean") continue;
+    if (typeof name !== "string") continue;
     if (folder !== undefined && typeof folder !== "string") continue;
     if (seen.has(id)) continue;
     seen.add(id);
-    const entry: Workspace = { id, name, collapsed };
+    const entry: Workspace = { id, name };
     if (folder !== undefined) entry.folder = folder;
     const cleanRecipe = normalizeRecipe(recipe, windows);
     if (cleanRecipe) entry.recipe = cleanRecipe;
     out.push(entry);
   }
-  if (out.length === 0) return [defaultWorkspace()];
-  if (!seen.has(DEFAULT_WORKSPACE_ID)) out.unshift(defaultWorkspace());
-  return out;
+  return out.length === 0 ? [defaultWorkspace()] : out;
+}
+
+/** 存檔格式。`collapsed` 已無作用，仍寫入是因為舊版 Helm 讀取時會丟棄缺少這個布林值的項目。 */
+export function serializeWorkspaces(workspaces: Workspace[]): string {
+  return JSON.stringify(workspaces.map((w) => ({ ...w, collapsed: false })));
 }
 
 /**
@@ -183,7 +183,7 @@ export function groupSessions<S extends { workspaceId: string }>(
   sessions: S[],
 ): WorkspaceGroup<S>[] {
   const buckets = new Map<string, S[]>(workspaces.map((w) => [w.id, []]));
-  const fallback = buckets.get(DEFAULT_WORKSPACE_ID) ?? buckets.values().next().value;
+  const fallback = buckets.values().next().value;
   for (const s of sessions) {
     (buckets.get(s.workspaceId) ?? fallback)?.push(s);
   }
@@ -192,15 +192,16 @@ export function groupSessions<S extends { workspaceId: string }>(
 
 /**
  * Workspace that currently has focus: the active session's, else the selected empty space.
- * Also where a new session lands.
+ * Also where a new session lands. 兩者都沒有時退回 `firstWorkspaceId`（清單中第一個 Space）。
  */
 export function resolveFocusedWorkspace(
   sessions: { id: string; workspaceId: string }[],
   activeId: string | null,
-  emptyWorkspaceId?: string | null,
+  emptyWorkspaceId: string | null | undefined,
+  firstWorkspaceId: string,
 ): string {
   const active = sessions.find((s) => s.id === activeId);
-  return active?.workspaceId ?? emptyWorkspaceId ?? DEFAULT_WORKSPACE_ID;
+  return active?.workspaceId ?? emptyWorkspaceId ?? firstWorkspaceId;
 }
 
 /** Sessions belonging to one workspace, in insertion order. */
@@ -229,7 +230,7 @@ export function workspaceChangedFileCount(
   );
 }
 
-/** Session ids in sidebar visual order (collapsed groups still included). */
+/** Session ids in sidebar visual order. */
 export function flattenGroupedIds(
   groups: WorkspaceGroup<{ id: string; workspaceId: string }>[],
 ): string[] {

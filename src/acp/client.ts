@@ -71,18 +71,22 @@ export class AcpClient {
     this.clientInfo = options?.clientInfo ?? { name: "helm", version: "0.0.0" };
   }
 
-  async initialize() {
+  async initialize(options?: { promptSuggestions?: boolean }) {
     const result = await this.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
-        session: { configOptions: { boolean: {} }, compaction: {}, notices: {} },
-        subagents: {},
+        session: {
+          configOptions: { boolean: {} }, compaction: {}, notices: {},
+          // ACP unstable。`{}` 代表只接受 text 與 resource_link 區塊。
+          ...(options?.promptSuggestions && { promptSuggestions: {} }),
+        },
         ...this.elicitations.capability,
         // 只是「顯示」轉接器回報的指令輸出，Helm 仍不提供 terminal 能力。兩個鍵同時宣告時，
         // claude-agent-acp 與 codex-acp 都以 delta 附加，terminal_output 只用來整段取代。
         _meta: { terminal_output: true, terminal_output_delta: true },
+        // 刻意不宣告 subagents 能力：adapter 因此會讓回合開著直到背景子代理結束，busy 與審批才正確。
       },
       clientInfo: this.clientInfo,
     }, decodeInitializeResult);

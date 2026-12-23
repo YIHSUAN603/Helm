@@ -546,6 +546,8 @@ export function reconcileSnapshot(
 ): ReconciledSnapshot {
   const repairs: string[] = [];
   const known = new Set(knownWorkspaceIds);
+  // 孤兒 session 歸到第一個既有 Space（清單實務上不會是空的）。
+  const fallbackWorkspaceId = knownWorkspaceIds[0] ?? DEFAULT_WORKSPACE_ID;
 
   // (1) session 本身
   const sessions: SnapshotSession[] = [];
@@ -559,9 +561,9 @@ export function reconcileSnapshot(
     const next: SnapshotSession = { ...s };
     if (!known.has(next.workspaceId)) {
       repairs.push(
-        `session ${s.id}: workspace ${s.workspaceId} is gone -> ${DEFAULT_WORKSPACE_ID}`,
+        `session ${s.id}: workspace ${s.workspaceId} is gone -> ${fallbackWorkspaceId}`,
       );
-      next.workspaceId = DEFAULT_WORKSPACE_ID;
+      next.workspaceId = fallbackWorkspaceId;
     }
     // PTY 是新開的，所以上次記下的 busy/exited 是謊話 —— 不記進 repairs：
     // 這是每次還原的常態，不是損壞。

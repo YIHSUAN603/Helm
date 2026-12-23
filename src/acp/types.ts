@@ -22,7 +22,13 @@ export interface ToolCallLocation {
   line?: number;
 }
 
-export interface ToolCall {
+/** Claude adapter 放在 _meta.claudeCode 的 subagent 資訊；其他 agent 不會有。 */
+export interface ToolOrigin {
+  toolName?: string;
+  parentToolUseId?: string;
+}
+
+export interface ToolCall extends ToolOrigin {
   toolCallId: string;
   title: string;
   kind?: ToolKind;
@@ -31,6 +37,8 @@ export interface ToolCall {
   locations?: ToolCallLocation[];
   rawInput?: unknown;
   rawOutput?: unknown;
+  /** 在背景啟動：completed 只代表啟動完成，不代表工作結束。 */
+  background?: true;
 }
 
 export type ToolCallUpdate = Partial<ToolCall> & Pick<ToolCall, "toolCallId"> & {
@@ -105,6 +113,11 @@ export interface SubagentUpdate {
   cwd?: string | null;
 }
 
+/** 預測的下一步提示（ACP unstable）。不持久化，也不進對話紀錄。 */
+export interface PromptSuggestion {
+  text: string;
+}
+
 export type SessionUpdate =
   | ({ sessionUpdate: "subagent_update" } & SubagentUpdate)
   | {
@@ -115,7 +128,8 @@ export type SessionUpdate =
   | { sessionUpdate: "compaction_update"; compactionId: string; status: string; summary?: ContentBlock[] | null; error?: string | null }
   | { sessionUpdate: "compaction_summary_chunk"; compactionId: string; content: ContentBlock }
   | { sessionUpdate: "notice"; severity: string; title: string; description?: string }
-  | { sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk"; content: ContentBlock; messageId?: string }
+  | { sessionUpdate: "prompt_suggestions_update"; suggestions: PromptSuggestion[] }
+  | { sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk"; content: ContentBlock; messageId?: string; parentToolUseId?: string }
   | ({ sessionUpdate: "tool_call" } & ToolCall & Pick<ToolCallUpdate, "terminal">)
   | ({ sessionUpdate: "tool_call_update" } & ToolCallUpdate)
   | { sessionUpdate: "plan"; entries: PlanEntry[] }

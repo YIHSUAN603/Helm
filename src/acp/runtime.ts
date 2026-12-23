@@ -26,6 +26,7 @@ import {
   nextRecentModel, parseRecentModels, pushRecent, queueReleaseAfterTurn, type QueueHoldReason, type ShellRun, type TurnOutcome,
 } from "./composer";
 import { attachmentNames, imageBlock, promptTooLarge, type AcpImage } from "./images";
+import type { RecalledPrompt } from "./promptHistory";
 import { isAcpClearCommand, isAcpSlashCommand, type AcpFileLink } from "./promptInput";
 import { AcpHistoryMissing, AcpStartupTimeout, classifyAcpStartupFailure, isAcpSessionMissing, type AcpStartupFailure } from "./startup";
 import { droppedOldest, supportsSessionHistory, type AcpSessionPage } from "./sessionList";
@@ -34,13 +35,14 @@ import { applyTerminalUpdate, dropPaneTerminals, paneTerminals, TerminalOutputSt
 import { dropTraffic, recordTraffic } from "./traffic";
 import { deriveAcpAgentState, initialTurnState, reduceTurn, shouldMarkInterrupted, type TurnEvent } from "./stateMap";
 import {
-  appendShellEntry, appendUserPrompt, applyUpdate, changedFilesFromTool, contextLeftPercent, createTranscript,
+  appendShellEntry, appendUserPrompt, applyUpdate, changedFilesFromTool, contextLeftPercent, createTranscript, findTool,
   finishShellEntry, hasSubagentCard, lastAgentReply, planToTasks, settleCompactions, TRANSCRIPT_ENTRY_CAP, usdCost, type ShellEntry, type Transcript,
 } from "./transcript";
 import { pushSessionNotice, type SessionNotice } from "./notices";
 import { resolveToolPaths, SubagentTracker, subagentTitle, withSubagentTools, type SubagentTree } from "./subagents";
+import type { WaitingTool } from "./workers";
 import type {
-  AgentAuthMethod, ConfigOption, ContentBlock, PermissionOption, PermissionOutcome, PermissionRequest, SessionUpdate,
+  AgentAuthMethod, ConfigOption, ContentBlock, PermissionOption, PermissionOutcome, PermissionRequest, PromptSuggestion, SessionUpdate,
 } from "./types";
 
 interface AcpNotice {
@@ -124,12 +126,18 @@ interface AcpViewState {
   subagents?: SubagentTree;
   /** agent 的即時通知，和上面 Helm 自己的 notices 不同：不屬於對話，使用者可以關閉。 */
   sessionNotices?: readonly SessionNotice[];
+  /** 所有等待核准的工具；畫面一次只問一個，worker 列要知道每個在等的 subagent。 */
+  waitingTools?: readonly WaitingTool[];
+  /** 已取消、等著放回輸入框的提示；由 takeAcpRestore 取用。 */
+  restore?: RecalledPrompt;
+  suggestions?: readonly PromptSuggestion[];
 }
 
 interface PendingPermission {
   promptId: string;
   rpcId: PermissionContext["id"];
   sessionId: string;
+  tool: WaitingTool;
   view: PermissionView;
   finish: (outcome: PermissionOutcome) => void;
 }
@@ -160,6 +168,10 @@ interface Controller {
   seenRevision: number;
   localRevision: number;
   previousAgent?: PreviousAgent;
+  /** 本輪送出的提示原文；對話紀錄裡的版本經過清理與截短。 */
+  sent?: RecalledPrompt & { cancelRequested?: boolean };
+  /** 這條連線在 initialize 時使用的設定值；連線中途改設定不影響它。 */
+  promptSuggestions?: boolean;
   authMethods?: readonly AgentAuthMethod[];
   loginMethodId?: string;
   loginInProgress?: boolean;
@@ -248,6 +260,9 @@ function syncTurn(controller: Controller, event?: TurnEvent): void {
   ]));
   const permission = controller.permissions[0]?.view;
   const busy = controller.turn.phase === "running";
+  if (event?.type === "permission-requested" || event?.type === "permission-resolved") {
+    publish(controller, { waitingTools: controller.permissions.map(({ tool }) => tool) });
+  }
   if (controller.view.busy !== busy || controller.view.permission !== permission) {
     const turnStartedAt = busy ? controller.view.turnStartedAt ?? Date.now() : undefined;
     publish(controller, { busy, permission, turnStartedAt });
@@ -295,6 +310,10 @@ function persistConversation(controller: Controller): void {
 function updateSession(controller: Controller, update: SessionUpdate): void {
   const { id } = controller;
   if (update.sessionUpdate === "user_message_chunk" && controller.view.busy) return;
+  if (update.sessionUpdate === "prompt_suggestions_update") {
+    if (controller.promptSuggestions) publish(controller, { suggestions: update.suggestions });
+    return;
+  }
   // 只有指令輸出的更新不碰對話紀錄，避免每個 chunk 重繪整份對話。
   if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
       applyTerminalUpdate(paneTerminals(id), controller.view.transcript.entries, update)) return;
@@ -305,9 +324,9 @@ function updateSession(controller: Controller, update: SessionUpdate): void {
     case "tool_call":
     case "tool_call_update": {
       syncTurn(controller, { type: "update", update });
-      const tool = transcript.entries.find((entry) => entry.kind === "tool" && !entry.archived && entry.tool.toolCallId === update.toolCallId);
-      if (tool?.kind === "tool") {
-        for (const file of changedFilesFromTool(tool.tool)) store.addChangedFile(id, file);
+      const tool = findTool(transcript, update.toolCallId);
+      if (tool) {
+        for (const file of changedFilesFromTool(tool)) store.addChangedFile(id, file);
       }
       break;
     }
@@ -428,6 +447,7 @@ function requestPermission(
       promptId: crypto.randomUUID(),
       rpcId: id,
       sessionId: request.sessionId,
+      tool: request.toolCall,
       view: { toolCallId: request.toolCall.toolCallId, ...(from && { childId: request.sessionId, from }), title, summary, details: truncateDisplayText(input, 16_000), locations, options: request.options },
       finish(outcome) {
         signal.removeEventListener("abort", abort);
@@ -500,9 +520,11 @@ async function endProcess(controller: Controller, error: unknown): Promise<void>
   if (shouldMarkInterrupted(controller.turn)) store.markInterrupted(id);
   stopAcpHeartbeat(id);
   controller.turn = reduceTurn(controller.turn, { type: "process-exited" });
+  controller.sent = undefined;
   // 轉接器已結束：排隊的訊息沒有地方送，直接丟棄。
   publish(controller, {
     phase: "exited", busy: false, configPending: false, permission: undefined, turnStartedAt: undefined, queued: undefined,
+    restore: undefined, suggestions: undefined,
   });
   controller.client.dispose(message);
   controller.elicitations.dismissOpened();
@@ -645,7 +667,10 @@ async function launch(controller: Controller): Promise<void> {
 }
 
 async function setupSession(controller: Controller, session: Session, cwd: string) {
-  const { agentCapabilities, authMethods } = await controller.client.initialize();
+  controller.promptSuggestions = useSettingsStore.getState().promptSuggestions;
+  const { agentCapabilities, authMethods } = await controller.client.initialize({
+    promptSuggestions: controller.promptSuggestions,
+  });
   controller.authMethods = authMethods;
   controller.embeddedContext = agentCapabilities.promptCapabilities?.embeddedContext === true;
   controller.imagePrompt = agentCapabilities.promptCapabilities?.image === true;
@@ -940,7 +965,9 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   const transcript = attributeAcpEntries(
     appendUserPrompt(controller.view.transcript, cleanAcpText(text), [...files, ...images], labels), controller.agent, controller.key, controller.revision,
   );
-  publish(controller, { transcript });
+  const sent: NonNullable<Controller["sent"]> = { text, files: [...files] };
+  controller.sent = sent;
+  publish(controller, { transcript, restore: undefined, suggestions: undefined });
   persistConversation(controller);
   const summary = text.trim() ? text : [...labels, ...attachmentNames([...files, ...images])].join(", ");
   store.setGoal(id, cleanAcpText(summary), Date.now());
@@ -948,7 +975,12 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   const turnStartedAt = Date.now();
   publish(controller, { lastTurnStats: undefined });
   syncTurn(controller, { type: "prompt-sent" });
+  // 回合結束就放掉原文；只清自己這一輪的值。
+  const release = () => {
+    if (controller.sent === sent) controller.sent = undefined;
+  };
   void controller.client.prompt(controller.sessionId, blocks).then((result) => {
+    release();
     if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
     if (result.outputTokens !== undefined) {
       publish(controller, { lastTurnStats: { outputTokens: result.outputTokens, durationMs: Date.now() - turnStartedAt } });
@@ -962,9 +994,13 @@ export function sendAcpPrompt(id: string, text: string, options?: {
     persistConversation(controller);
     store.setLastReply(id, lastAgentReply(controller.view.transcript), Date.now());
     syncTurn(controller, { type: "prompt-finished", stopReason: result.stopReason });
+    if (sent.cancelRequested && result.stopReason === "cancelled") {
+      publish(controller, { restore: { text: sent.text, files: sent.files } });
+    }
     if (controller.turn.errorMessage) notice(controller, { key: "acp.turnError", detail: controller.turn.errorMessage });
     settleQueue(controller, { type: "finished", stopReason: result.stopReason });
   }, (error) => {
+    release();
     if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
     finishRootPermissions(controller);
     controller.elicitations.endTurn();
@@ -1009,7 +1045,16 @@ export function cancelAcpTurn(id: string): void {
   const controller = controllers.get(id);
   if (!controller?.view.busy || !controller.sessionId) return;
   controller.cancelRequested = true;
+  if (controller.sent) controller.sent.cancelRequested = true;
   controller.client.cancel(controller.sessionId);
+}
+
+/** 已取消的提示只交出一次，重新渲染或重新掛載都不會再放回。 */
+export function takeAcpRestore(id: string): RecalledPrompt | undefined {
+  const controller = controllers.get(id);
+  const restore = controller?.view.restore;
+  if (controller && restore) publish(controller, { restore: undefined });
+  return restore;
 }
 
 /**

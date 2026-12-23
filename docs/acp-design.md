@@ -66,7 +66,7 @@
 | A→C | `elicitation/create`、`elicitation/complete` | 向使用者提問，見 §2.6 |
 | A→C | `$/cancel_request` | `elicitation/create` 回 `-32800` 並收掉表單；`session/request_permission` 回 `cancelled` 並收掉審批 |
 
-### 2.3 Client 能力：v1 刻意全部不宣告
+### 2.3 Client 能力：v1 刻意不宣告代理操作
 
 （例外：`session.configOptions.boolean: {}` 只表示能顯示布林開關，不開放任何代理操作，所以有宣告。設定布林值時送 `{ sessionId, configId, type: "boolean", value }`。`subagents`、`session.compaction`、`session.notices` 也只關係到顯示，所以有宣告，見 §2.7。）
 
@@ -77,6 +77,8 @@
 - 和使用者在 PTY 裡直接跑 CLI 的信任模型相同。
 
 **顯示用終端機（已實作）**：`terminal: false` 不變，但在 `clientCapabilities._meta` 宣告 `terminal_output: true`、`terminal_output_delta: true`。轉接器因此把指令輸出放在 tool_call 的 `_meta.terminal_output`（整段取代）／`terminal_output_delta`（附加）／`terminal_exit { exit_code, signal }`，content 只剩 `{ type: "terminal" }`。兩家轉接器欄位一致。背景指令在工具呼叫完成後仍可能續送。輸出控制碼與上限處理見 `src/acp/terminalOutput.ts`。
+
+唯一選擇性宣告的是 ACP 的不穩定（unstable）能力 `clientCapabilities.session.promptSuggestions: {}`，只在「建議下一步提示」設定開啟時（預設開啟）送出；`{}` 在協定上代表 `text` 與 `resource_link` 區塊，但 Helm 只採用純文字的建議（§5.5）。它不讓 agent 代為執行任何東西，但 adapter 每回合會多用一次模型請求。Helm 不偽裝成其他 client，也不讀取 `_meta.promptSuggestions`。
 
 ### 2.4 `session/update`（Helm 會處理的變體）
 
@@ -91,6 +93,7 @@
 | `usage_update` | `used`、`size`、`cost?: { amount, currency }` | 工具列 context 與費用 |
 | `session_info_update` | | 標題（受 `titleLocked` 約束） |
 | `subagent_update`、`session_message(_chunk)`、`compaction_update`、`compaction_summary_chunk`、`notice` | | 見 §2.7 |
+| `prompt_suggestions_update`（unstable） | `suggestions[] { prompt: ContentBlock[] }` | 輸入框的建議提示（§5.5）。整份取代，`[]` 代表撤回 |
 
 `kind` 列舉：`read`、`edit`、`delete`、`move`、`search`、`execute`、`think`、`fetch`、`switch_mode`、`other`。`content` 類型：`content`、`diff { path, oldText | null, newText }`、`terminal { terminalId }`、`session { sessionId }`（只連到子 agent 的卡片，不代表它的狀態）。
 
@@ -260,6 +263,9 @@ acp?: {
 - 處理中的一輪可用 `Esc`（輸入框為空時）或 `Ctrl+C`（沒有選取文字時）送出 `session/cancel`。
 - 點選輸入框下方的模型按鈕或輸入 `/model`，依序選擇模型與推理強度（清單以 ↑↓ 選擇、Enter 確認、Esc 關閉）。選定模型後重新讀取 adapter 回報的推理強度選項，有選項才進入第二步。adapter 沒有提供模型設定、但宣告了自己的 `/model` 指令時，`/model` 照常送給 adapter（`opensAcpModelPicker`）。
 - 權限模式是輸入框下方獨立的下拉選單；只支援舊版 `modes` 的 adapter 使用 `session/set_mode`。工作目錄與剩餘 context 顯示在標頭。
+- **提示歷史**：游標在第一行時按 `↑` 叫回較早的提示，在最後一行時按 `↓` 往回走，走過最新一筆後還原原本的草稿與附件。來源是對話紀錄的使用者訊息（含封存與還原的紀錄），不另外保存；連續重複的合併，內容被截斷的略過。本機送出的附件會一起叫回；還原與重播的紀錄只叫回文字。
+- **取消後放回輸入框**：使用者取消且 `stopReason` 為 `cancelled` 時，剛送出的文字與附件放回空的輸入框（已有內容則不覆蓋），只放回一次。controller 保留送出時的原文，不從清理、截短過的對話紀錄取回。
+- **建議提示**：`suggestions` 缺少或不是陣列時整則更新無效；單一建議格式錯誤、含文字以外的區塊、合併後的文字只有空白或超過 4096 字時只丟該筆（絕不截斷），文字會清除控制序列，最多保留 8 筆。**不接受 agent 提供的附件**：`resource_link` 的名稱由 agent 決定，可能和實際指向的檔案不符，使用者送出前看不出來；叫回重播的歷史時也因此只還原文字。這條連線在 `initialize` 時未開啟設定的話，一律忽略此更新。輸入框與附件皆空時，第一筆以提示文字（placeholder）顯示，按 `Tab`、`→` 或「填入」放進輸入框，絕不自動送出。更新可能早於或晚於 `session/prompt` 的回應，所以回合結束時不清除；送出提示與行程結束時清除。不持久化、不進對話紀錄，重播時忽略。
 - **鍵盤分層**：`isTextEntry` 將帶有 `data-agent-input` 的 ACP 輸入框視為終端輸入區，保留 `Ctrl+A` 前綴。一般文字欄位維持原生編輯快捷鍵。
 - **對話操作**：複製訊息、匯出 Markdown、對話內搜尋與程式碼上色都只在前端處理既有的對話紀錄，不新增任何 ACP 訊息；匯出的寫檔走 `save_text_file`（儲存對話框與寫入都在 Rust）。行為細節見 CLAUDE.md「ACP 對話操作」。
 - **圖片與拖放**：把 OS 檔案拖到 ACP pane 會加成 `resource_link` 附件。輸入框可貼上 PNG、JPEG、WebP、GIF（需 adapter 宣告 `promptCapabilities.image`），以 `image` content block 送出；單張上限 5 MB、每則最多 5 張。對話紀錄以 data URL 顯示使用者與 agent 的圖片，不載入遠端 URI；記憶體預算每個 pane 48 MiB，超出時清掉最舊的；歷史快照只留標籤。
