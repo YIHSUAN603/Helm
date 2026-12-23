@@ -33,6 +33,7 @@ SUITES = (
     "test_acp_composer",
     "test_acp_config",
     "test_acp_attachments",
+    "test_acp_elicitation",
     "test_notification_actions",
     "test_toolbar_usage",
     "test_workspace_changes",

@@ -30,6 +30,7 @@ import { useT } from "../../i18n";
 import { pickFiles } from "../../ipc/dialog";
 import { openExternalUrl } from "../../ipc/opener";
 import { useSessionStore, type Session } from "../../store/sessions";
+import { AcpElicitations, focusElicitation } from "./AcpElicitation";
 import { useSettingsStore } from "../../store/settings";
 import { useUiStore } from "../../store/ui";
 import { useAcpAutoApprove } from "../../store/acpAutoApprove";
@@ -47,6 +48,7 @@ const statusSymbols = {
   ready: "✓",
   running: "…",
   approval: "!",
+  question: "?",
   exited: "×",
 } as const;
 
@@ -284,8 +286,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const cwd = cleanAcpText(directory ?? "~");
   const adapter = command.split(/[\\/]/).pop() || command;
   const agentName = getAgentName(session) || adapter || t("acp.role.agent");
-  const status = view.permission ? "approval" : view.busy ? "running" : view.phase;
-  const statusKey = status === "approval" || status === "running" ? "acp." + status : "acp.phase." + status;
+  const asking = view.elicitations?.some(({ request }) => request.blocking);
+  const status = view.permission ? "approval" : asking ? "question" : view.busy ? "running" : view.phase;
+  const statusKey = status === "approval" || status === "question" || status === "running" ? "acp." + status : "acp.phase." + status;
   const statusLabel = t(statusKey);
   const storedHistory = session?.acpConversation?.history;
   const restoredEntries = useMemo(() => restoreAcpHistory(storedHistory ?? []), [storedHistory]);
@@ -790,6 +793,10 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         return;
       }
     }
+    if (inInput && plain && event.key === "ArrowUp" && !draft && focusElicitation(pane.current)) {
+      event.preventDefault();
+      return;
+    }
     if (inInput && event.key === "Enter" && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       void submit(event.ctrlKey || event.metaKey);
@@ -823,7 +830,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         </div>
         <code className="acp-cwd" title={cwd}><bdi>{cwd}</bdi></code>
         <div role="status" className="acp-status" data-state={status} ref={statusControl} title={statusLabel}
-          tabIndex={-1} data-acp-focus={!canSend && !view.busy && !showLaunch && !view.permission ? "" : undefined}>
+          tabIndex={-1} data-acp-focus={!canSend && !view.busy && !showLaunch && !view.permission && !asking ? "" : undefined}>
           <span className="acp-status-dot" aria-hidden="true" />
           <span className="acp-status-symbol" data-symbol={statusSymbols[status]} aria-hidden="true" />
           <span className="acp-status-label">{statusLabel}</span>
@@ -937,6 +944,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             >{cleanAcpText(option.name)}</button>)}
           </div>
         </div>}
+        <AcpElicitations id={id} elicitations={view.elicitations} opened={view.openedUrls} agentName={agentName} active={active} />
         <form className="acp-composer" ref={composer} onSubmit={(event) => {
           event.preventDefault();
           submit();

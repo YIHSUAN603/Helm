@@ -48,6 +48,8 @@ export async function acpWrite(id, line) {
     window.__ask = () => deliver({ id: "perm", method: "session/request_permission", params: { sessionId,
       toolCall: { toolCallId: "p", title: "Run", kind: "execute", status: "pending" },
       options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }] } });
+    window.__question = () => deliver({ id: "question", method: "elicitation/create", params: { sessionId, mode: "form",
+      message: "Which?", requestedSchema: { type: "object", properties: { note: { type: "string" } } } } });
     window.__finish = () => reply({ stopReason: "end_turn" });
   }
 }
@@ -138,6 +140,17 @@ def main():
         r.eq("the countdown restarts after the reply", page.evaluate(STALLED), [False, 1])
         page.clock.run_for("02:00")
         r.eq("silence after the reply is a stall again", page.evaluate(STALLED), [True, 2])
+        page.evaluate("window.__question()")
+        question = pane.locator(".acp-elicitation")
+        expect(question).to_be_visible()
+        page.clock.run_for("10:00")
+        page.evaluate("window.__chunk()")
+        page.clock.run_for("10:00")
+        r.eq("waiting for an answer is not a stall", page.evaluate(STALLED), [False, 2])
+        question.locator("button.acp-primary").click()
+        expect(question).to_have_count(0)
+        page.clock.run_for("04:00")
+        r.eq("the countdown restarts after the answer", page.evaluate(STALLED), [False, 2])
         page.evaluate("window.__finish()")
         expect(fast).to_be_enabled()
         page.clock.run_for("10:00")
