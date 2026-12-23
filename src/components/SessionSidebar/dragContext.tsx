@@ -42,20 +42,27 @@ import { autoScrollStep } from "./autoScroll";
  *  potential drag; 5px is the usual desktop figure. */
 export const DRAG_THRESHOLD_PX = 5;
 
-/** The session being dragged. */
+/** 拖曳的東西：終端列或 Space 列。兩種清單只接受自己的那一種。 */
+export type DragKind = "session" | "space";
+
+/** The row being dragged. */
 export interface ActiveDrag {
+  kind: DragKind;
   id: string;
-  /** The workspace the dragged session started in.
+  /** The workspace the dragged session started in (null for a Space drag).
    *  Sessions may only be reordered inside their own workspace, so every group
    *  compares this against its own id and declines to be a target otherwise.
    *  The store's reorderSession still supports the cross-workspace move (the
    *  keyboard path shares it) -- the restriction is this UI's, not the API's. */
-  sourceWorkspaceId: string;
+  sourceWorkspaceId: string | null;
 }
 
-/** What one workspace group exposes to the controller. Mirrors the old
- *  onDragOver / onDrop / clearDrag trio, minus the DragEvent. */
+/** What one drop target (a workspace group, or the Space list) exposes to the
+ *  controller. Mirrors the old onDragOver / onDrop / clearDrag trio, minus the
+ *  DragEvent. */
 export interface GroupDropHandlers {
+  /** 只有同一種拖曳會命中這個目標，另一種一律忽略。 */
+  accepts: DragKind;
   /** The group's own element, for hit-testing the pointer. */
   element: () => HTMLElement | null;
   /** Pointer moved over this group: paint the indicator. */
@@ -71,11 +78,12 @@ interface DragContextValue {
   active: ActiveDrag | null;
   /** Arm a potential drag from a row's onPointerDown. */
   startDrag: (
+    kind: DragKind,
     id: string,
-    sourceWorkspaceId: string,
+    sourceWorkspaceId: string | null,
     e: React.PointerEvent,
   ) => void;
-  /** Register a group's drop handlers; called by each WorkspaceGroup. */
+  /** Register a drop target; called by each WorkspaceGroup and the Space list. */
   registerGroup: (id: string, handlers: GroupDropHandlers) => () => void;
   /** SessionSidebar attaches this to its <aside>. The controller needs a live
    *  handle for the scrolling list and for the `data-dragging` flag, and it
@@ -95,8 +103,9 @@ export function useSidebarDragContext(): DragContextValue {
 }
 
 interface Pending {
+  kind: DragKind;
   id: string;
-  sourceWorkspaceId: string;
+  sourceWorkspaceId: string | null;
   startX: number;
   startY: number;
   pointerId: number;
@@ -121,10 +130,11 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
   }, []);
 
   const startDrag = useCallback(
-    (id: string, sourceWorkspaceId: string, e: React.PointerEvent) => {
+    (kind: DragKind, id: string, sourceWorkspaceId: string | null, e: React.PointerEvent) => {
       // Left button only: a right-click must still reach the context menu.
       if (e.button !== 0) return;
       pending.current = {
+        kind,
         id,
         sourceWorkspaceId,
         startX: e.clientX,
@@ -148,28 +158,40 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
     /** The group whose element contains the point, if any. Measured live: the
      *  sidebar scrolls during a drag, so a cached rect would send the drop to
      *  whatever group used to be under the cursor. */
-    const groupAt = (x: number, y: number): [string, GroupDropHandlers] | null => {
+    const groupAt = (kind: DragKind, x: number, y: number): [string, GroupDropHandlers] | null => {
+      // 群組矩形包含被捲動容器裁掉的部分，指標必須同時落在看得見的清單範圍內。
+      const list = listEl(kind);
+      if (!list || !contains(list, x, y)) return null;
       for (const [id, h] of groups.current) {
+        if (h.accepts !== kind) continue;
         const el = h.element();
-        if (!el) continue;
-        const r = el.getBoundingClientRect();
-        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return [id, h];
+        if (el && contains(el, x, y)) return [id, h];
       }
       return null;
     };
 
-    const listEl = (): HTMLElement | null =>
-      rootRef.current?.querySelector<HTMLElement>(".session-list") ?? null;
+    const contains = (el: HTMLElement, x: number, y: number): boolean => {
+      const r = el.getBoundingClientRect();
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    };
+
+    /** 這種拖曳的捲動容器（命中範圍與自動捲動共用）。 */
+    const listEl = (kind: DragKind): HTMLElement | null =>
+      rootRef.current?.querySelector<HTMLElement>(
+        kind === "space" ? ".space-navigation" : ".session-list",
+      ) ?? null;
+
+    const dragOf = (p: Pending): ActiveDrag => ({
+      kind: p.kind,
+      id: p.id,
+      sourceWorkspaceId: p.sourceWorkspaceId,
+    });
 
     /** Paint the indicator for a pointer position. Shared by the move handler
      *  and the auto-scroll loop, which has to re-hit-test as rows slide past a
      *  stationary pointer. */
     const paint = (p: Pending, x: number, y: number) => {
-      const drag: ActiveDrag = {
-        id: p.id,
-        sourceWorkspaceId: p.sourceWorkspaceId,
-      };
-      const hit = groupAt(x, y);
+      const hit = groupAt(p.kind, x, y);
       if (!hit) {
         clearLast(p);
         return;
@@ -180,7 +202,7 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
       // elementFromPoint rather than e.target: with pointer capture held,
       // e.target is always the source row, so the point is the only truth about
       // what sits under the cursor.
-      handlers.over(y, document.elementFromPoint(x, y), drag);
+      handlers.over(y, document.elementFromPoint(x, y), dragOf(p));
     };
 
     // --- auto-scroll ------------------------------------------------------
@@ -193,8 +215,9 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
     const tick = () => {
       rafId = 0;
       const p = pending.current;
-      const list = listEl();
-      if (!p || !p.started || !list) return;
+      if (!p || !p.started) return;
+      const list = listEl(p.kind);
+      if (!list) return;
       const step = autoScrollStep(lastY, list.getBoundingClientRect());
       if (step !== 0) {
         list.scrollTop += step;
@@ -234,7 +257,7 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
           // Element already detached, or capture refused -- the window-level
           // listeners below still work, just without native-drag immunity.
         }
-        setActive({ id: p.id, sourceWorkspaceId: p.sourceWorkspaceId });
+        setActive(dragOf(p));
         rootRef.current?.setAttribute("data-dragging", "true");
         startAutoScroll();
       }
@@ -246,7 +269,14 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
       e.preventDefault();
     };
 
-    const finish = (commit: boolean) => {
+    // 攔截器只屬於這一次手勢：之後若沒有等到它的 click（放開在別處），下一次
+    // 按下就解除，免得吞掉使用者的下一個點擊。
+    const disarmClickSwallow = () => {
+      window.removeEventListener("click", swallowClick, { capture: true });
+    };
+
+    /** `expectClick`：這個手勢之後瀏覽器還會不會送出 click（pointercancel 不會）。 */
+    const finish = (commit: boolean, expectClick = true) => {
       const p = pending.current;
       // Clearing this first is load-bearing, not tidiness: releasePointerCapture
       // below dispatches lostpointercapture synchronously, and onLostCapture
@@ -270,9 +300,11 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
       // A completed drag still ends with a `click` on the origin row, which
       // would activate the session the user was only moving. pointerup runs
       // before click, so React state cannot gate it -- swallow it here.
-      window.addEventListener("click", swallowClick, { capture: true, once: true });
+      if (expectClick) {
+        window.addEventListener("click", swallowClick, { capture: true, once: true });
+      }
       if (commit && target) {
-        target.drop({ id: p.id, sourceWorkspaceId: p.sourceWorkspaceId });
+        target.drop(dragOf(p));
       }
     };
 
@@ -285,7 +317,7 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
     const onCancel = (e: PointerEvent) => {
       const p = pending.current;
       if (!p || e.pointerId !== p.pointerId) return;
-      finish(false);
+      finish(false, false);
     };
 
     // Losing capture mid-drag is not the user cancelling -- it happens when the
@@ -306,6 +338,7 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
     // Capture phase: the terminal and xterm's own handlers sit downstream, and
     // a drag in progress must outrank them.
     const opts = { capture: true } as const;
+    window.addEventListener("pointerdown", disarmClickSwallow, opts);
     window.addEventListener("pointermove", onMove, opts);
     window.addEventListener("pointerup", onUp, opts);
     window.addEventListener("pointercancel", onCancel, opts);
@@ -318,7 +351,8 @@ export function SidebarDragProvider({ children }: { children: React.ReactNode })
       window.removeEventListener("pointercancel", onCancel, opts);
       window.removeEventListener("lostpointercapture", onLostCapture, opts);
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("click", swallowClick, { capture: true });
+      window.removeEventListener("pointerdown", disarmClickSwallow, opts);
+      disarmClickSwallow();
     };
   }, []);
 

@@ -49,7 +49,8 @@
 /* During a drag the rAF loop in dragContext owns scrolling (pointer capture
    stops the list scrolling itself); leaving overflow live lets a stray wheel or
    momentum scroll fight it mid-gesture. */
-.sidebar[data-dragging="true"] .session-list {
+.sidebar[data-dragging="true"] .session-list,
+.sidebar[data-dragging="true"] .space-navigation {
   overflow-y: hidden;
 }
 

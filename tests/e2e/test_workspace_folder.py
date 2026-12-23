@@ -141,7 +141,6 @@ def main():
         page.locator(".space-add-trigger").click()
         page.get_by_role("menuitem", name="開啟專案資料夾…").click()
         page.wait_for_function("__folderSpawns.some(s => s.cwd === 'C:/space-project')")
-        page.locator(".space-navigation-idle").click()
         folder_space = spaces.get_by_role("button", name="space-project", exact=True)
         r.eq("opening a folder selects its space", folder_space.get_attribute("aria-current"), "true")
         r.eq("only the selected space's shell is listed", page.locator(".session-list .session-item").count(), 1)

@@ -10,6 +10,8 @@
 // Computing it against the original array is off by one for every downward
 // move — the classic splice bug, and invisible in a two-row demo.
 
+import type { Workspace } from "./workspaceGroups";
+
 interface Positioned {
   id: string;
   workspaceId: string;
@@ -76,6 +78,37 @@ function endOfWorkspace<S extends Positioned>(rest: S[], workspaceId: string): n
 
 function sameOrder<T>(a: T[], b: T[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+/**
+ * 把 `dragId` 移到 `targetId` 之前或之後。Space 清單永遠不是空的，所以用「目標＋邊」
+ * 表示落點。插入位置以移除後的陣列計算；沒有實際移動時回傳原陣列參照。
+ */
+export function moveWorkspaceRelative(
+  list: Workspace[],
+  dragId: string,
+  targetId: string,
+  edge: "before" | "after",
+): Workspace[] {
+  if (dragId === targetId) return list;
+  const item = list.find((w) => w.id === dragId);
+  if (!item) return list;
+  const rest = list.filter((w) => w.id !== dragId);
+  const at = rest.findIndex((w) => w.id === targetId);
+  if (at < 0) return list;
+  const insertAt = edge === "before" ? at : at + 1;
+  const next = [...rest.slice(0, insertAt), item, ...rest.slice(insertAt)];
+  return sameOrder(list, next) ? list : next;
+}
+
+/** 鍵盤移動的鄰居；到頭尾回傳 null（夾住，不繞回）。 */
+export function neighborWorkspaceId(
+  list: readonly Workspace[],
+  id: string,
+  delta: 1 | -1,
+): string | null {
+  const i = list.findIndex((w) => w.id === id);
+  return i < 0 ? null : (list[i + delta]?.id ?? null);
 }
 
 /** [start, end) of the split-cluster run containing rows[i]. */

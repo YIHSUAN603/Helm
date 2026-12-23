@@ -5,6 +5,7 @@ import { groupTreeOf, useLayoutStore, visibleSessionIdsNow } from "./layout";
 import { markDoneSeen, nextDoneSeen } from "./doneSeen";
 import { findTreeBySession, siblingFirstSession } from "./layoutTree";
 import { resolveFocusedWorkspace, splitRunIds } from "./workspaceGroups";
+import { useWorkspaceStore } from "./workspaces";
 import { moveSessionOrder } from "./sidebarOrder";
 import {
   clearNotifyDedupe,
@@ -324,7 +325,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   selectWorkspace: (id) => {
     const { sessions, activeId, emptyWorkspaceId, setActive } = get();
-    if (activeId && resolveFocusedWorkspace(sessions, activeId, emptyWorkspaceId) === id) return;
+    if (activeId && focusedWorkspaceId({ sessions, activeId, emptyWorkspaceId }) === id) return;
     const lastId = lastActiveByWorkspace.get(id);
     const target = sessions.find((s) => s.workspaceId === id && s.id === lastId)
       ?? sessions.find((s) => s.workspaceId === id);
@@ -342,6 +343,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const profile = getProfile(profileId);
     const acp = launcher && createAcpLaunch(launcher, startup?.env);
     const { sessions, activeId, emptyWorkspaceId } = get();
+    // 呼叫端拿著的 id 可能已被刪除（非同步流程、開著的對話框）：改用聚焦的
+    // Space，聚焦的也不存在時用第一個。
+    let targetWorkspaceId = workspaceId;
+    if (!targetWorkspaceId || !workspaceExists(targetWorkspaceId)) {
+      const focused = focusedWorkspaceId({ sessions, activeId, emptyWorkspaceId });
+      targetWorkspaceId = workspaceExists(focused)
+        ? focused
+        : useWorkspaceStore.getState().workspaces[0].id;
+    }
     const session: Session = {
       id,
       ...(acp && launcher && {
@@ -353,7 +363,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       title: launcher?.label ?? nextSessionTitle(sessions),
       status: "idle",
       createdAt: Date.now(),
-      workspaceId: workspaceId ?? resolveFocusedWorkspace(sessions, activeId, emptyWorkspaceId),
+      workspaceId: targetWorkspaceId,
       cwd,
       env: startup?.env,
       agentId: profileId,
@@ -391,7 +401,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       set({
         sessions: remaining,
         activeId: sibling ?? next?.id ?? null,
-        emptyWorkspaceId: sibling || next ? null : (workspaceId ?? null),
+        emptyWorkspaceId: !sibling && !next && workspaceId && workspaceExists(workspaceId)
+          ? workspaceId
+          : null,
       });
     } else {
       set({ sessions: remaining });
@@ -765,9 +777,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 }));
 
+function workspaceExists(id: string): boolean {
+  return useWorkspaceStore.getState().workspaces.some((w) => w.id === id);
+}
+
 /** Shared scope for workspace panels, including spaces without terminals. */
 export function focusedWorkspaceId(state: Pick<SessionState, "sessions" | "activeId" | "emptyWorkspaceId">): string {
-  return resolveFocusedWorkspace(state.sessions, state.activeId, state.emptyWorkspaceId);
+  // workspaces store 保證清單不為空。
+  return resolveFocusedWorkspace(
+    state.sessions,
+    state.activeId,
+    state.emptyWorkspaceId,
+    useWorkspaceStore.getState().workspaces[0].id,
+  );
 }
 
 useSessionStore.subscribe((state, previous) => {

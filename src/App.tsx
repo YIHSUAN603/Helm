@@ -933,8 +933,9 @@ function App() {
         openFolderSession(launchedFolder);
       } else if (!restored) {
         // Via newSession (not createSession) so it picks up the focused
-        // workspace's persisted folder.
-        newSession();
+        // workspace's persisted folder. 使用者沒有要求新增終端，所以不執行啟動
+        // 指令（資料夾與 env 照常套用）。
+        newSession(undefined, undefined, { recipe: false });
       }
       // App 已在執行時又從資料夾啟動一次：single-instance 已把視窗帶到前景，
       // 這裡只負責補上 session。

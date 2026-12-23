@@ -2,7 +2,7 @@ import { fleetStateOfSession } from "../../store/fleet.ts";
 import type { SidebarSession } from "../../store/sidebarProjection";
 import type { WorkspaceGroup } from "../../store/workspaceGroups";
 
-interface SpaceActivity {
+export interface SpaceActivity {
   id: string;
   name: string;
   waiting: SidebarSession[];
@@ -12,20 +12,15 @@ interface SpaceActivity {
 }
 
 export type SpaceRow =
-  | { kind: "space"; key: string; space: SpaceActivity; heading?: "waiting" | "busy" }
-  | { kind: "session"; key: string; space: SpaceActivity; session: SidebarSession }
-  | { kind: "idle"; key: "idle" };
+  | { kind: "space"; key: string; space: SpaceActivity }
+  | { kind: "session"; key: string; space: SpaceActivity; session: SidebarSession };
 
-/** Bucket once, in workspace order. Error and unseen completions are independent of placement. */
-export function spaceNavigationLayout(
-  groups: readonly WorkspaceGroup<SidebarSession>[],
-  idleOpen: boolean,
-) {
-  const waiting: SpaceActivity[] = [];
-  const busy: SpaceActivity[] = [];
-  const idle: SpaceActivity[] = [];
-  let waitingCount = 0;
-  for (const { workspace, sessions } of groups) {
+/**
+ * Space 依 `workspaces[]` 的順序排成一份清單，agent 狀態只影響提示、不影響位置。
+ * 等待中的 session 緊接在所屬 Space 之下。`rows` 的順序即畫面上按鈕的順序。
+ */
+export function spaceNavigationLayout(groups: readonly WorkspaceGroup<SidebarSession>[]) {
+  const spaces: SpaceActivity[] = groups.map(({ workspace, sessions }) => {
     const space: SpaceActivity = {
       id: workspace.id,
       name: workspace.name,
@@ -37,35 +32,23 @@ export function spaceNavigationLayout(
     for (const session of sessions) {
       if (session.status === "exited") continue;
       switch (fleetStateOfSession(session)) {
-        case "waiting":
-          space.waiting.push(session);
-          waitingCount++;
-          break;
+        case "waiting": space.waiting.push(session); break;
         case "busy": space.busy++; break;
         case "error": space.error = true; break;
         case "done": space.done = true; break;
       }
     }
-    if (space.waiting.length) waiting.push(space);
-    else if (space.busy) busy.push(space);
-    else idle.push(space);
-  }
+    return space;
+  });
 
-  const rows: SpaceRow[] = [];
-  function append(space: SpaceActivity, heading?: "waiting" | "busy") {
-    rows.push({ kind: "space", key: `space:${space.id}`, space, heading });
-    for (const session of space.waiting) {
-      rows.push({ kind: "session", key: `session:${session.id}`, space, session });
-    }
-  }
-  waiting.forEach((space, i) => append(space, i === 0 ? "waiting" : undefined));
-  busy.forEach((space, i) => append(space, i === 0 ? "busy" : undefined));
-  if (idle.length) {
-    rows.push({ kind: "idle", key: "idle" });
-    if (idleOpen) idle.forEach((space) => append(space));
-  }
+  const rows: SpaceRow[] = spaces.flatMap((space): SpaceRow[] => [
+    { kind: "space", key: `space:${space.id}`, space },
+    ...space.waiting.map((session): SpaceRow => (
+      { kind: "session", key: `session:${session.id}`, space, session }
+    )),
+  ]);
 
-  return { rows, idle, waitingCount, orderedIds: [...waiting, ...busy, ...idle].map((s) => s.id) };
+  return { spaces, rows, orderedIds: spaces.map((s) => s.id) };
 }
 
 export function adjacentSpace(ids: readonly string[], id: string): string | undefined {

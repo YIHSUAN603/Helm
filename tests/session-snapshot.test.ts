@@ -156,6 +156,15 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
   check("legacy snapshots default UI fields", legacy?.sidebarHidden === undefined && legacy?.zoomedId === undefined);
 }
 
+// 預設 Space 已被刪除：孤兒歸到第一個既有 Space，選取也不可指向它。
+{
+  const orphan = projectSnapshot({ sessions: [sess("o", { workspaceId: "default" })], trees: {}, activeId: "o", savedAt: 0 });
+  const rehomed = reconcileSnapshot(roundTrip(orphan)!, ["ws-b", "ws-a"]);
+  check("orphaned session moves to the first known space", rehomed.sessions[0].workspaceId === "ws-b");
+  const gone = projectSnapshot({ sessions: [], trees: {}, activeId: null, emptyWorkspaceId: "default", savedAt: 0 });
+  check("deleted default is not kept as the empty selection", reconcileSnapshot(roundTrip(gone)!, ["ws-a"]).emptyWorkspaceId === null);
+}
+
 // ----------------------------------------------------- 模擬一次完整的重啟
 // 存檔 → JSON → 讀回 → 收斂，佈局與歸屬都應該原封不動地重建出來。
 {

@@ -71,12 +71,12 @@ function sess(
 // resolveFocusedWorkspace
 {
   const sessions = [sess("s1", DEFAULT_WORKSPACE_ID), sess("s2", "w2")];
-  check("active session's workspace wins", resolveFocusedWorkspace(sessions, "s2") === "w2");
-  check("null active → default", resolveFocusedWorkspace(sessions, null) === DEFAULT_WORKSPACE_ID);
-  check("unknown active → default", resolveFocusedWorkspace(sessions, "nope") === DEFAULT_WORKSPACE_ID);
-  check("no sessions → default", resolveFocusedWorkspace([], "s1") === DEFAULT_WORKSPACE_ID);
-  check("an explicitly selected empty space remains focused", resolveFocusedWorkspace(sessions, null, "w3") === "w3");
-  check("an active terminal takes precedence over the previous empty space", resolveFocusedWorkspace(sessions, "s2", "w3") === "w2");
+  check("active session's workspace wins", resolveFocusedWorkspace(sessions, "s2", null, "w9") === "w2");
+  check("null active → first space", resolveFocusedWorkspace(sessions, null, null, "w9") === "w9");
+  check("unknown active → first space", resolveFocusedWorkspace(sessions, "nope", null, "w9") === "w9");
+  check("no sessions → first space", resolveFocusedWorkspace([], "s1", undefined, "w9") === "w9");
+  check("an explicitly selected empty space remains focused", resolveFocusedWorkspace(sessions, null, "w3", "w9") === "w3");
+  check("an active terminal takes precedence over the previous empty space", resolveFocusedWorkspace(sessions, "s2", "w3", "w9") === "w2");
 }
 
 // sessionsInWorkspace: membership and order
@@ -204,8 +204,8 @@ function sess(
   {
     const out = normalizeWorkspaces([{ id: "x", name: "X" }]);
     check(
-      "缺少 default → 補在最前（否則所有 workspace 都可刪）",
-      out.length === 2 && out[0].id === DEFAULT_WORKSPACE_ID && out[1].id === "x",
+      "缺少 default（已被刪除）→ 不補回來",
+      out.length === 1 && out[0].id === "x",
     );
   }
 

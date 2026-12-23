@@ -4,7 +4,6 @@
 // src/commands/actions.ts to keep stores free of circular imports.
 import { create } from "zustand";
 import {
-  DEFAULT_WORKSPACE_ID,
   nextWorkspaceName,
   normalizeRecipe,
   normalizeWorkspaces,
@@ -12,6 +11,7 @@ import {
   type Workspace,
   type WorkspaceRecipe,
 } from "./workspaceGroups";
+import { moveWorkspaceRelative } from "./sidebarOrder";
 
 interface WorkspaceState {
   workspaces: Workspace[];
@@ -24,7 +24,9 @@ interface WorkspaceState {
    *  Normalized on the way in, so a reserved or malformed env key never lands
    *  in the store at all — the UI reports it, the store simply never holds it. */
   setWorkspaceRecipe: (id: string, recipe: WorkspaceRecipe | undefined) => void;
-  /** Remove the workspace itself; refuses the default one. */
+  /** 把 Space `dragId` 移到 `targetId` 之前或之後。 */
+  reorderWorkspace: (dragId: string, targetId: string, edge: "before" | "after") => void;
+  /** 移除 workspace 本身；最後一個不可刪。 */
   deleteWorkspace: (id: string) => void;
 }
 
@@ -89,9 +91,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       ),
     })),
 
-  deleteWorkspace: (id) => {
-    if (id === DEFAULT_WORKSPACE_ID) return;
-    set((s) => ({ workspaces: persist(s.workspaces.filter((w) => w.id !== id)) }));
-  },
+  reorderWorkspace: (dragId, targetId, edge) =>
+    set((s) => {
+      const next = moveWorkspaceRelative(s.workspaces, dragId, targetId, edge);
+      // 沒有移動就不寫入 localStorage；回傳原 state 讓訂閱者不重繪。
+      return next === s.workspaces ? s : { workspaces: persist(next) };
+    }),
 
+  deleteWorkspace: (id) =>
+    set((s) => {
+      if (s.workspaces.length <= 1) return s;
+      const next = s.workspaces.filter((w) => w.id !== id);
+      return next.length === s.workspaces.length ? s : { workspaces: persist(next) };
+    }),
 }));

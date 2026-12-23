@@ -5,7 +5,6 @@ import { useWorkspaceStore } from "../../store/workspaces";
 import {
   groupSessions,
   clusterBySplitGroup,
-  DEFAULT_WORKSPACE_ID,
 } from "../../store/workspaceGroups";
 import { useLayoutStore } from "../../store/layout";
 import { findTreeBySession } from "../../store/layoutTree";
@@ -72,9 +71,9 @@ function SessionSidebarBody() {
     : [], [selected, trees]);
 
   const deleteSpace = (id: string) => {
-    const neighbor = navigation.current?.adjacentSpace(id) ?? DEFAULT_WORKSPACE_ID;
+    const neighbor = navigation.current?.adjacentSpace(id);
     removeWorkspace(id, neighbor);
-    requestAnimationFrame(() => navigation.current?.focusSpace(neighbor));
+    if (neighbor) requestAnimationFrame(() => navigation.current?.focusSpace(neighbor));
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -152,7 +151,7 @@ function SessionSidebarBody() {
             key={selected.workspace.id}
             workspace={selected.workspace}
             sessionCount={selected.sessions.length}
-            deletable={selected.workspace.id !== DEFAULT_WORKSPACE_ID}
+            deletable={workspaces.length > 1}
             onDelete={() => deleteSpace(selected.workspace.id)}
           />
         )}

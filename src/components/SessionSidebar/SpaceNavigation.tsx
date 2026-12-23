@@ -1,17 +1,41 @@
 import {
   Fragment,
+  useCallback,
+  useEffect,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
   type Ref,
 } from "react";
 import { useT } from "../../i18n";
+import { neighborWorkspaceId } from "../../store/sidebarOrder";
 import type { SidebarSession } from "../../store/sidebarProjection";
 import type { WorkspaceGroup } from "../../store/workspaceGroups";
-import { adjacentSpace, resolveSpaceFocus, spaceNavigationLayout, type SpaceRow } from "./spaceNavigationLayout";
+import { useWorkspaceStore } from "../../store/workspaces";
+import { useSidebarDragContext, type ActiveDrag } from "./dragContext";
+import { blockInsertIndex } from "./dropPosition";
+import { resolveSidebarShortcut } from "./sidebarKeymap";
+import {
+  adjacentSpace,
+  resolveSpaceFocus,
+  spaceNavigationLayout,
+  type SpaceActivity,
+  type SpaceRow,
+} from "./spaceNavigationLayout";
 import "./SpaceNavigation.css";
+
+/** 拖曳控制器裡 Space 清單的註冊鍵；workspace id 是 UUID 或 "default"，不會撞名。 */
+const DROP_TARGET_ID = "space-list";
+
+/** 一則提示的身分：同一個終端換了提示種類或內容就算新的。 */
+function promptKey({ id, pendingApproval, promptKind, promptText }: SidebarSession): string {
+  return JSON.stringify(
+    pendingApproval ? [id, "approval", pendingApproval] : [id, promptKind, promptText],
+  );
+}
 
 export interface SpaceNavigationHandle {
   adjacentSpace(id: string): string | undefined;
@@ -35,41 +59,68 @@ export function SpaceNavigation({
 }: SpaceNavigationProps) {
   const t = useT();
   const root = useRef<HTMLElement>(null);
-  const [idleOpen, setIdleOpen] = useState(false);
-  const { rows, idle, waitingCount, orderedIds } = useMemo(
-    () => spaceNavigationLayout(groups, idleOpen),
-    [groups, idleOpen],
-  );
+  const { spaces, rows, orderedIds } = useMemo(() => spaceNavigationLayout(groups), [groups]);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const entry = rows.find((row) => row.key === focusKey) ?? rows[0];
   const lastFocus = useRef<{ row: SpaceRow; index: number } | null>(null);
-  const pendingSpace = useRef<string | null>(null);
-  const previousWaiting = useRef(0);
+  const previousWaiting = useRef<ReadonlySet<string>>(new Set());
+
+  const reorderWorkspace = useWorkspaceStore((s) => s.reorderWorkspace);
+  const { active, startDrag, registerGroup } = useSidebarDragContext();
+  // 插入線的位置（第幾個區塊之前）；undefined 表示指標不在這份清單上。
+  const [dropIndex, setDropIndex] = useState<number>();
+  const dropRef = useRef<number>(undefined);
+  const orderRef = useRef(orderedIds);
+  useLayoutEffect(() => {
+    orderRef.current = orderedIds;
+  }, [orderedIds]);
+
+  // 只清畫面、不清 ref：控制器在呼叫 drop() 之前會先呼叫 clear()。drop() 只會給
+  // 最後一次 over() 過的目標，所以 ref 不會是過期值。
+  const clearDrag = useCallback(() => setDropIndex(undefined), []);
+  const onDragOver = useCallback((clientY: number) => {
+    const blocks = root.current?.querySelectorAll(".space-block") ?? [];
+    const index = blockInsertIndex(clientY, [...blocks].map((el) => el.getBoundingClientRect()));
+    dropRef.current = index;
+    setDropIndex(index);
+  }, []);
+  const onDrop = useCallback((drag: ActiveDrag) => {
+    const index = dropRef.current;
+    const ids = orderRef.current;
+    if (index === undefined || ids.length === 0) return;
+    if (index < ids.length) reorderWorkspace(drag.id, ids[index], "before");
+    else reorderWorkspace(drag.id, ids[ids.length - 1], "after");
+  }, [reorderWorkspace]);
+
+  useEffect(
+    () => registerGroup(DROP_TARGET_ID, {
+      accepts: "space",
+      element: () => root.current,
+      over: onDragOver,
+      drop: onDrop,
+      clear: clearDrag,
+    }),
+    [registerGroup, onDragOver, onDrop, clearDrag],
+  );
 
   useImperativeHandle(ref, () => ({
     adjacentSpace: (id) => adjacentSpace(orderedIds, id),
     focusSpace(id) {
       const index = rows.findIndex((row) => row.kind === "space" && row.space.id === id);
-      if (index >= 0) {
-        root.current?.querySelectorAll("button")[index]?.focus();
-      } else if (idle.some((space) => space.id === id)) {
-        pendingSpace.current = id;
-        setIdleOpen(true);
-      }
+      if (index >= 0) root.current?.querySelectorAll("button")[index]?.focus();
     },
-  }), [orderedIds, rows, idle]);
+  }), [orderedIds, rows]);
 
   useLayoutEffect(() => {
     const nav = root.current;
     if (!nav) return;
-    const newWaiting = waitingCount > previousWaiting.current;
-    previousWaiting.current = waitingCount;
-    if (pendingSpace.current) {
-      const id = pendingSpace.current;
-      pendingSpace.current = null;
-      const index = rows.findIndex((row) => row.kind === "space" && row.space.id === id);
-      nav.querySelectorAll("button")[index]?.focus();
-    } else if (lastFocus.current && (nav.contains(document.activeElement) || document.activeElement === document.body)) {
+    const fresh = rows.findIndex(
+      (row) => row.kind === "session" && !previousWaiting.current.has(promptKey(row.session)),
+    );
+    previousWaiting.current = new Set(
+      rows.flatMap((row) => (row.kind === "session" ? [promptKey(row.session)] : [])),
+    );
+    if (lastFocus.current && (nav.contains(document.activeElement) || document.activeElement === document.body)) {
       // A row can move or disappear mid-navigation. Never take focus from a terminal.
       const row = resolveSpaceFocus(rows, lastFocus.current);
       if (!row) return;
@@ -78,10 +129,25 @@ export function SpaceNavigation({
       if (button !== document.activeElement) button?.focus();
       else if (index !== lastFocus.current.index) button.scrollIntoView({ block: "nearest" });
       lastFocus.current = { row, index };
-    } else if (newWaiting) {
-      nav.scrollTop = 0;
+    } else if (fresh >= 0) {
+      // 背景出現新的提示：只把那一列捲進畫面，不搶焦點。
+      nav.querySelectorAll("button")[fresh]?.scrollIntoView({ block: "nearest" });
     }
-  }, [rows, waitingCount]);
+  }, [rows]);
+
+  const onSpaceKeyDown = (event: KeyboardEvent<HTMLButtonElement>, id: string) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const action = resolveSidebarShortcut(event);
+    if (action !== "move-up" && action !== "move-down") return;
+    event.preventDefault();
+    const delta = action === "move-up" ? -1 : 1;
+    // 到頭尾時沒有鄰居，什麼都不做（夾住，不繞回）。
+    const target = neighborWorkspaceId(useWorkspaceStore.getState().workspaces, id, delta);
+    if (!target) return;
+    const button = event.currentTarget;
+    reorderWorkspace(id, target, delta < 0 ? "before" : "after");
+    requestAnimationFrame(() => button.scrollIntoView({ block: "nearest" }));
+  };
 
   const alerts = (error: boolean, done: boolean) => (error || done) && (
     <span className="space-navigation-alerts">
@@ -91,6 +157,67 @@ export function SpaceNavigation({
   );
 
   if (!rows.length) return null;
+
+  const rowProps = (row: SpaceRow) => ({
+    tabIndex: row === entry ? 0 : -1,
+    "data-region-entry": row === entry ? "true" : undefined,
+    onFocus: () => {
+      lastFocus.current = { row, index: rows.indexOf(row) };
+      setFocusKey(row.key);
+    },
+  });
+
+  const spaceRow = (row: SpaceRow, space: SpaceActivity) => (
+    <button
+      key={row.key}
+      {...rowProps(row)}
+      type="button"
+      className="space-navigation-button space-navigation-space"
+      aria-current={space.id === selectedId ? "true" : undefined}
+      title={space.name}
+      onPointerDown={(event) => startDrag("space", space.id, null, event)}
+      onKeyDown={(event) => onSpaceKeyDown(event, space.id)}
+      onClick={(event) => {
+        event.currentTarget.focus();
+        onSelect(space.id);
+      }}
+    >
+      <span className="space-navigation-name">{space.name}</span>
+      {space.waiting.length > 0 && (
+        <span className="space-navigation-status waiting">
+          {t("sidebar.spaceWaiting")} · {space.waiting.length}
+        </span>
+      )}
+      {space.busy > 0 && (
+        <span className="space-navigation-status busy">{t("toolbar.fleetBusy", { count: space.busy })}</span>
+      )}
+      {alerts(space.error, space.done)}
+    </button>
+  );
+
+  const sessionRow = (row: Extract<SpaceRow, { kind: "session" }>) => {
+    const { space, session } = row;
+    const agent = session.agentLabel ?? session.activeAgentId ?? t("toolbar.defaultAgent");
+    const kind = t(session.pendingApproval ? "sidebar.spaceApproval" : "sidebar.spaceReply");
+    const prompt = session.pendingApproval || session.promptText || session.title;
+    const label = [space.name, agent, kind, session.title, prompt !== session.title && prompt]
+      .filter(Boolean).join(" · ");
+    return (
+      <button
+        key={row.key}
+        {...rowProps(row)}
+        type="button"
+        className="space-navigation-button space-navigation-session"
+        aria-label={label}
+        title={label}
+        onClick={() => onSelectSession(session.id)}
+      >
+        <span className="space-navigation-name">{agent}</span>
+        <span className="space-navigation-status waiting">{kind}</span>
+        <span className="space-navigation-name space-navigation-prompt">{prompt}</span>
+      </button>
+    );
+  };
 
   return (
     <nav
@@ -108,86 +235,23 @@ export function SpaceNavigation({
         });
       }}
     >
-      {rows.map((row, index) => {
-        const common = {
-          tabIndex: row === entry ? 0 : -1,
-          "data-region-entry": row === entry ? "true" : undefined,
-          onFocus: () => {
-            lastFocus.current = { row, index };
-            setFocusKey(row.key);
-          },
-        };
-        if (row.kind === "idle") {
-          return (
-            <button
-              key={row.key}
-              {...common}
-              type="button"
-              className="space-navigation-button space-navigation-idle"
-              aria-expanded={idleOpen}
-              onClick={(event) => {
-                event.currentTarget.focus();
-                setIdleOpen(!idleOpen);
-              }}
-            >
-              <span aria-hidden="true">{idleOpen ? "▾" : "▸"}</span>
-              {t("sidebar.state.idle")} · {idle.length}
-              {!idleOpen && alerts(idle.some((s) => s.error), idle.some((s) => s.done))}
-            </button>
-          );
-        }
-        const { space } = row;
-        if (row.kind === "session") {
-          const { session } = row;
-          const agent = session.agentLabel ?? session.activeAgentId ?? t("toolbar.defaultAgent");
-          const kind = t(session.pendingApproval ? "sidebar.spaceApproval" : "sidebar.spaceReply");
-          const prompt = session.pendingApproval || session.promptText || session.title;
-          const label = [space.name, agent, kind, session.title, prompt !== session.title && prompt]
-            .filter(Boolean).join(" · ");
-          return (
-            <button
-              key={row.key}
-              {...common}
-              type="button"
-              className="space-navigation-button space-navigation-session"
-              aria-label={label}
-              title={label}
-              onClick={() => onSelectSession(session.id)}
-            >
-              <span className="space-navigation-name">{agent}</span>
-              <span className="space-navigation-status waiting">{kind}</span>
-              <span className="space-navigation-name space-navigation-prompt">{prompt}</span>
-            </button>
-          );
-        }
-        const running = space.busy ? t("toolbar.fleetBusy", { count: space.busy }) : "";
-        return (
-          <Fragment key={row.key}>
-            {row.heading && (
-              <h3 className={`space-navigation-heading ${row.heading}`}>
-                {row.heading === "waiting"
-                  ? `${t("sidebar.spaceWaiting")} · ${waitingCount}`
-                  : t("sidebar.state.busy")}
-              </h3>
-            )}
-            <button
-              {...common}
-              type="button"
-              className="space-navigation-button"
-              aria-current={space.id === selectedId ? "true" : undefined}
-              title={space.name}
-              onClick={(event) => {
-                event.currentTarget.focus();
-                onSelect(space.id);
-              }}
-            >
-              <span className="space-navigation-name">{space.name}</span>
-              {running && <span className="space-navigation-status busy">{running}</span>}
-              {alerts(space.error, space.done)}
-            </button>
-          </Fragment>
-        );
-      })}
+      {spaces.map((space, i) => (
+        <Fragment key={space.id}>
+          {dropIndex === i && <div className="sidebar-drop-line" />}
+          {/* 一個 Space 與它的等待列是一個拖放區塊，插入線只會落在區塊之間。 */}
+          <div
+            className="space-block"
+            data-waiting={space.waiting.length > 0 || undefined}
+            data-dragging={active?.kind === "space" && active.id === space.id ? "true" : undefined}
+          >
+            {rows.map((row) => {
+              if (row.space !== space) return null;
+              return row.kind === "session" ? sessionRow(row) : spaceRow(row, space);
+            })}
+          </div>
+        </Fragment>
+      ))}
+      {dropIndex === spaces.length && <div className="sidebar-drop-line" />}
     </nav>
   );
 }

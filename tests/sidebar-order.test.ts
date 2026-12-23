@@ -5,6 +5,8 @@ import {
   beforeIdAt,
   insertIndexAt,
   moveSessionOrder,
+  moveWorkspaceRelative,
+  neighborWorkspaceId,
   runRange,
   stepInsertIndex,
   type OrderRow,
@@ -144,6 +146,24 @@ function inWs<S extends { id: string; workspaceId: string }>(list: S[], w: strin
   check("stepInsertIndex：cluster 任一員往上都夾在頂端", stepInsertIndex(rows, 2, -1) === 0);
   check("stepInsertIndex：往下一步跨過整個 cluster", stepInsertIndex(rows, 0, 1) === 3);
   check("stepInsertIndex：cluster 整團往下跨過下一列", stepInsertIndex(rows, 1, 1) === 4);
+}
+
+// --- moveWorkspaceRelative / neighborWorkspaceId --------------------------
+{
+  const list = ["a", "b", "c"].map((id) => ({ id, name: id }));
+
+  // 以原陣列計算插入位置的話，往下移會多跑一格。
+  check("Space 往下移到下一個之後", ids(moveWorkspaceRelative(list, "a", "b", "after")) === "b,a,c");
+  check("Space 往下移到最後", ids(moveWorkspaceRelative(list, "a", "c", "after")) === "b,c,a");
+  check("Space 往上移到最前", ids(moveWorkspaceRelative(list, "c", "a", "before")) === "c,a,b");
+  check("放到自己身上回傳同一參照", moveWorkspaceRelative(list, "a", "a", "before") === list);
+  check("放回原位（下一個之前）回傳同一參照", moveWorkspaceRelative(list, "a", "b", "before") === list);
+  check("放回原位（上一個之後）回傳同一參照", moveWorkspaceRelative(list, "b", "a", "after") === list);
+  check("拖曳目標不存在是 no-op", moveWorkspaceRelative(list, "zz", "a", "before") === list);
+  check("落點不存在是 no-op", moveWorkspaceRelative(list, "a", "zz", "before") === list);
+  check("鍵盤鄰居", neighborWorkspaceId(list, "b", 1) === "c" && neighborWorkspaceId(list, "b", -1) === "a");
+  check("頭尾沒有鄰居（夾住）", neighborWorkspaceId(list, "a", -1) === null && neighborWorkspaceId(list, "c", 1) === null);
+  check("未知 id 沒有鄰居", neighborWorkspaceId(list, "zz", 1) === null);
 }
 
 console.log(`\nsidebar-order: ${passed} checks passed`);

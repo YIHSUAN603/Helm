@@ -16,3 +16,14 @@ export function pointerHalf(
 ): "before" | "after" {
   return clientY > rect.top + rect.height / 2 ? "after" : "before";
 }
+
+/**
+ * 指標位置對應的區塊插入索引（0 = 最前，rects.length = 最後）。以各區塊中線判斷，
+ * 所以落在區塊之間的空隙、清單上下的留白也都有確定的答案，且不會落在區塊內部。
+ */
+export function blockInsertIndex(
+  clientY: number,
+  rects: readonly { top: number; height: number }[],
+): number {
+  return rects.filter((rect) => pointerHalf(clientY, rect) === "after").length;
+}

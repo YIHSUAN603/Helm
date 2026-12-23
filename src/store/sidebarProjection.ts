@@ -16,6 +16,7 @@ export type SidebarSession = Pick<
   acpAgentId?: string | null;
   agentLabel?: string;
   promptText?: string;
+  promptKind?: NonNullable<Session["pendingPrompt"]>["kind"];
 };
 
 interface SidebarSessionGroup {
@@ -63,7 +64,8 @@ function sameProjected(
     s.agentState === p.agentState &&
     s.doneSeen === p.doneSeen &&
     s.pendingApproval === p.pendingApproval &&
-    s.pendingPrompt?.text === p.promptText
+    s.pendingPrompt?.text === p.promptText &&
+    s.pendingPrompt?.kind === p.promptKind
   );
 }
 
@@ -94,6 +96,7 @@ export function projectSidebarSessions(sessions: Session[]): SidebarSession[] {
             doneSeen: s.doneSeen,
             pendingApproval: s.pendingApproval,
             promptText: s.pendingPrompt?.text,
+            promptKind: s.pendingPrompt?.kind,
           };
     nextCache.set(s.id, proj);
     if (proj !== prevOutput[i]) changed = true;

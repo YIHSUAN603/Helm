@@ -107,10 +107,10 @@ below.
 
 ## Organizing sessions
 
-The sidebar lists **Spaces** above the current Space's terminals. Spaces that
-need input come first, followed by running Spaces and a collapsible idle list.
-Select a waiting row to focus its terminal, or select a Space to switch to it
-and continue browsing the sidebar. `Ctrl+A g` focuses the Space list, where
+The sidebar lists **Spaces** above the current Space's terminals, in the order
+you arrange them; agent status never moves a Space. Terminals waiting for input
+appear as rows directly beneath their Space. Select a waiting row to focus its
+terminal, or select a Space to switch to it and continue browsing the sidebar. `Ctrl+A g` focuses the Space list, where
 `↑` / `↓` and `Home` / `End` move focus and `Enter` opens the focused item.
 
 - Choose **New empty Space** from the **+** beside Spaces, then use **Open first
@@ -118,9 +118,11 @@ and continue browsing the sidebar. `Ctrl+A g` focuses the Space list, where
 - Choose **Open project folder** from the same menu to open a shell in a folder.
   Opening that folder again reuses its Space.
 - Use **⋯** beside the current Space name to rename it, set or clear its folder,
-  change its startup settings, or delete it and close its terminals. The
-  default Space is always available.
+  change its startup settings, or delete it and close its terminals. Any Space,
+  including the first one, can be deleted as long as another one remains.
 - Use **+ Terminal** or its launcher menu to open another terminal in the current Space.
+- **Reorder Spaces** — drag a Space up or down, or focus it and press
+  `Shift+↑`/`Shift+↓` (`Shift+K`/`Shift+J`). The order is remembered.
 - **Reorder sessions** — drag sessions within their category.
 - **Rename a session** — double-click it, or select it and press `F2` or
   `r` (`Ctrl+A r` works from anywhere). Handy when three tabs are all
@@ -336,15 +338,15 @@ Use Ctrl+A g to reach the sidebar. Rename fields keep their text editing shortcu
 | `↓ · ↑ · j · k` | Move up or down across the Space and terminal lists |
 | `Home · End · g · G` | Jump to the first or last row of the focused list |
 | `→ · l` | From the Space list, focus the selected Space’s active or first terminal row. In an empty Space, focus New Terminal. |
-| `Shift+↑ · Shift+K` | Move the terminal up in its category |
-| `Shift+↓ · Shift+J` | Move the terminal down in its category |
+| `Shift+↑ · Shift+K` | Move the Space, or the terminal within its category, up |
+| `Shift+↓ · Shift+J` | Move the Space, or the terminal within its category, down |
 | `r · F2` | Rename |
 | `c` | New terminal in this Space |
 | `w` | New empty Space |
 | `f` | Choose a folder and open a terminal |
 | `Delete · Backspace · x` | Close terminal (asks first) |
 | `Esc` | Back to the terminal |
-| `Enter · Space` | Select the focused Space, toggle the idle group, or open the focused terminal |
+| `Enter · Space` | Select the focused Space, or open the focused terminal |
 | `h · ←` | Return from the terminals to the Space list |
 
 ### Git panel

@@ -20,7 +20,6 @@ import { useWorkspaceStore } from "../store/workspaces";
 import { findWorkspaceByFolder, workspaceNameForFolder } from "../store/launchFolder";
 import { activeAgentIdFor } from "../store/sidebarProjection";
 import {
-  DEFAULT_WORKSPACE_ID,
   clusterBySplitGroup,
   flattenGroupedIds,
   groupSessions,
@@ -279,8 +278,12 @@ export function newEmptyWorkspace(): string {
 }
 
 /** Delete a workspace together with every session in it (PTYs die on unmount). */
-export function removeWorkspace(id: string, fallbackId = DEFAULT_WORKSPACE_ID): void {
-  if (id === DEFAULT_WORKSPACE_ID) return;
+export function removeWorkspace(id: string, fallbackId?: string): void {
+  const { workspaces } = useWorkspaceStore.getState();
+  if (workspaces.length <= 1 || !workspaces.some((w) => w.id === id)) return;
+  // 焦點退路必須是刪除後仍存在的 Space。
+  const fallback = workspaces.find((w) => w.id === fallbackId && w.id !== id)
+    ?? workspaces.find((w) => w.id !== id)!;
   const sessionStore = useSessionStore.getState();
   for (const s of sessionStore.sessions) {
     if (s.workspaceId === id) {
@@ -289,7 +292,7 @@ export function removeWorkspace(id: string, fallbackId = DEFAULT_WORKSPACE_ID): 
   }
   useWorkspaceStore.getState().deleteWorkspace(id);
   const current = useSessionStore.getState();
-  if (focusedWorkspaceId(current) === id) current.selectWorkspace(fallbackId);
+  if (focusedWorkspaceId(current) === id) current.selectWorkspace(fallback.id);
 }
 
 /** Write the profile's approve/reject key sequence to the PTY and clear the prompt. */
