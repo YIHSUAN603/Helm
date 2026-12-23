@@ -21,7 +21,6 @@ export const zhTW: Record<string, string> = {
   "acp.fileError": "部分檔案無法加入。每則訊息最多附加 {limit} 個檔案。",
   "acp.fillSuggestion": "填入建議的提示",
   "acp.fillSuggestionShort": "填入",
-  "acp.suggestionFiles": "附加檔案（{count}）：{names}",
   "acp.commands": "代理程式指令",
   "acp.reviewDiff": "查看工作樹差異",
   "acp.authRequired": "需要登入代理程式",

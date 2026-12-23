@@ -22,7 +22,6 @@ export const en: Record<string, string> = {
   "acp.commands": "Agent commands",
   "acp.fillSuggestion": "Fill in suggested prompt",
   "acp.fillSuggestionShort": "Fill in",
-  "acp.suggestionFiles": "Attaches files ({count}): {names}",
   "acp.reviewDiff": "View working-tree diff",
   "acp.authRequired": "Agent sign-in required",
   "acp.startTimeout": "Timed out connecting to the agent",
