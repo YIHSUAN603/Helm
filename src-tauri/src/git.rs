@@ -807,7 +807,7 @@ fn expand_tilde(path: &str, home: Option<&str>) -> PathBuf {
 /// None when the file lies outside the repository.
 fn to_repo_relative(root: &Path, abs: &Path) -> Option<String> {
     let rel = abs.strip_prefix(root).ok()?;
-    let path = rel.to_string_lossy();
+    let path = rel.to_string_lossy().into_owned();
     #[cfg(windows)]
     let path = path.replace('\\', "/");
     Some(path)
