@@ -278,6 +278,8 @@ acp?: {
 
 驗證時在 Claude Code 呼叫一個共用 MCP 工具，再切換到 Codex 執行相同操作。之後切回 Claude Code，確認工具可用且原對話只顯示一份。 [ACP MCP session setup](https://agentclientprotocol.com/protocol/v1/session-setup)
 
+**在新的 git worktree 中開啟**：ACP launcher 也可以選。session 的 `cwd` 就是新建立的 worktree，adapter 的 `session/new` 因此只在那個工作樹裡讀寫；是全新對話，不接續原目錄的歷史（詳見 CLAUDE.md 同名段落）。
+
 ## 7. helm-ctl
 
 ### 7.1 既有指令的行為

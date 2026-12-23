@@ -41,6 +41,7 @@ SUITES = (
     "test_compact_ui",
     "test_settings",
     "test_space_acceptance",
+    "test_new_worktree",
 )
 
 

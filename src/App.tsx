@@ -251,7 +251,14 @@ const WorkspaceRecipeDialog = lazy(() =>
   })),
 );
 
+const NewWorktreeDialog = lazy(() =>
+  import("./components/NewWorktreeDialog/NewWorktreeDialog").then((m) => ({
+    default: m.NewWorktreeDialog,
+  })),
+);
+
 function LazyOverlays() {
+  const worktreeWorkspaceId = useUiStore((s) => s.worktreeWorkspaceId);
   const paletteOpen = useUiStore((s) => s.paletteOpen);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const diffOpen = useUiStore((s) => s.diffTarget !== null);
@@ -270,6 +277,7 @@ function LazyOverlays() {
       {lazyGitOpen && <WorkspaceLazyGit />}
       {shortcutsOpen && <ShortcutsHelp />}
       {timelineSessionId && <AcpTimeline sessionId={timelineSessionId} />}
+      {worktreeWorkspaceId && <NewWorktreeDialog workspaceId={worktreeWorkspaceId} />}
       {recipeWorkspaceId && (
         <WorkspaceRecipeDialog
           workspaceId={recipeWorkspaceId}

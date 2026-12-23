@@ -143,6 +143,7 @@ function PeekCard({ target }: { target: PeekTarget }) {
         {session.agentLabel ? `${session.agentLabel} · ` : ""}
         {t(`sidebar.state.${stateKey}`)}
       </div>
+      {session.worktreeBranch && <div className="session-peek-line">⑂ {session.worktreeBranch}</div>}
       {waiting && <div className="session-peek-line session-peek-waiting">⏳ {waiting}</div>}
       {session.goal && <div className="session-peek-line session-peek-clamp">🎯 {session.goal.text}</div>}
       {progress.total > 0 && (

@@ -1038,4 +1038,12 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
     sess("a", { ...acpBase, acpDrawer: { open: true, height: 240 } })));
 }
 
+// ---- worktree 分支 ----
+{
+  const s = sess("w", { worktreeBranch: "feature/x" });
+  const archived = toArchivedSession(s, undefined, 5);
+  check("worktreeBranch 寫進快照", archived.worktreeBranch === "feature/x");
+  check("worktreeBranch 改變 → 欄位不等", !snapshotFieldsEqual(s, sess("w")));
+}
+
 console.log(`\nsession-snapshot: ${passed} checks passed`);
