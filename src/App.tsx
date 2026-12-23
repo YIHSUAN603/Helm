@@ -245,6 +245,12 @@ const AcpTimeline = lazy(() =>
   })),
 );
 
+const AcpHistory = lazy(() =>
+  import("./components/AcpHistory/AcpHistory").then((m) => ({
+    default: m.AcpHistory,
+  })),
+);
+
 const WorkspaceRecipeDialog = lazy(() =>
   import("./components/WorkspaceRecipeDialog/WorkspaceRecipeDialog").then((m) => ({
     default: m.WorkspaceRecipeDialog,
@@ -259,6 +265,7 @@ function LazyOverlays() {
   const reviewOpen = useUiStore((s) => s.reviewTarget !== null);
   const shortcutsOpen = useUiStore((s) => s.shortcutsOpen);
   const timelineSessionId = useUiStore((s) => s.timelineSessionId);
+  const historySessionId = useUiStore((s) => s.historySessionId);
   const recipeWorkspaceId = useUiStore((s) => s.recipeWorkspaceId);
   const setRecipeWorkspaceId = useUiStore((s) => s.setRecipeWorkspaceId);
   return (
@@ -270,6 +277,7 @@ function LazyOverlays() {
       {lazyGitOpen && <WorkspaceLazyGit />}
       {shortcutsOpen && <ShortcutsHelp />}
       {timelineSessionId && <AcpTimeline sessionId={timelineSessionId} />}
+      {historySessionId && <AcpHistory sessionId={historySessionId} />}
       {recipeWorkspaceId && (
         <WorkspaceRecipeDialog
           workspaceId={recipeWorkspaceId}

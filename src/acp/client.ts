@@ -5,6 +5,7 @@ import {
 import { decodeElicitationComplete } from "./elicitation.ts";
 import { ElicitationRequests, type ElicitationHandler } from "./elicitationRequests.ts";
 import type { AcpMcpServer } from "./mcp.ts";
+import { decodeSessionListResult } from "./sessionList.ts";
 import type { RpcId } from "./decode.ts";
 import type {
   ContentBlock, PermissionOutcome, PermissionRequest, SessionUpdate,
@@ -103,6 +104,11 @@ export class AcpClient {
   ) {
     const result = await this.request(method, { sessionId, cwd, mcpServers }, decodeReconnectResult);
     return { ...result, sessionId };
+  }
+
+  /** 只能在 agent 宣告 sessionCapabilities.list 時呼叫。cursor 原樣送回。 */
+  listSessions(params: { cwd?: string; cursor?: string }) {
+    return this.request("session/list", params, decodeSessionListResult, CONFIG_TIMEOUT_MS);
   }
 
   prompt(sessionId: string, blocks: readonly ContentBlock[]) {

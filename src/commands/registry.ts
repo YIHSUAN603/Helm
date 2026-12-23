@@ -276,6 +276,18 @@ function staticCommands(): Command[] {
       },
     },
     {
+      // agent 不支援或尚未啟動時照樣開啟：由對話框說明原因（面板會直接隱藏停用的命令）。
+      id: "acp:history",
+      title: t("command.acpHistory"),
+      category: t("category.session"),
+      keywords: "acp history conversations resume load continue previous 歷史 對話 接續 繼續",
+      enabled: () => activeAcpId() !== null,
+      run: () => {
+        const id = activeAcpId();
+        if (id) useUiStore.getState().setHistorySessionId(id);
+      },
+    },
+    {
       // 只有命令面板入口，沒有快捷鍵，也不開放給 helm-ctl：agent 不能透過 Helm 讓自己免審批。
       id: "acp:toggle-auto-approve",
       title: t("command.toggleAcpAutoApprove"),

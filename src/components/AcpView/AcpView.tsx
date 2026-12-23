@@ -22,7 +22,7 @@ import { onAcpDrop } from "../../acp/dropBus";
 import { attachmentNames, imageBlock, imageLimitError, MAX_IMAGES, promptTooLarge } from "../../acp/images";
 import { AcpImageView } from "./AcpImageView";
 import { useImageAttachments } from "./useImageAttachments";
-import { contextLeftPercent } from "../../acp/transcript";
+import { contextLeftPercent, TRANSCRIPT_ENTRY_CAP } from "../../acp/transcript";
 import type { AvailableCommand, ConfigOption, ContentBlock } from "../../acp/types";
 import { getProfile, listLaunchers } from "../../agents/registry";
 import { focusActiveTerminal, handleDismissKey } from "../../focus/focusUtils";
@@ -844,6 +844,14 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
           })}>
           {t("acp.tokensPerSecond", { value: formatTokensPerSecond(tps) })}
         </span>}
+        <button type="button" className="acp-header-toggle acp-history-open" aria-haspopup="dialog" aria-label={t("acp.historyLabel")}
+          aria-disabled={!(view.phase === "ready" && view.sessionHistory) || undefined}
+          title={t(view.phase !== "ready" ? "acp.historyNotReady" : view.sessionHistory ? "acp.historyOpen" : "acp.historyUnsupported")}
+          onClick={() => {
+            if (view.phase === "ready" && view.sessionHistory) useUiStore.getState().setHistorySessionId(id);
+          }}>
+          <span aria-hidden="true">↺</span><span className="acp-history-label">{t("acp.historyLabel")}</span>
+        </button>
         <button type="button" className="acp-header-toggle" aria-pressed={showThoughts}
           title={t(showThoughts ? "acp.thoughtsHide" : "acp.thoughtsShow")}
           onClick={() => setShowThoughts(!showThoughts)}>
@@ -882,13 +890,17 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
               if (event.target instanceof Element && event.target.closest("summary")) stickToBottom.current = false;
             }}>
             <div className="acp-entries" ref={history}>
+              {view.replayGap && <div className="acp-entry acp-replay-gap" role="note">
+                {t("acp.replayGap." + view.replayGap, { limit: TRANSCRIPT_ENTRY_CAP })}
+              </div>}
               <TranscriptEntries entries={entries} agentName={agentName} sessionId={id}
                 showThoughts={showThoughts} permissionToolCallId={permission?.toolCallId} busy={view.busy} />
               {view.notices.map((entry, index) => <div className="acp-entry acp-notice" key={index}>
                 <strong role={entry.key === "acp.startError" ? "alert" : undefined}>
                   {entry.hint === "acp.hintInstall" ? t("acp.adapterMissing", { command }) :
                     entry.hint === "acp.hintAuth" ? t("acp.authRequired") :
-                      entry.key === "acp.startError" && view.startupFailure?.kind === "timeout" ? t("acp.startTimeout") : t(entry.key)}
+                      entry.key === "acp.startError" && view.startupFailure?.kind === "timeout" ? t("acp.startTimeout") :
+                        entry.key === "acp.startError" && view.startupFailure?.kind === "historyMissing" ? t("acp.historyMissing") : t(entry.key)}
                 </strong>
                 {entry.hint === "acp.hintInstall" && <AdapterSetup command={command} guide={currentLauncher?.acp?.install} />}
                 {entry.hint === "acp.hintAuth" && <div className="acp-setup">
