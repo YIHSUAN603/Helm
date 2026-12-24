@@ -582,6 +582,8 @@ export const en: Record<string, string> = {
   "sidebar.deleteArchived": "Delete permanently",
   "sidebar.confirmDeleteArchived": "Delete permanently?",
   "sidebar.archivedAt": "Archived {time}",
+  "sidebar.resizeSpaces": "Resize the Space list (drag, or press ↑/↓; double-click for automatic)",
+  "sidebar.stateElapsed": "{state} for {time}",
   "sidebar.filter": "Filter terminals",
   "sidebar.filter.all": "All",
   "sidebar.filter.workspace": "This Space",

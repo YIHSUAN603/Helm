@@ -577,6 +577,8 @@ export const zhTW: Record<string, string> = {
   "sidebar.deleteArchived": "永久刪除",
   "sidebar.confirmDeleteArchived": "永久刪除？",
   "sidebar.archivedAt": "封存於 {time}",
+  "sidebar.resizeSpaces": "調整 Space 清單高度（拖曳，或按 ↑／↓；雙擊恢復自動）",
+  "sidebar.stateElapsed": "{state}，已 {time}",
   "sidebar.filter": "篩選終端",
   "sidebar.filter.all": "全部",
   "sidebar.filter.workspace": "目前 Space",
