@@ -139,7 +139,7 @@ interface SettingsState {
   // 側欄寬度（px）。agent 自動標題動輒 40 字元，預設 220px 只放得下一半，
   // 所以寬度是使用者偏好而非固定版面常數。
   sidebarWidth: number;
-  /** 側欄 Space 清單的高度（px）；null = 依內容自動調整。 */
+  /** 側欄 Space 清單的高度（px）；null = 自動（側欄的 40%、最多 220px，不隨內容變動）。 */
   spaceNavHeight: number | null;
   defaultShell: string;
   defaultCwd: string;

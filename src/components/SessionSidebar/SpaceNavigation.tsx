@@ -227,7 +227,6 @@ export function SpaceNavigation({
       ref={root}
       className="space-navigation"
       aria-label={t("sidebar.spaces")}
-      data-fixed={height !== null || undefined}
       style={height === null ? undefined : { height }}
       onBlur={(event) => {
         if (event.currentTarget.contains(event.relatedTarget)) return;

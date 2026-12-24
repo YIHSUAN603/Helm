@@ -245,12 +245,51 @@ def check_auto_minimum(page) -> None:
     page.wait_for_timeout(200)
 
 
+def check_stable_height(page) -> None:
+    """新增 Space、等待列出現或消失時，Space 清單與終端清單的位置都不變。"""
+    set_state = """async args => {
+      const { useSessionStore } = await import('/src/store/sessions.ts');
+      const s = useSessionStore.getState();
+      s.setAgentState(s.sessions[0].id, ...args);
+    }"""
+    prompts = page.locator(".space-navigation-session")
+    boxes = lambda: [page.locator(s).bounding_box() for s in
+                     (".space-navigation", ".workspace-head", ".session-list")]
+    for fixed in (False, True):
+        if fixed:
+            page.locator(".space-divider").focus()
+            page.keyboard.press("ArrowUp")
+        before = boxes()
+        page.evaluate(set_state, ["waiting", "npm install", "approval"])
+        expect(prompts).to_have_count(1)
+        assert boxes() == before, ("waiting", fixed, before, boxes())
+        page.evaluate(set_state, ["thinking"])
+        expect(prompts).to_have_count(0)
+        assert boxes() == before, ("answered", fixed, before, boxes())
+        count = page.locator(".space-navigation-space").count()
+        page.evaluate(ADD_SPACES, 3)
+        expect(page.locator(".space-navigation-space")).to_have_count(count + 3)
+        assert boxes() == before, ("added", fixed, before, boxes())
+        # 介面實際走的路徑：切到新 Space 並進入改名。下方標題的內容會換，只看清單本身。
+        page.evaluate("""async () => {
+          const { newEmptyWorkspace } = await import('/src/commands/actions.ts');
+          const { useUiStore } = await import('/src/store/ui.ts');
+          useUiStore.getState().setRenamingWorkspaceId(newEmptyWorkspace());
+        }""")
+        expect(page.locator(".workspace-rename-input")).to_be_focused()
+        page.keyboard.press("Escape")
+        assert boxes()[0] == before[0], ("created", fixed, before, boxes())
+        page.locator(".space-navigation-space").first.click()
+    page.locator(".space-divider").dblclick()
+    assert stored(page) is None
+
+
 def check_fixed_height_drag(page) -> None:
     """固定高度下仍能拖曳排序 Space。"""
     nav, rows = page.locator(".space-navigation"), page.locator(".space-navigation-space")
     page.locator(".space-divider").focus()
     page.keyboard.press("ArrowUp")
-    expect(nav).to_have_attribute("data-fixed", "true")
+    assert stored(page) is not None
     nav.evaluate("e => { e.scrollTop = 0; }")
     titles = lambda: rows.evaluate_all("els => els.map(e => e.title)")
     before = titles()
@@ -348,6 +387,8 @@ def main() -> int:
             check_single_space(page)
             check_delete_to_one(page)
             check_current_space_filter(page)
+            page.evaluate(ADD_SPACES, 1)
+            check_stable_height(page)
             page.evaluate(ADD_SPACES, 20)
             check_auto_minimum(page)
             check_fixed_height_drag(page)
