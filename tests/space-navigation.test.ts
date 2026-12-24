@@ -39,9 +39,9 @@ check("waiting sessions sit directly beneath their Space; stale exited prompts a
   rows.map((row) => row.key),
   ["space:empty", "space:build", "space:api", "session:permission", "session:question",
     "space:review", "space:web", "session:input", "space:finished"]);
-check("thinking and tool count as running; error and unseen done survive",
+check("thinking and tool count as running; errors and unseen done are counted",
   spaces.map(({ busy, error, done }) => [busy, error, done]),
-  [[0, false, false], [2, true, false], [1, false, false], [0, false, true], [0, false, false], [0, false, false]]);
+  [[0, 0, 0], [2, 1, 0], [1, 0, 0], [0, 0, 1], [0, 0, 0], [0, 0, 0]]);
 check("adjacent Space follows list order", adjacentSpace(orderedIds, "api"), "review");
 check("last Space falls back to previous", adjacentSpace(orderedIds, "finished"), "web");
 

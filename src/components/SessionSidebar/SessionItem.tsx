@@ -29,6 +29,17 @@ import { resolveSidebarShortcut } from "./sidebarKeymap";
 
 const SESSION_ROW_SELECTOR = ".session-item";
 
+function PinIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M9.8 1.5a.75.75 0 0 1 1.06 0l3.64 3.64a.75.75 0 0 1-.22 1.21l-2.2.98-2.1 2.1.4 2.83a.75.75 0 0 1-1.27.64L6.9 10.7 3.28 14.3a.75.75 0 1 1-1.06-1.06L5.84 9.6 3.65 7.4a.75.75 0 0 1 .64-1.27l2.83.4 2.1-2.1.98-2.2a.75.75 0 0 1 .17-.25Z"
+      />
+    </svg>
+  );
+}
+
 interface SessionItemProps {
   session: SidebarSession;
   clusterPos: SplitClusterInfo["position"];
@@ -263,17 +274,21 @@ export const SessionItem = memo(function SessionItem({
            and the clipped part is the informative half) and the rename hint
            live in the hover card, SessionPeek. */
         <>
-          {isAcp && <AgentMark agentId={s.acpAgentId} />}
-          <span className="session-name">{s.title}</span>
-          {isAcp && (
-            <span className="sidebar-mode" data-alert={approvalRequired || undefined}>
-              {acpStatus}
-            </span>
-          )}
+          {/* 操作按鈕疊在這一塊上面，樣式以遮罩讓右側淡出，標題寬度不變。 */}
+          <span className="session-label">
+            {isAcp && <AgentMark agentId={s.acpAgentId} />}
+            <span className="session-name">{s.title}</span>
+            {isAcp && (
+              <span className="sidebar-mode" data-alert={approvalRequired || undefined}>
+                {acpStatus}
+              </span>
+            )}
+            {pinned && <span className="session-pin-mark"><PinIcon /></span>}
+          </span>
         </>
       )}
       {!confirming && !renaming && (
-        <>
+        <span className="session-actions">
           <button
             className="icon-btn session-pin"
             title={t(pinned ? "sidebar.unpin" : "sidebar.pin")}
@@ -287,12 +302,7 @@ export const SessionItem = memo(function SessionItem({
               togglePin(row);
             }}
           >
-            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M9.8 1.5a.75.75 0 0 1 1.06 0l3.64 3.64a.75.75 0 0 1-.22 1.21l-2.2.98-2.1 2.1.4 2.83a.75.75 0 0 1-1.27.64L6.9 10.7 3.28 14.3a.75.75 0 1 1-1.06-1.06L5.84 9.6 3.65 7.4a.75.75 0 0 1 .64-1.27l2.83.4 2.1-2.1.98-2.2a.75.75 0 0 1 .17-.25Z"
-              />
-            </svg>
+            <PinIcon />
           </button>
           <button
             className="icon-btn session-archive"
@@ -311,21 +321,19 @@ export const SessionItem = memo(function SessionItem({
               />
             </svg>
           </button>
-        </>
-      )}
-      {!confirming && (
-        <button
-          className="icon-btn close"
-          title={t("sidebar.close")}
-          tabIndex={-1}
-          onClick={(e) => {
-            e.stopPropagation();
-            requestClose();
-            e.currentTarget.closest<HTMLElement>(".session-item")?.focus();
-          }}
-        >
-          ×
-        </button>
+          <button
+            className="icon-btn close"
+            title={t("sidebar.close")}
+            tabIndex={-1}
+            onClick={(e) => {
+              e.stopPropagation();
+              requestClose();
+              e.currentTarget.closest<HTMLElement>(".session-item")?.focus();
+            }}
+          >
+            ×
+          </button>
+        </span>
       )}
     </div>
   );

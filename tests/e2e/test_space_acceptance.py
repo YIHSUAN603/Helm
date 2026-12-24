@@ -77,11 +77,88 @@ def check_replaced_prompt_scrolls(browser) -> None:
     context.close()
 
 
+def check_badges_and_row_actions(browser) -> None:
+    """180px：三種徽章同時出現仍是一行；列上按鈕真的點得到；英文篩選不截斷。"""
+    context, page = fresh_page(browser, width=800, height=600)
+    boot(page)
+    ids = page.evaluate("""async () => {
+      const { useSessionStore } = await import('/src/store/sessions.ts');
+      const { useWorkspaceStore } = await import('/src/store/workspaces.ts');
+      const { useSettingsStore } = await import('/src/store/settings.ts');
+      useSettingsStore.getState().setSidebarWidth(180);
+      const ws = useWorkspaceStore.getState();
+      const busy = ws.createWorkspace();
+      ws.renameWorkspace(busy, 'A very long Space name that must be clipped');
+      const s = useSessionStore.getState();
+      const add = (space, state) => {
+        const id = s.createSession(undefined, space, undefined, undefined, { activate: false });
+        s.setDetectedAgent(id, 'claude-code', 'Claude Code');
+        s.setAgentState(id, 'thinking');
+        if (state) s.setAgentState(id, state);
+        return id;
+      };
+      add(busy); add(busy, 'error'); add(busy, 'done');
+      const row = s.createSession(undefined, ws.workspaces[0].id, undefined, undefined, { activate: false });
+      return { row };
+    }""")
+    spaces = page.locator(".space-navigation-space")
+    for name in ("1 執行中", "1 錯誤", "1 待檢視"):
+        expect(spaces.last.get_by_role("img", name=name)).to_be_visible()
+    heights = spaces.evaluate_all("els => els.map(e => e.offsetHeight)")
+    assert len(set(heights)) == 1, ("Space rows must stay one line", heights)
+    fits = spaces.last.evaluate("e => e.scrollWidth <= e.clientWidth")
+    assert fits, "badges overflow the Space row"
+    expect(spaces.last.locator(".busy .status-dot")).to_have_css("animation-name", "none")
+
+    row = page.locator(f'.session-item[data-session-id="{ids["row"]}"]')
+    row.hover()
+    row.locator(".session-pin").click()
+    expect(row).to_have_attribute("data-pinned", "true")
+    page.mouse.move(600, 300)
+    expect(row.locator(".session-pin-mark")).to_be_visible()
+
+    # ACP 等待核准：滑過時狀態文字要留著，而且不與按鈕重疊。
+    # 瀏覽器模式沒有轉接器，等啟動失敗的收尾（會清掉提示）做完再設定狀態。
+    acp_id = page.evaluate("""async () => {
+      const { useSessionStore } = await import('/src/store/sessions.ts');
+      return useSessionStore.getState().createSession(
+        { label: 'Claude Code', command: '', profileId: 'claude-code', acp: { command: 'x', args: [] } });
+    }""")
+    page.wait_for_timeout(800)
+    page.evaluate("""async id => {
+      const { useSessionStore } = await import('/src/store/sessions.ts');
+      useSessionStore.getState().setAgentState(id, 'waiting', 'run it', 'approval');
+    }""", acp_id)
+    acp_row = page.locator(f'.session-item[data-session-id="{acp_id}"]')
+    alert = acp_row.locator(".sidebar-mode[data-alert]")
+    expect(alert).to_be_visible()
+    acp_row.hover()
+    expect(acp_row.locator(".session-label")).to_have_css("mask-image", "none")
+    text, actions = alert.bounding_box(), acp_row.locator(".session-actions").bounding_box()
+    assert text["x"] + text["width"] <= actions["x"] + 1, ("approval text under the buttons", text, actions)
+
+    row.hover()
+    row.locator(".close").click()
+    row.locator(".confirm-yes").click()
+    expect(row).to_have_count(0)
+
+    page.evaluate("""async () => {
+      const { useLanguageStore } = await import('/src/store/language.ts');
+      useLanguageStore.getState().setName('en');
+    }""")
+    expect(page.locator('[data-filter="all"]')).to_have_text("All")
+    clipped = page.eval_on_selector_all(
+        ".sidebar-filter-option", "els => els.filter(e => e.scrollWidth > e.clientWidth).map(e => e.textContent)")
+    assert clipped == [], ("English filter labels clipped at 180px", clipped)
+    context.close()
+
+
 def main() -> int:
     with dev_server(), sync_playwright() as p:
         browser = p.chromium.launch()
         check_cold_start_recipe(browser)
         check_replaced_prompt_scrolls(browser)
+        check_badges_and_row_actions(browser)
         context, page = fresh_page(browser, width=800, height=600)
 
         def mock_ipc(module: str, source: str) -> None:
@@ -184,7 +261,28 @@ def main() -> int:
           useSessionStore.getState().setAgentState(id, 'thinking');
         }""", arg=ids["waiting"])
         expect(waiting_row).to_have_count(0)
-        expect(api).to_contain_text("2 執行中")
+        expect(api.get_by_role("img", name="2 執行中")).to_be_visible()
+        # 狀態徽章不可讓 Space 列換行：有無徽章、180px 寬都是同一個高度。
+        heights = page.eval_on_selector_all(
+            ".space-navigation-space", "els => els.map(e => e.offsetHeight)")
+        assert len(set(heights)) == 1, ("Space rows must stay one line", heights)
+
+        # 操作按鈕只在滑過／聚焦時出現，而且不改變標題寬度；點擊範圍至少 24px。
+        row = page.locator(".session-list .session-item.active")
+        page.mouse.move(600, 300)
+        expect(row.locator(".session-actions")).to_have_css("opacity", "0")
+        width = row.locator(".session-name").evaluate("e => e.clientWidth")
+        row.hover()
+        expect(row.locator(".session-actions")).to_have_css("opacity", "1")
+        assert row.locator(".session-name").evaluate("e => e.clientWidth") == width
+        page.mouse.move(600, 300)
+        small = page.eval_on_selector_all(
+            ".session-actions button, .sidebar-filter button, .sidebar-header button, .workspace-head button",
+            "els => els.map(e => [e.className, e.offsetWidth, e.offsetHeight]).filter(([, w, h]) => w < 24 || h < 24)")
+        assert small == [], ("sidebar targets under 24px", small)
+        clipped = page.eval_on_selector_all(
+            ".sidebar-filter-option", "els => els.filter(e => e.scrollWidth > e.clientWidth).map(e => e.textContent)")
+        assert clipped == [], ("filter labels clipped at 180px", clipped)
         expect(api).to_be_focused()
 
         trigger = page.get_by_role("button", name="新增 Space")

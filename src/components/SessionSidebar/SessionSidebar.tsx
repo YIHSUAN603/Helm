@@ -160,6 +160,7 @@ function SessionSidebarBody() {
               className="sidebar-filter-option"
               data-filter={option}
               aria-pressed={filter === option}
+              title={t(`sidebar.filter.${option}`)}
               onClick={() => setFilter(option)}
             >
               {t(`sidebar.filter.${option}`)}

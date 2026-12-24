@@ -7,8 +7,9 @@ export interface SpaceActivity {
   name: string;
   waiting: SidebarSession[];
   busy: number;
-  error: boolean;
-  done: boolean;
+  error: number;
+  /** 還沒看過的完成。 */
+  done: number;
 }
 
 export type SpaceRow =
@@ -30,23 +31,23 @@ export function spaceNavigationLayout(
       name: workspace.name,
       waiting: [],
       busy: 0,
-      error: false,
-      done: false,
+      error: 0,
+      done: 0,
     };
     for (const session of sessions) {
       if (session.status === "exited") continue;
       switch (fleetStateOfSession(session)) {
         case "waiting": space.waiting.push(session); break;
         case "busy": space.busy++; break;
-        case "error": space.error = true; break;
-        case "done": space.done = true; break;
+        case "error": space.error++; break;
+        case "done": space.done++; break;
       }
     }
     return space;
   });
 
   const spaces = attentionOnly
-    ? allSpaces.filter((space) => space.waiting.length > 0 || space.error || space.done)
+    ? allSpaces.filter((space) => space.waiting.length > 0 || space.error > 0 || space.done > 0)
     : allSpaces;
 
   const rows: SpaceRow[] = spaces.flatMap((space): SpaceRow[] => [

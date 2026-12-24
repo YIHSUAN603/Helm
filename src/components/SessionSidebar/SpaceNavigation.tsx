@@ -159,12 +159,21 @@ export function SpaceNavigation({
     requestAnimationFrame(() => button.scrollIntoView({ block: "nearest" }));
   };
 
-  const alerts = (error: boolean, done: boolean) => (error || done) && (
-    <span className="space-navigation-alerts">
-      {error && <span className="space-navigation-status error">{t("sidebar.state.error")}</span>}
-      {done && <span className="space-navigation-status done">{t("sidebar.spaceDone")}</span>}
-    </span>
-  );
+  // 等待數不放徽章：等待中的 session 已逐列列在這個 Space 底下。
+  const badges = (space: SpaceActivity) => ([
+    ["busy", "agent-thinking", space.busy, "toolbar.fleetBusy"],
+    ["error", "agent-error", space.error, "toolbar.fleetError"],
+    ["done", "agent-done", space.done, "toolbar.fleetDone"],
+  ] as const).map(([kind, dot, count, key]) => {
+    if (count === 0) return null;
+    const label = t(key, { count });
+    return (
+      <span key={kind} className={`space-navigation-badge ${kind}`} role="img" aria-label={label} title={label}>
+        <span className={`status-dot ${dot}`} />
+        {count}
+      </span>
+    );
+  });
 
   if (!rows.length) return null;
 
@@ -193,15 +202,7 @@ export function SpaceNavigation({
       }}
     >
       <span className="space-navigation-name">{space.name}</span>
-      {space.waiting.length > 0 && (
-        <span className="space-navigation-status waiting">
-          {t("sidebar.spaceWaiting")} · {space.waiting.length}
-        </span>
-      )}
-      {space.busy > 0 && (
-        <span className="space-navigation-status busy">{t("toolbar.fleetBusy", { count: space.busy })}</span>
-      )}
-      {alerts(space.error, space.done)}
+      {badges(space)}
     </button>
   );
 

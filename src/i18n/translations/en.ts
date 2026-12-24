@@ -530,10 +530,8 @@ export const en: Record<string, string> = {
   "sidebar.spaces": "Spaces",
   "sidebar.shellCategory": "Shell",
   "sidebar.newEmptyProject": "New empty Space",
-  "sidebar.spaceWaiting": "Needs input",
   "sidebar.spaceReply": "Reply",
   "sidebar.spaceApproval": "Approval",
-  "sidebar.spaceDone": "To review",
   "sidebar.newWorkspace": "New Space",
   "sidebar.newSession": "+ Terminal",
   "sidebar.openProjectFolder": "Open project folder…",
@@ -587,7 +585,7 @@ export const en: Record<string, string> = {
   "sidebar.filter": "Filter terminals",
   "sidebar.filter.all": "All",
   "sidebar.filter.workspace": "This Space",
-  "sidebar.filter.attention": "Needs attention",
+  "sidebar.filter.attention": "Attention",
   "sidebar.filterEmpty": "Nothing needs attention",
 
   // Desktop notifications (titles by prompt kind)
