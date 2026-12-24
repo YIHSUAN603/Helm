@@ -251,7 +251,7 @@ acp?: {
 | `plan.entries` | `tasks` |
 | `session_info_update` 的標題 | `setTitle`（受 `titleLocked` 約束，同 OSC 標題） |
 
-帳號層級的方案用量（statusline 的 `rate_limits`）ACP 沒有對應，ACP session 不更新 `accountPlanUsage`。
+帳號層級的方案用量來自 ACP unstable 的 `quota/status` 與 `quota/status_update`（`src/acp/quota.ts`）：agent 宣告 `agentCapabilities.quota` 時，Helm 在 session 就緒後查詢一次，之後由 agent 在回合中推送完整快照。只取方案池的 5 小時與每週視窗（Claude 是 `plan` 池的 `five_hour`／`seven_day`，Codex 是 `codex` 池中 `window` 為 `PT5H`／`P7D` 的項目）。`claude-code` 的 session 更新 `accountPlanUsage`（與 statusline 的 `rate_limits` 共用，後到的覆蓋先到的）；快照沒有方案額度時保留上一次的值。`codex` 的 session 更新 `codexPlanUsage`，與工具列每 30 秒讀取的本機 rollout 共用；兩者依 `observedAt` 比新舊，較舊的不寫入，因為額度用盡後 rollout 不再更新，舊值不能蓋掉 ACP 回報的現況。
 
 ### 5.5 對話視圖 `AcpView`
 

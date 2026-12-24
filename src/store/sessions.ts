@@ -128,6 +128,10 @@ interface SessionState {
   // 方案速率限制剩餘（Claude Code Pro/Max，來自 statusline rate_limits）。
   // 帳號級、跨 session 同一份，故存全 app 最新值而非掛在個別 session 上。
   accountPlanUsage?: PlanUsage;
+  /** Codex 帳號的方案額度：Toolbar 輪詢的本機 rollout，或 Codex ACP 窗格的額度回報。 */
+  codexPlanUsage?: PlanUsage;
+  /** 比現值舊的資料不寫入（依 observedAt，沒有就視為最舊）。 */
+  setCodexPlanUsage: (usage: PlanUsage) => void;
   /** `startup` carries what the workspace recipe contributes (env, and the
    *  fallback command used only when no launcher was chosen). Grouped rather
    *  than appended as more positional params — callers already pass three. */
@@ -826,6 +830,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       activeId: validEmptyWorkspace ? null : (activeId ?? sessions[0]?.id ?? null),
       emptyWorkspaceId: validEmptyWorkspace ? emptyWorkspaceId : null,
     });
+  },
+
+  setCodexPlanUsage: (usage) => {
+    if ((usage.observedAt ?? 0) >= (get().codexPlanUsage?.observedAt ?? 0)) set({ codexPlanUsage: usage });
   },
 
   setUsage: (id, usage) => {

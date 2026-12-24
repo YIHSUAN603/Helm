@@ -169,6 +169,8 @@ export interface InitializeResult {
     promptCapabilities?: { image?: boolean; audio?: boolean; embeddedContext?: boolean };
     sessionCapabilities?: { list?: object; resume?: object; close?: object; fork?: object };
     mcpCapabilities?: { http?: boolean; sse?: boolean };
+    /** 支援 `quota/status` 與 `quota/status_update`（unstable）。 */
+    quota?: object;
   };
   agentInfo?: { name: string; version: string; title?: string };
   authMethods: AgentAuthMethod[];

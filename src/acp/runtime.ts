@@ -182,6 +182,7 @@ interface Controller {
   embeddedContext?: boolean;
   imagePrompt?: boolean;
   sessionHistory?: boolean;
+  quotaStatus?: boolean;
   /** 本輪被要求取消（cancelAcpTurn 設定、prompt-sent 重設）：有些 adapter 取消後仍回 end_turn。 */
   cancelRequested?: boolean;
   elicitations: ElicitationQueue;
@@ -656,6 +657,8 @@ async function launch(controller: Controller): Promise<void> {
     for (const { sessionId, update } of early) if (update.sessionUpdate === "notice") receiveUpdate(controller, sessionId, update);
     controller.elicitations.keepSession(result.sessionId);
     persistConversation(controller);
+    // 轉接器要有 session 才查得到額度，而且第一次推送要等回合開始，所以就緒後先查一次。
+    if (controller.quotaStatus) controller.client.requestQuotaStatus();
     const model = modelOption(transcript.configOptions);
     if (model) recordRecentModel(controller.key, model.currentValue);
   } catch (error) {
@@ -675,6 +678,7 @@ async function setupSession(controller: Controller, session: Session, cwd: strin
   controller.embeddedContext = agentCapabilities.promptCapabilities?.embeddedContext === true;
   controller.imagePrompt = agentCapabilities.promptCapabilities?.image === true;
   controller.sessionHistory = supportsSessionHistory(agentCapabilities);
+  controller.quotaStatus = agentCapabilities.quota !== undefined;
   if (controller.loginMethodId) {
     controller.loginInProgress = true;
     if (authMethods.some(({ id }) => id === controller.loginMethodId)) {
@@ -798,6 +802,14 @@ function startController(
       onPermissionRequest: (request, context) => requestPermission(controller, request, context),
       onElicitation: (request, signal) => requestElicitation(controller, request, signal),
       onElicitationComplete: (elicitationId) => controller.elicitations.complete(elicitationId),
+      onPlanUsage(planUsage) {
+        // Claude 與 Codex 是不同帳號的額度，各自存放；其他 agent 沒有對應的顯示位置。
+        const store = useSessionStore.getState();
+        if (controllers.get(id) !== controller || controller.closing) return;
+        const agentId = store.sessions.find((item) => item.id === id)?.agentId;
+        if (agentId === "claude-code") store.setUsage(id, { planUsage });
+        else if (agentId === "codex") store.setCodexPlanUsage({ ...planUsage, observedAt: Date.now() });
+      },
       onProtocolError: (detail) => notice(controller, { key: "acp.protocolError", detail }),
     },
   );

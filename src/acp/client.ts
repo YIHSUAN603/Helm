@@ -5,8 +5,10 @@ import {
 import { decodeCancelledRequestId, decodeElicitationComplete } from "./elicitation.ts";
 import { ElicitationRequests, type ElicitationHandler } from "./elicitationRequests.ts";
 import type { AcpMcpServer } from "./mcp.ts";
+import { decodeQuotaStatus } from "./quota.ts";
 import { decodeSessionListResult } from "./sessionList.ts";
 import type { RpcId } from "./decode.ts";
+import type { PlanUsage } from "../agents/hookEvents.ts";
 import type {
   ContentBlock, PermissionOutcome, PermissionRequest, SessionUpdate,
 } from "./types.ts";
@@ -16,6 +18,8 @@ interface Handlers {
   onPermissionRequest(request: PermissionRequest, context: PermissionContext): Promise<PermissionOutcome>;
   onElicitation?: ElicitationHandler;
   onElicitationComplete?(elicitationId: string): void;
+  /** 帳號的方案額度（`quota/status` 的回應或 `quota/status_update` 推送）。 */
+  onPlanUsage?(usage: PlanUsage): void;
   onProtocolError?(reason: string): void;
 }
 
@@ -121,6 +125,16 @@ export class AcpClient {
     return this.request("session/list", params, decodeSessionListResult, CONFIG_TIMEOUT_MS);
   }
 
+  /**
+   * 只能在 agent 宣告 quota 能力時呼叫；結果交給 onPlanUsage，之後的變化由 agent 推送。
+   * 額度只供顯示，查詢失敗就等下一次推送。
+   */
+  requestQuotaStatus(): void {
+    this.request("quota/status", {}, (value) => ({ usage: decodeQuotaStatus(value) }), CONFIG_TIMEOUT_MS)
+      .then(({ usage }) => { if (usage && !this.disposed) this.handlers.onPlanUsage?.(usage); })
+      .catch(() => {});
+  }
+
   prompt(sessionId: string, blocks: readonly ContentBlock[]) {
     return this.request("session/prompt", { sessionId, prompt: blocks }, decodePromptResult);
   }
@@ -186,6 +200,11 @@ export class AcpClient {
         if (message.method === "$/cancel_request") {
           this.elicitations.cancelRequest(message.params);
           this.cancelPermission(message.params);
+          return;
+        }
+        if (message.method === "quota/status_update") {
+          const usage = decodeQuotaStatus(message.params);
+          if (usage) this.handlers.onPlanUsage?.(usage);
           return;
         }
         if (message.method !== "session/update") return;

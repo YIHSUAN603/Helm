@@ -31,6 +31,8 @@ export type AgentEvent =
 
 /** 方案速率限制剩餘（Claude Code Pro/Max，來自 statusline rate_limits；帳號級、跨 session）。 */
 export interface PlanUsage {
+  /** 這筆資料的時間（毫秒）；只有來源不只一個的 Codex 額度需要，用來比新舊。 */
+  observedAt?: number;
   fiveHourLeftPercent?: number; // 100 - five_hour.used_percentage
   sevenDayLeftPercent?: number; // 100 - seven_day.used_percentage
   fiveHourResetsAt?: number; // unix seconds
