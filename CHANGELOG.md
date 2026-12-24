@@ -4,6 +4,28 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.29.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.1) - 2026-12-24
+
+### Added
+
+- ACP panes show a worker strip above the composer with running subagents and the sessions started from that pane with `helm-ctl`, including which ones are waiting.
+- Recall earlier prompts in the ACP composer with `↑` / `↓`. Cancelling a turn puts your prompt back if the composer is empty.
+- ACP agents that support it can suggest your next prompt. Press `Tab` or `→` to fill it in; it is never sent automatically. On by default, uses one extra model request per turn, and can be turned off in Settings.
+- Reorder Spaces by dragging, or with `Shift+↑` / `Shift+↓`.
+- Any Space can be deleted, including the default one, as long as one remains.
+
+### Changed
+
+- Spaces keep a fixed order instead of being grouped by agent state. Each row shows its own state.
+- Claude subagents in ACP panes appear in the worker strip and inside their tool call instead of as separate cards.
+- The terminal Helm opens on a fresh start no longer runs the Space's startup command. Its folder and environment variables still apply.
+
+### Fixed
+
+- ACP conversations keep following new output while the agent streams, and stop only when you scroll up.
+- Dragging a terminal outside the list no longer changes its order after the list has been scrolled.
+- The first click after a cancelled drag is no longer ignored.
+
 ## [0.29.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.0) - 2026-12-23
 
 ### Added
