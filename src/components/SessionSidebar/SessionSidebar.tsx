@@ -1,11 +1,10 @@
-import { useMemo, useRef, type KeyboardEvent } from "react";
+import { useCallback, useMemo, useRef, type KeyboardEvent } from "react";
 import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
 import { projectSidebarSessions } from "../../store/sidebarProjection";
 import { useWorkspaceStore } from "../../store/workspaces";
 import { groupSessions } from "../../store/workspaceGroups";
 import {
-  filterSections,
-  needsAttention,
+  attentionSections,
   sessionListSections,
   SESSION_FILTERS,
 } from "../../store/sessionListSections";
@@ -17,6 +16,7 @@ import { handleListKey, hasNonShiftModifier, listNavigationKey } from "../../foc
 import { activateSession, newEmptyWorkspace, openFolderSession, removeWorkspace } from "../../commands/actions";
 import { pickFolder } from "../../ipc/dialog";
 import { runCommand } from "../../commands/registry";
+import { AttentionList } from "./AttentionList";
 import { WorkspaceGroup } from "./WorkspaceGroup";
 import { CurrentSpaceHeader } from "./CurrentSpaceHeader";
 import { SpaceAddMenu } from "./SpaceAddMenu";
@@ -72,16 +72,22 @@ function SessionSidebarBody() {
     return groupSessions(workspaces, sessions);
   }, [workspaces, sessions]);
   const selected = groups.find((group) => group.workspace.id === selectedId) ?? groups[0];
-  // 篩選只影響「看得到哪些列」；排序與切換順序一律以完整的區段為準
+  const groupIdOf = useCallback((id: string) => findTreeBySession(trees, id), [trees]);
+  // 排序與切換順序一律以這份完整的區段為準，不受篩選影響
   // （sessionIdsInSidebarOrder 走同一個 sessionListSections）。
   const sections = useMemo(() => {
     if (!selected) return [];
-    const all = sessionListSections(selected.sessions, (id) => findTreeBySession(trees, id));
-    return filter === "attention" ? filterSections(all, needsAttention) : all;
-  }, [selected, trees, filter]);
-  const rows = useMemo(() => sections.flatMap((section) => section.rows), [sections]);
+    return sessionListSections(selected.sessions, groupIdOf);
+  }, [selected, groupIdOf]);
+  const attentionCount = useMemo(
+    () => attentionSections(groups, groupIdOf).reduce((n, section) => n + section.rows.length, 0),
+    [groups, groupIdOf],
+  );
+  // 「待處理」是跨 Space 的單一清單，取代 Space 導覽與目前 Space 的標題、清單。
+  const showAttention = filter === "attention";
+  const hasRows = showAttention || sections.length > 0;
   // 「只看目前 Space」收起 Space 導覽，只留目前 Space 的標題與清單。
-  const showNavigation = filter !== "workspace";
+  const showNavigation = filter === "all";
 
   const deleteSpace = (id: string) => {
     const neighbor = navigation.current?.adjacentSpace(id);
@@ -93,9 +99,14 @@ function SessionSidebarBody() {
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
         hasNonShiftModifier(event) || !(event.target instanceof HTMLElement)) return;
     const sidebar = event.currentTarget;
-    const sessionSelector = rows.length ? SESSION_ROW_SELECTOR : EMPTY_SPACE_SELECTOR;
+    const sessionSelector = hasRows ? SESSION_ROW_SELECTOR : EMPTY_SPACE_SELECTOR;
     const inSpaces = event.target.matches(SPACE_ROW_SELECTOR);
     const inSessions = event.target.matches(sessionSelector);
+    if (event.key === "Escape" && event.target.matches(".sidebar-filter-empty")) {
+      event.preventDefault();
+      focusActiveTerminal();
+      return;
+    }
     if (!inSpaces && !inSessions) return;
 
     const key = listNavigationKey(event.key);
@@ -111,7 +122,7 @@ function SessionSidebarBody() {
         event.preventDefault();
         entry.focus();
       }
-    } else if (!rows.length && inSessions && (event.key === "ArrowLeft" || event.key === "h")) {
+    } else if (!hasRows && inSessions && (event.key === "ArrowLeft" || event.key === "h")) {
       event.preventDefault();
       focusRegion("sidebar");
     } else if (event.key === "Escape") {
@@ -164,6 +175,9 @@ function SessionSidebarBody() {
               onClick={() => setFilter(option)}
             >
               {t(`sidebar.filter.${option}`)}
+              {option === "attention" && attentionCount > 0 && (
+                <>{" "}<span className="sidebar-filter-count">{attentionCount}</span></>
+              )}
             </button>
           ))}
         </div>
@@ -175,10 +189,9 @@ function SessionSidebarBody() {
             selectedId={selectedId}
             onSelect={selectWorkspace}
             onSelectSession={activateSession}
-            attentionOnly={filter === "attention"}
           />
         )}
-        {selected && (
+        {selected && !showAttention && (
           <CurrentSpaceHeader
             key={selected.workspace.id}
             workspace={selected.workspace}
@@ -188,21 +201,20 @@ function SessionSidebarBody() {
           />
         )}
         <div className="session-list" ref={listRef}>
-          {selected && (
+          {showAttention && (
+            <AttentionList groups={groups} groupIdOf={groupIdOf} activeId={activeId} listRef={listRef} />
+          )}
+          {selected && !showAttention && (
             <WorkspaceGroup
               key={selected.workspace.id}
               workspace={selected.workspace}
               sections={sections}
               activeId={activeId}
               listRef={listRef}
-              reorderable={filter !== "attention"}
               regionEntry={!showNavigation}
             />
           )}
-          {selected && filter === "attention" && rows.length === 0 && (
-            <p className="sidebar-filter-empty">{t("sidebar.filterEmpty")}</p>
-          )}
-          {selected && filter !== "attention" && <ArchivedSection workspaceId={selected.workspace.id} />}
+          {selected && !showAttention && <ArchivedSection workspaceId={selected.workspace.id} />}
         </div>
 
         <div className="sidebar-footer">

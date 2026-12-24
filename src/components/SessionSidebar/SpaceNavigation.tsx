@@ -48,8 +48,6 @@ interface SpaceNavigationProps {
   selectedId: string;
   onSelect: (id: string) => void;
   onSelectSession: (id: string) => void;
-  /** 側欄篩選「只看需要處理的」：只列有 waiting／error／未讀 done 的 Space。 */
-  attentionOnly?: boolean;
 }
 
 export function SpaceNavigation({
@@ -58,13 +56,12 @@ export function SpaceNavigation({
   selectedId,
   onSelect,
   onSelectSession,
-  attentionOnly = false,
 }: SpaceNavigationProps) {
   const t = useT();
   const root = useRef<HTMLElement>(null);
   const { spaces, rows, orderedIds } = useMemo(
-    () => spaceNavigationLayout(groups, attentionOnly),
-    [groups, attentionOnly],
+    () => spaceNavigationLayout(groups),
+    [groups],
   );
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const entry = rows.find((row) => row.key === focusKey) ?? rows[0];
@@ -85,15 +82,11 @@ export function SpaceNavigation({
   // 最後一次 over() 過的目標，所以 ref 不會是過期值。
   const clearDrag = useCallback(() => setDropIndex(undefined), []);
   const onDragOver = useCallback((clientY: number) => {
-    if (attentionOnly) {
-      clearDrag();
-      return;
-    }
     const blocks = root.current?.querySelectorAll(".space-block") ?? [];
     const index = blockInsertIndex(clientY, [...blocks].map((el) => el.getBoundingClientRect()));
     dropRef.current = index;
     setDropIndex(index);
-  }, [attentionOnly, clearDrag]);
+  }, []);
   const onDrop = useCallback((drag: ActiveDrag) => {
     const index = dropRef.current;
     const ids = orderRef.current;
@@ -146,7 +139,7 @@ export function SpaceNavigation({
   }, [rows]);
 
   const onSpaceKeyDown = (event: KeyboardEvent<HTMLButtonElement>, id: string) => {
-    if (attentionOnly || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const action = resolveSidebarShortcut(event);
     if (action !== "move-up" && action !== "move-down") return;
     event.preventDefault();
@@ -194,7 +187,7 @@ export function SpaceNavigation({
       className="space-navigation-button space-navigation-space"
       aria-current={space.id === selectedId ? "true" : undefined}
       title={space.name}
-      onPointerDown={(event) => { if (!attentionOnly) startDrag("space", space.id, null, event); }}
+      onPointerDown={(event) => startDrag("space", space.id, null, event)}
       onKeyDown={(event) => onSpaceKeyDown(event, space.id)}
       onClick={(event) => {
         event.currentTarget.focus();

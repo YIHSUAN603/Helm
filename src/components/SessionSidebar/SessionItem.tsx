@@ -50,7 +50,9 @@ interface SessionItemProps {
   regionEntry: boolean;
   /** 這一列在釘選區（分割群組整塊釘選時，未自行釘選的成員也算）。 */
   pinned: boolean;
-  /** 篩選掉部分列時為 false：拖曳與 Shift+↑/↓ 排序都停用。 */
+  /** 只有跨 Space 的待處理清單會給：列多一行，顯示所屬 Space 與提示。 */
+  spaceName?: string;
+  /** 待處理清單為 false（順序依狀態排，不是使用者排的）：拖曳與 Shift+↑/↓ 排序都停用。 */
   reorderable: boolean;
   listRef: React.RefObject<HTMLDivElement | null>;
 }
@@ -63,6 +65,7 @@ export const SessionItem = memo(function SessionItem({
   tabStop,
   regionEntry,
   pinned,
+  spaceName,
   reorderable,
   listRef,
 }: SessionItemProps) {
@@ -115,7 +118,9 @@ export const SessionItem = memo(function SessionItem({
       const items = listRef.current?.querySelectorAll<HTMLElement>(SESSION_ROW_SELECTOR) ?? [];
       const next = items[Math.min(index, items.length - 1)];
       if (next) next.focus();
-      else listRef.current?.closest(".sidebar")?.querySelector<HTMLElement>(".sidebar-session-create")?.focus();
+      else listRef.current?.closest(".sidebar")?.querySelector<HTMLElement>(
+        ".sidebar-session-create, .sidebar-filter-empty",
+      )?.focus();
     });
   };
 
@@ -194,6 +199,10 @@ export const SessionItem = memo(function SessionItem({
   };
 
   const cls = statusDotClass(s);
+  const waitingKind = s.agentState === "waiting"
+    ? t(s.pendingApproval ? "sidebar.spaceApproval" : "sidebar.spaceReply")
+    : undefined;
+  const prompt = waitingKind && (s.pendingApproval || s.promptText);
   return (
     <div
       className={`session-item ${isActive ? "active" : ""}`}
@@ -201,6 +210,7 @@ export const SessionItem = memo(function SessionItem({
       tabIndex={tabStop ? 0 : -1}
       data-region-entry={regionEntry ? "true" : undefined}
       data-pinned={pinned || undefined}
+      data-detail={spaceName !== undefined || undefined}
       data-session-id={s.id}
       data-cluster-pos={clusterPos}
       data-cluster-group={clusterGroupId ?? undefined}
@@ -333,6 +343,13 @@ export const SessionItem = memo(function SessionItem({
           >
             ×
           </button>
+        </span>
+      )}
+      {spaceName !== undefined && (
+        <span className="session-detail">
+          <span className="session-detail-space">{spaceName}</span>
+          {waitingKind && <span className="session-detail-kind">{waitingKind}</span>}
+          {prompt && <span className="session-detail-prompt">{prompt}</span>}
         </span>
       )}
     </div>

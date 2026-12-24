@@ -53,14 +53,3 @@ check("vanished prompt returns focus to its Space", resolveSpaceFocus(next, prev
 check("missing Space chooses nearest remaining action", resolveSpaceFocus(next, previous(8))?.key, "space:api");
 check("default focus enters first row", resolveSpaceFocus(rows, null)?.key, "space:empty");
 check("no rows tolerate missing focus", resolveSpaceFocus([], previous(0)), undefined);
-
-// 篩選「只看需要處理的」：只留 waiting／error／未讀 done 的 Space，維持 workspaces[] 順序。
-{
-  const attention = spaceNavigationLayout(groups, true);
-  check("attention-only keeps waiting, error and unseen-done Spaces in workspace order",
-    attention.orderedIds, ["build", "api", "review", "web"]);
-  check("attention-only keeps waiting sessions beneath their Space",
-    attention.rows.map((row) => row.key),
-    ["space:build", "space:api", "session:permission", "session:question",
-      "space:review", "space:web", "session:input"]);
-}

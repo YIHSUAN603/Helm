@@ -3,8 +3,7 @@
 import assert from "node:assert/strict";
 import {
   archivedInWorkspace,
-  filterSections,
-  needsAttention,
+  attentionSections,
   normalizeSessionFilter,
   PINNED_SECTION_KEY,
   sectionOf,
@@ -99,39 +98,50 @@ const keys = (sections: ReturnType<typeof sessionListSections>) =>
   check("未釘選的列不受影響", sectionOrderIds(sessionListSections(moved, solo)), ["p2", "p1", "u"]);
 }
 
-// ---- 篩選「需要處理」與 fleet 規則一致 ----
+// ---- 待處理：跨 Space，依狀態分段，段內維持側欄順序 ----
 {
-  const states: [AgentState | undefined, boolean | undefined][] = [
-    [undefined, undefined],
-    ["thinking", undefined],
-    ["tool", undefined],
-    ["waiting", undefined],
-    ["error", undefined],
-    ["done", false],
-    ["done", true],
+  const groups = [
+    { workspace: { name: "A" }, sessions: [
+      row("a-idle"),
+      row("a-busy", { agentState: "thinking" }),
+      row("a-done", { agentState: "done" }),
+      row("a-seen", { agentState: "done", doneSeen: true }),
+      row("a-wait", { agentState: "waiting" }),
+      row("a-wait-pinned", { agentState: "waiting", pinned: true }),
+    ] },
+    { workspace: { name: "B" }, sessions: [
+      row("b-err", { agentState: "error" }),
+      row("b-wait", { agentState: "waiting" }),
+    ] },
   ];
-  for (const [agentState, doneSeen] of states) {
-    const fleet = fleetStateOfSession({ agentState, doneSeen });
-    check(
-      `needsAttention(${agentState ?? "none"}${doneSeen ? ", seen" : ""}) 與 fleet 一致`,
-      needsAttention({ agentState, doneSeen }),
-      fleet === "waiting" || fleet === "error" || fleet === "done",
-    );
-  }
-  check("看過的 done 不算待處理", needsAttention({ agentState: "done", doneSeen: true }), false);
+  const result = attentionSections(groups, solo);
+  check("等待 → 錯誤 → 未讀完成；看過的 done 與執行中不列入",
+    result.map(({ state, rows }) => [state, rows.map((r) => r.session.id)]), [
+      ["waiting", ["a-wait-pinned", "a-wait", "b-wait"]],
+      ["error", ["b-err"]],
+      ["done", ["a-done"]],
+    ]);
+  check("每列帶所屬 Space 名稱", result[0].rows.map((r) => r.spaceName), ["A", "A", "B"]);
+  check("kept 的列留在指定的段，不論現在的狀態",
+    attentionSections(groups, solo, new Map([["a-busy", "waiting"], ["a-seen", "done"]] as const))
+      .map(({ state, rows }) => [state, rows.map((r) => r.session.id)]), [
+      ["waiting", ["a-wait-pinned", "a-busy", "a-wait", "b-wait"]],
+      ["error", ["b-err"]],
+      ["done", ["a-done", "a-seen"]],
+    ]);
+  const split = [{ workspace: { name: "A" }, sessions: [
+    row("p", { pinned: true }), row("q", { agentState: "waiting" }), row("r", { agentState: "waiting" }),
+  ] }];
+  check("釘選以分割群組為單位，和一般清單一致",
+    attentionSections(split, (id) => (id === "r" ? null : "g"))[0].rows.map((x) => [x.session.id, x.pinned]),
+    [["q", true], ["r", false]]);
+  check("沒有待處理 → 沒有區段", attentionSections([{ workspace: { name: "A" }, sessions: [row("a")] }], solo), []);
 
-  const sessions = [
-    row("pinned-idle", { pinned: true }),
-    row("pinned-wait", { pinned: true, agentState: "waiting" }),
-    row("busy", { agentState: "thinking" }),
-    row("err", { agentState: "error" }),
-  ];
-  const filtered = filterSections(sessionListSections(sessions, solo), needsAttention);
-  check("篩選後只留需要處理的列，空區段被拿掉", keys(filtered), [
-    [PINNED_SECTION_KEY, ["pinned-wait"]],
-    ["shell", ["err"]],
-  ]);
-  check("全部被篩掉 → 沒有區段", filterSections(sessionListSections([row("a")], solo), needsAttention), []);
+  for (const agentState of [undefined, "thinking", "tool", "waiting", "error", "done"] as (AgentState | undefined)[]) {
+    const fleet = fleetStateOfSession({ agentState });
+    const listed = attentionSections([{ workspace: { name: "A" }, sessions: [row("x", { agentState })] }], solo);
+    check(`${agentState ?? "none"} 與 fleet 分類一致`, listed.map((x) => x.state), fleet && fleet !== "busy" ? [fleet] : []);
+  }
 }
 
 // ---- 篩選值 ----

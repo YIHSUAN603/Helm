@@ -19,13 +19,11 @@ export type SpaceRow =
 /**
  * Space 依 `workspaces[]` 的順序排成一份清單，agent 狀態只影響提示、不影響位置。
  * 等待中的 session 緊接在所屬 Space 之下。`rows` 的順序即畫面上按鈕的順序。
- * `attentionOnly`（側欄篩選「只看需要處理的」）：只留有 waiting／error／未讀 done 的 Space。
  */
 export function spaceNavigationLayout(
   groups: readonly WorkspaceGroup<SidebarSession>[],
-  attentionOnly = false,
 ) {
-  const allSpaces: SpaceActivity[] = groups.map(({ workspace, sessions }) => {
+  const spaces: SpaceActivity[] = groups.map(({ workspace, sessions }) => {
     const space: SpaceActivity = {
       id: workspace.id,
       name: workspace.name,
@@ -45,10 +43,6 @@ export function spaceNavigationLayout(
     }
     return space;
   });
-
-  const spaces = attentionOnly
-    ? allSpaces.filter((space) => space.waiting.length > 0 || space.error > 0 || space.done > 0)
-    : allSpaces;
 
   const rows: SpaceRow[] = spaces.flatMap((space): SpaceRow[] => [
     { kind: "space", key: `space:${space.id}`, space },
