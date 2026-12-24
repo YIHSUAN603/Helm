@@ -778,14 +778,6 @@
   color: var(--accent);
 }
 
-.session-peek-hint {
-  margin-top: 6px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
-  color: var(--muted);
-  font-size: 10.5px;
-}
-
 .sidebar-launcher-menu button[role="menuitem"] {
   display: flex;
   align-items: center;

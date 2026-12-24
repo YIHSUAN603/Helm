@@ -25,6 +25,8 @@ import { chooseWorkspaceFolder } from "../../commands/workspaceFolder";
 import { useT } from "../../i18n";
 import { AgentMark } from "../AgentMark/AgentMark";
 import { useSidebarDragContext } from "./dragContext";
+import { SessionElapsed, StatusDot } from "./SessionElapsed";
+import { stateLabelKey } from "../../store/stateElapsed";
 import { resolveSidebarShortcut } from "./sidebarKeymap";
 
 const SESSION_ROW_SELECTOR = ".session-item";
@@ -199,9 +201,8 @@ export const SessionItem = memo(function SessionItem({
   };
 
   const cls = statusDotClass(s);
-  const waitingKind = s.agentState === "waiting"
-    ? t(s.pendingApproval ? "sidebar.spaceApproval" : "sidebar.spaceReply")
-    : undefined;
+  const stateLabel = t(stateLabelKey(s));
+  const waitingKind = s.agentState === "waiting" ? stateLabel : undefined;
   const prompt = waitingKind && (s.pendingApproval || s.promptText);
   return (
     <div
@@ -239,9 +240,9 @@ export const SessionItem = memo(function SessionItem({
       }}
       onKeyDown={onKeyDown}
     >
-      {/* 狀態文字、完整標題與改名提示都在 hover 摘要卡裡（SessionPeek）；
+      {/* 狀態文字與完整標題都在 hover 摘要卡裡（SessionPeek）；
           這裡再掛原生 title 會跟卡片疊在一起。 */}
-      <span className={`status-dot ${cls}`} />
+      <StatusDot className={cls} state={stateLabel} since={s.since} />
       {confirming ? (
         <>
           <span className="sidebar-inline-confirm">{t("sidebar.confirmClose")}</span>
@@ -281,19 +282,25 @@ export const SessionItem = memo(function SessionItem({
         />
       ) : (
         /* The full title (agent CLIs write 40-char titles that the row clips,
-           and the clipped part is the informative half) and the rename hint
-           live in the hover card, SessionPeek. */
+           and the clipped part is the informative half) lives in the hover
+           card, SessionPeek. */
         <>
           {/* 操作按鈕疊在這一塊上面，樣式以遮罩讓右側淡出，標題寬度不變。 */}
           <span className="session-label">
             {isAcp && <AgentMark agentId={s.acpAgentId} />}
             <span className="session-name">{s.title}</span>
             {isAcp && (
-              <span className="sidebar-mode" data-alert={approvalRequired || undefined}>
+              <span
+                className="sidebar-mode"
+                data-alert={approvalRequired || undefined}
+                // 待審批已由狀態燈唸出。
+                aria-hidden={approvalRequired || undefined}
+              >
                 {acpStatus}
               </span>
             )}
             {pinned && <span className="session-pin-mark"><PinIcon /></span>}
+            {s.since !== undefined && <SessionElapsed since={s.since} />}
           </span>
         </>
       )}
@@ -348,7 +355,7 @@ export const SessionItem = memo(function SessionItem({
       {spaceName !== undefined && (
         <span className="session-detail">
           <span className="session-detail-space">{spaceName}</span>
-          {waitingKind && <span className="session-detail-kind">{waitingKind}</span>}
+          {waitingKind && <span className="session-detail-kind" aria-hidden="true">{waitingKind}</span>}
           {prompt && <span className="session-detail-prompt">{prompt}</span>}
         </span>
       )}
