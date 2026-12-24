@@ -134,8 +134,10 @@ def main():
             return page.evaluate("(id) => window.__ctlReplies[id]", req)
 
         caps = writes("initialize")[0]["params"]["clientCapabilities"]
-        r.eq("subagents, compaction and notices are advertised",
-             [caps["subagents"], caps["session"]["compaction"], caps["session"]["notices"]], [{}, {}, {}])
+        r.eq("compaction and notices are advertised",
+             [caps["session"]["compaction"], caps["session"]["notices"]], [{}, {}])
+        # 刻意不宣告，回合才會開著直到背景子代理結束；adapter 仍送來 child session 時要能顯示。
+        r.check("subagents are not advertised", "subagents" not in caps)
 
         # ── 卡片、摘要，以及 child 的更新不影響主 session ──
         send("go")

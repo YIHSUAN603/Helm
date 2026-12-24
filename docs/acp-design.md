@@ -68,7 +68,7 @@
 
 ### 2.3 Client 能力：v1 刻意不宣告代理操作
 
-（例外：`session.configOptions.boolean: {}` 只表示能顯示布林開關，不開放任何代理操作，所以有宣告。設定布林值時送 `{ sessionId, configId, type: "boolean", value }`。`subagents`、`session.compaction`、`session.notices` 也只關係到顯示，所以有宣告，見 §2.7。）
+（例外：`session.configOptions.boolean: {}` 只表示能顯示布林開關，不開放任何代理操作，所以有宣告。設定布林值時送 `{ sessionId, configId, type: "boolean", value }`。`session.compaction`、`session.notices` 也只關係到顯示，所以有宣告，見 §2.7。`subagents` 刻意不宣告，理由也在 §2.7。）
 
 `fs.readTextFile`、`fs.writeTextFile`、`terminal` 宣告後，agent 會改由 Helm 代讀寫檔、代開終端機。不宣告的理由：
 
@@ -116,7 +116,7 @@
 
 ### 2.7 子 agent、context 壓縮與即時通知
 
-**子 agent**（`subagents.ts` 的 `SubagentTracker`）。宣告 `subagents: {}` 後，Claude 轉接器會把 Agent／Task 工具換成 child session。
+**子 agent**（`subagents.ts` 的 `SubagentTracker`）。Helm 刻意不宣告 `subagents` 能力：Claude 轉接器因此會讓回合開著直到背景子代理結束，`busy` 與審批才正確；子代理改以工具呼叫的 `_meta.claudeCode` 辨識，顯示在 Worker 狀態列與工具呼叫內。以下規則適用於仍主動送來 child session 的轉接器。
 
 - **登記**：`subagent_update` 外層的 `sessionId` 是親代。只有主 session 或已登記的 child 能宣告新的 child；換親代、成環、深度超過 16 都拒收。沒登記的 session，更新丟棄、權限請求回 `cancelled`、提問拒絕。
 - **狀態**：`session/load` 回應之前的 state 與 capabilities 是歷史，不當成現況。行程結束後，沒結束的 child 顯示「狀態不明」，不推測結果。

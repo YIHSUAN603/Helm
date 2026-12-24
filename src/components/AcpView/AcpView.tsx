@@ -899,12 +899,13 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         fillSuggestion();
         return;
       }
-      if ((event.key === "ArrowUp" || event.key === "ArrowDown") &&
-          browseHistory(input.current, event.key === "ArrowUp")) {
+      // 有提問待回答時，空白輸入框的 ↑ 優先回到表單，不叫回提示歷史。
+      if (event.key === "ArrowUp" && !draft && focusElicitation(pane.current)) {
         event.preventDefault();
         return;
       }
-      if (event.key === "ArrowUp" && !draft && focusElicitation(pane.current)) {
+      if ((event.key === "ArrowUp" || event.key === "ArrowDown") &&
+          browseHistory(input.current, event.key === "ArrowUp")) {
         event.preventDefault();
         return;
       }

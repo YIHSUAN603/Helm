@@ -59,7 +59,7 @@ export async function acpWrite(id, line) {
       currentValue: process.effort ?? "high",
       options: process.model === "fast" ? [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }]
         : [{ value: "high", name: "High" }] },
-    { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default",
+    { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: process.mode ?? "default",
       options: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan" }] },
   ];
   if (request.method === "authenticate" && request.params.methodId === "provider") {
@@ -100,6 +100,9 @@ export async function acpWrite(id, line) {
       };
     } else if (configId === "effort") {
       process.effort = value;
+      reply({ configOptions: configOptions() });
+    } else if (configId === "mode") {
+      process.mode = value;
       reply({ configOptions: configOptions() });
     }
   }
@@ -896,10 +899,10 @@ def check_session(r, browser):
         expect(prompt).to_have_attribute("placeholder", "Run the tests")
         before = page.evaluate(sent_count, composing)
         prompt.press("Enter")
+        # Shift+Tab 是切換模式，不能填入建議。
         prompt.press("Shift+Tab")
-        expect(prompt).not_to_be_focused()
+        expect(prompt).to_be_focused()
         expect(prompt).to_have_value("")
-        prompt.focus()
         prompt.press("Tab")
         expect(prompt).to_have_value("Run the tests")
         expect(prompt).to_be_focused()
@@ -1114,7 +1117,8 @@ def check_scroll_and_workers(r, page, ctl):
     expect(rows.nth(0)).to_contain_text("Read parser.ts")
     expect(rows.nth(1)).to_contain_text("背景執行中")
     at_end("the worker strip keeps the end in view")
-    launched = transcript.locator(".acp-entries > .acp-tool")
+    # 連續的工具呼叫收成一組，執行中的組會自動展開。
+    launched = transcript.locator(".acp-tool-group-body > .acp-tool")
     expect(launched).to_have_count(2)
     expect(launched.nth(1)).to_contain_text("已在背景啟動")
     expect(launched.nth(0).locator(".acp-subagent")).to_contain_text("Subagent note")
