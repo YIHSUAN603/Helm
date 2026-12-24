@@ -174,7 +174,7 @@ def main() -> int:
         page.keyboard.press("Escape")
         expect(about).to_have_count(0)
 
-        page.get_by_role("button", name="⚙ 設定").click()
+        page.get_by_role("button", name="設定", exact=True).click()
         general = page.get_by_role("tab", name="一般")
         appearance = page.get_by_role("tab", name="外觀")
         general.focus()

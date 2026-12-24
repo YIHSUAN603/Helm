@@ -1,11 +1,16 @@
 .space-navigation {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   min-width: 0;
   max-height: 40%;
   overflow-y: auto;
   overflow-anchor: none;
   padding: 1px 8px 8px;
-  border-bottom: 1px solid var(--border);
+}
+
+/* 使用者拖過分隔線：高度固定，只有空間不夠時才讓出給終端清單。 */
+.space-navigation[data-fixed] {
+  box-sizing: border-box;
+  max-height: none;
 }
 
 /* 一個 Space 加上它的等待列。等待中的區塊以色條與底色標示，不靠標題。 */

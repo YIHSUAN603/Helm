@@ -680,9 +680,12 @@
   gap: 6px;
 }
 
-.sidebar-help-btn {
+.sidebar-help-btn,
+.settings-btn {
   flex: 0 0 auto;
   width: 30px;
+  height: 30px;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: transparent;
@@ -692,22 +695,7 @@
 }
 
 .sidebar-help-btn:hover,
-.sidebar-help-btn.on {
-  background: var(--hover);
-  color: var(--fg);
-}
-
-.settings-btn {
-  flex: 1 1 auto;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  padding: 6px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
+.sidebar-help-btn.on,
 .settings-btn:hover,
 .settings-btn.on {
   background: var(--hover);

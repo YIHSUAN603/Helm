@@ -21,8 +21,10 @@ import { WorkspaceGroup } from "./WorkspaceGroup";
 import { CurrentSpaceHeader } from "./CurrentSpaceHeader";
 import { SpaceAddMenu } from "./SpaceAddMenu";
 import { SpaceNavigation, type SpaceNavigationHandle } from "./SpaceNavigation";
+import { adjacentSpace } from "./spaceNavigationLayout";
 import { SidebarDragProvider, useSidebarDragContext } from "./dragContext";
 import { SidebarResizer } from "./SidebarResizer";
+import { SpaceDivider } from "./SpaceDivider";
 import { SessionPeek } from "./SessionPeek";
 import { ArchivedSection } from "./ArchivedSection";
 import { useSettingsStore } from "../../store/settings";
@@ -86,13 +88,25 @@ function SessionSidebarBody() {
   // 「待處理」是跨 Space 的單一清單，取代 Space 導覽與目前 Space 的標題、清單。
   const showAttention = filter === "attention";
   const hasRows = showAttention || sections.length > 0;
-  // 「只看目前 Space」收起 Space 導覽，只留目前 Space 的標題與清單。
-  const showNavigation = filter === "all";
+  // 「只看目前 Space」收起 Space 導覽，只留目前 Space 的標題與清單；只有一個
+  // Space 時導覽沒有可選的東西，同樣收起。
+  const showNavigation = filter === "all" && groups.length > 1;
+
+  // 沒有導覽、清單又是空的時候，由「新增終端」按鈕擔任側欄的 region entry
+  // （有列時是 WorkspaceGroup 的 tab stop 列）。
+  const emptyEntry = !showNavigation && !showAttention && !hasRows;
 
   const deleteSpace = (id: string) => {
-    const neighbor = navigation.current?.adjacentSpace(id);
+    // 鄰居由全部 Space 算出：導覽可能沒有掛載（「目前 Space」篩選）。
+    const neighbor = adjacentSpace(groups.map((group) => group.workspace.id), id);
     removeWorkspace(id, neighbor);
-    if (neighbor) requestAnimationFrame(() => navigation.current?.focusSpace(neighbor));
+    if (!neighbor) return;
+    requestAnimationFrame(() => {
+      if (navigation.current) navigation.current.focusSpace(neighbor);
+      // 沒有導覽時改落在側欄的進入點。接手的終端會在這個 frame 稍後自己取得焦點
+      // （它只讓開 Space 導覽），所以再晚一個 frame。
+      else requestAnimationFrame(() => focusRegion("sidebar"));
+    });
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -183,13 +197,16 @@ function SessionSidebarBody() {
         </div>
 
         {showNavigation && (
-          <SpaceNavigation
-            ref={navigation}
-            groups={groups}
-            selectedId={selectedId}
-            onSelect={selectWorkspace}
-            onSelectSession={activateSession}
-          />
+          <>
+            <SpaceNavigation
+              ref={navigation}
+              groups={groups}
+              selectedId={selectedId}
+              onSelect={selectWorkspace}
+              onSelectSession={activateSession}
+            />
+            <SpaceDivider />
+          </>
         )}
         {selected && !showAttention && (
           <CurrentSpaceHeader
@@ -197,6 +214,7 @@ function SessionSidebarBody() {
             workspace={selected.workspace}
             sessionCount={selected.sessions.length}
             deletable={workspaces.length > 1}
+            regionEntry={emptyEntry}
             onDelete={() => deleteSpace(selected.workspace.id)}
           />
         )}
@@ -230,9 +248,11 @@ function SessionSidebarBody() {
             <button
               className={`settings-btn ${settingsOpen ? "on" : ""}`}
               aria-pressed={settingsOpen}
+              aria-label={t("sidebar.settings")}
+              title={t("sidebar.settings")}
               onClick={() => setSettingsOpen(!settingsOpen)}
             >
-              ⚙ {t("sidebar.settings")}
+              ⚙
             </button>
           </div>
         </div>
