@@ -11,6 +11,7 @@ import {
   type Ref,
 } from "react";
 import { useT } from "../../i18n";
+import { useSettingsStore } from "../../store/settings";
 import { neighborWorkspaceId } from "../../store/sidebarOrder";
 import type { SidebarSession } from "../../store/sidebarProjection";
 import type { WorkspaceGroup } from "../../store/workspaceGroups";
@@ -59,6 +60,7 @@ export function SpaceNavigation({
 }: SpaceNavigationProps) {
   const t = useT();
   const root = useRef<HTMLElement>(null);
+  const height = useSettingsStore((s) => s.spaceNavHeight);
   const { spaces, rows, orderedIds } = useMemo(
     () => spaceNavigationLayout(groups),
     [groups],
@@ -228,6 +230,8 @@ export function SpaceNavigation({
       ref={root}
       className="space-navigation"
       aria-label={t("sidebar.spaces")}
+      data-fixed={height !== null || undefined}
+      style={height === null ? undefined : { height }}
       onBlur={(event) => {
         if (event.currentTarget.contains(event.relatedTarget)) return;
         // Removing a focused button may fire blur before the replacement is mounted.

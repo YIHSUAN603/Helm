@@ -360,10 +360,11 @@ def main() -> int:
         page.get_by_role("menuitem", name="刪除 Space 與其中的終端").click()
         page.get_by_role("button", name="確認（Enter）").click()
         expect(helm).to_have_count(0)
-        expect(api).to_have_attribute("aria-current", "true")
 
         def assert_only_api_left() -> None:
-            assert titles() == ["API"], titles()
+            # 只剩一個 Space：導覽收起，名稱由目前 Space 的標題呈現。
+            expect(page.locator(".space-navigation")).to_have_count(0)
+            expect(page.locator(".workspace-name")).to_have_text("API")
             manage.click()
             expect(page.get_by_role("menuitem", name="重新命名 Space")).to_have_count(1)
             expect(page.get_by_role("menuitem", name="刪除 Space 與其中的終端")).to_have_count(0)
