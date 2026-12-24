@@ -20,7 +20,6 @@ import { useSidebarDragContext, type ActiveDrag } from "./dragContext";
 import { blockInsertIndex } from "./dropPosition";
 import { resolveSidebarShortcut } from "./sidebarKeymap";
 import {
-  adjacentSpace,
   resolveSpaceFocus,
   spaceNavigationLayout,
   type SpaceActivity,
@@ -39,7 +38,6 @@ function promptKey({ id, pendingApproval, promptKind, promptText }: SidebarSessi
 }
 
 export interface SpaceNavigationHandle {
-  adjacentSpace(id: string): string | undefined;
   focusSpace(id: string): void;
 }
 
@@ -109,12 +107,11 @@ export function SpaceNavigation({
   );
 
   useImperativeHandle(ref, () => ({
-    adjacentSpace: (id) => adjacentSpace(orderedIds, id),
     focusSpace(id) {
       const index = rows.findIndex((row) => row.kind === "space" && row.space.id === id);
       if (index >= 0) root.current?.querySelectorAll("button")[index]?.focus();
     },
-  }), [orderedIds, rows]);
+  }), [rows]);
 
   useLayoutEffect(() => {
     const nav = root.current;

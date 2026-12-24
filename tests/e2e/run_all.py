@@ -47,6 +47,8 @@ SUITES = (
     "test_settings",
     "test_space_acceptance",
     "test_attention_list",
+    "test_session_status",
+    "test_sidebar_layout",
     "test_new_worktree",
 )
 

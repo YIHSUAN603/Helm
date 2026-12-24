@@ -57,10 +57,10 @@ struct MenuLabels {
 }
 
 const LABELS_ZH_TW: MenuLabels = MenuLabels {
-    session: "Session",
-    new_session: "新增 Session",
-    next_session: "下一個 Session",
-    prev_session: "上一個 Session",
+    session: "終端",
+    new_session: "新增終端",
+    next_session: "下一個終端",
+    prev_session: "上一個終端",
     layout: "版面",
     split_right: "向右分割",
     split_down: "向下分割",
@@ -76,10 +76,10 @@ const LABELS_ZH_TW: MenuLabels = MenuLabels {
     toggle_sidebar: "切換側欄",
     toggle_theme: "切換主題",
     approval: "審批",
-    approve_active: "批准目前 Session",
-    reject_active: "拒絕目前 Session",
-    approve_all: "全部批准（此 Workspace）",
-    reject_all: "全部拒絕（此 Workspace）",
+    approve_active: "批准目前終端",
+    reject_active: "拒絕目前終端",
+    approve_all: "全部批准（此 Space）",
+    reject_all: "全部拒絕（此 Space）",
     help: "說明",
     shortcuts: "鍵盤快捷鍵",
 };

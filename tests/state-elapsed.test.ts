@@ -52,8 +52,10 @@ test("計時器：有訂閱者才跑，全部退訂就停", () => {
   const ticker = createTicker(15, () => now);
   const off1 = ticker.subscribe(() => ticks++);
   // 第二個訂閱者帶動時間前進時，既有的也要知道。
+  now = 5;
   const off2 = ticker.subscribe(() => ticks++);
   assert.strictEqual(ticks, 1);
+  assert.strictEqual(ticker.now(), 5);
   ticks = 0;
   now = 15;
   mock.timers.tick(15);

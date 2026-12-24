@@ -95,9 +95,11 @@ def check_single_space(page) -> None:
     row.locator(".confirm-yes").click()
     expect(page.locator(".session-item")).to_have_count(0)
     first = page.get_by_role("button", name="開啟第一個終端")
+    create = page.locator(".sidebar-session-create")
+    # 關閉後的焦點還原晚一個 frame；先等它落定，否則會搶走後面按鍵移動的焦點。
+    expect(create).to_be_focused()
     first.focus()
     shortcut(page, "g")
-    create = page.locator(".sidebar-session-create")
     expect(create).to_be_focused()
     page.keyboard.press("Escape")
     expect(first).to_be_focused()
@@ -303,6 +305,18 @@ def check_current_space_filter(page) -> None:
     expect(manage).to_be_focused()
     page.get_by_role("button", name="開啟第一個終端").focus()
     shortcut(page, "g")
+    expect(create).to_be_focused()
+
+    # 刪中間的 Space：接手的是下一個，不是清單第一個。
+    names = page.evaluate("""async () => {
+      const { useWorkspaceStore } = await import('/src/store/workspaces.ts');
+      return useWorkspaceStore.getState().workspaces.map((space) => space.name);
+    }""")
+    assert len(names) == 3 and len(set(names)) == 3, names
+    page.evaluate(select, 1)
+    ask_delete()
+    page.keyboard.press("Enter")
+    expect(page.locator(".workspace-head")).to_contain_text(names[2])
     expect(create).to_be_focused()
 
     # 從有終端的 Space 刪除，接手的是空的 Space。

@@ -558,8 +558,6 @@ export const en: Record<string, string> = {
   "sidebar.folderMissing":
     "This folder is not reachable right now — new sessions will start in your home directory.",
   "sidebar.close": "Close",
-  "sidebar.renameSession":
-    "Rename (double-click, or F2 / r) — clear the name to go back to the automatic one",
   "sidebar.confirmClose": "Close this session?",
   "sidebar.confirmDeleteWorkspace": "Delete this Space and its terminals ({count})?",
   "sidebar.confirmYes": "Confirm (Enter)",
