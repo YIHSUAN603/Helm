@@ -4,6 +4,29 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.29.2](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.2) - 2026-12-25
+
+### Added
+
+- Terminals that have been working or waiting for a minute or more show how long, such as `3m` or `2h`.
+- Resize the Space list by dragging the divider below it, or with `↑` / `↓`. Double-click it to return to the automatic height.
+
+### Changed
+
+- The Attention filter now shows one list across all Spaces, grouped into waiting, errors, and finished work you have not viewed. The filter button shows the count.
+- Each Space stays on a single line, with small badges for running, failed, and unviewed terminals.
+- Pin, archive, and close buttons appear over the row on hover or focus without shortening the title, and sidebar buttons are easier to click.
+- Status lights use different shapes by default. If you turned this off, it stays off.
+- The Space list is hidden when there is only one Space.
+- Helm now uses "Space" and "terminal" consistently across the interface.
+
+### Fixed
+
+- Opening the ACP message timeline (`Ctrl+A j`) no longer blanks the whole window on newer Chromium-based web views.
+- Plan usage in the toolbar now updates from ACP panes, and Codex no longer shows outdated usage after reaching its limit.
+- The Space list no longer changes height when Spaces are added or their state changes.
+- Status lights now have names for screen readers.
+
 ## [0.29.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.1) - 2026-12-24
 
 ### Added
