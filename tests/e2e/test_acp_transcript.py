@@ -208,6 +208,15 @@ def main():
         pane.get_by_role("switch", name="⚠ 自動核准中").click()
 
         # ── 時間軸 ──
+        # 新版 Chromium 的 scrollIntoView 回傳 Promise，CI 固定的舊版不會；在這裡模擬，
+        # 才抓得到「effect 直接回傳它，React 當成清理函式呼叫而崩潰」。
+        page.evaluate("""() => {
+          const scroll = Element.prototype.scrollIntoView;
+          Element.prototype.scrollIntoView = function (...args) {
+            scroll.apply(this, args);
+            return Promise.resolve();
+          };
+        }""")
         prompt.focus()
         page.keyboard.press("Control+a")
         page.keyboard.press("j")

@@ -136,7 +136,7 @@ def main():
         page.wait_for_function("__folderSpawns.some(s => s.id === __folderMembers().at(-1).id && !s.cwd)")
         r.check("cwd fallback preserves original session", page.evaluate("__folderMembers().length === 2 && __folderMembers().some(s => s.id === __folderInitial)"))
 
-        spaces = page.get_by_role("navigation", name="Spaces")
+        spaces = page.get_by_role("navigation", name="Space", exact=True)
         page.evaluate("__folderPath = 'C:/space-project'")
         page.locator(".space-add-trigger").click()
         page.get_by_role("menuitem", name="開啟專案資料夾…").click()

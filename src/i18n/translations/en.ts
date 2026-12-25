@@ -530,10 +530,8 @@ export const en: Record<string, string> = {
   "sidebar.spaces": "Spaces",
   "sidebar.shellCategory": "Shell",
   "sidebar.newEmptyProject": "New empty Space",
-  "sidebar.spaceWaiting": "Needs input",
   "sidebar.spaceReply": "Reply",
   "sidebar.spaceApproval": "Approval",
-  "sidebar.spaceDone": "To review",
   "sidebar.newWorkspace": "New Space",
   "sidebar.newSession": "+ Terminal",
   "sidebar.openProjectFolder": "Open project folder…",
@@ -560,8 +558,6 @@ export const en: Record<string, string> = {
   "sidebar.folderMissing":
     "This folder is not reachable right now — new sessions will start in your home directory.",
   "sidebar.close": "Close",
-  "sidebar.renameSession":
-    "Rename (double-click, or F2 / r) — clear the name to go back to the automatic one",
   "sidebar.confirmClose": "Close this session?",
   "sidebar.confirmDeleteWorkspace": "Delete this Space and its terminals ({count})?",
   "sidebar.confirmYes": "Confirm (Enter)",
@@ -584,10 +580,12 @@ export const en: Record<string, string> = {
   "sidebar.deleteArchived": "Delete permanently",
   "sidebar.confirmDeleteArchived": "Delete permanently?",
   "sidebar.archivedAt": "Archived {time}",
+  "sidebar.resizeSpaces": "Resize the Space list (drag, or press ↑/↓; double-click for automatic)",
+  "sidebar.stateElapsed": "{state} for {time}",
   "sidebar.filter": "Filter terminals",
   "sidebar.filter.all": "All",
   "sidebar.filter.workspace": "This Space",
-  "sidebar.filter.attention": "Needs attention",
+  "sidebar.filter.attention": "Attention",
   "sidebar.filterEmpty": "Nothing needs attention",
 
   // Desktop notifications (titles by prompt kind)

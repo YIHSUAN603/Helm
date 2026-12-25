@@ -70,7 +70,7 @@ def main():
         page.route("**/src/ipc/git.ts*", instrument_git)
         boot(page)
         rows = page.locator(".session-item")
-        dialog = page.get_by_role("dialog", name="在 git worktree 中新增 session")
+        dialog = page.get_by_role("dialog", name="在 git worktree 中新增終端")
         create = dialog.get_by_role("button", name="建立")
         name = dialog.get_by_label("名稱", exact=True)
         branch = dialog.get_by_label("新分支")

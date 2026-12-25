@@ -10,7 +10,7 @@
 // 整個群組的成員（見 sessions.ts 的 togglePinned），讓取消釘選也是整塊生效。
 import { clusterBySplitGroup, type SplitClusterInfo } from "./workspaceGroups.ts";
 import { groupSidebarSessions } from "./sidebarProjection.ts";
-import { fleetStateOfSession, type FleetSessionLike } from "./fleet.ts";
+import { fleetStateOfSession, type FleetSessionLike, type FleetState } from "./fleet.ts";
 
 /** 釘選區的區段 key（agent 分類的 key 是 `agent:<id>`／`shell`，不會撞名）。 */
 export const PINNED_SECTION_KEY = "pinned";
@@ -94,22 +94,35 @@ export function normalizeSessionFilter(raw: unknown): SessionFilter {
   return SESSION_FILTERS.includes(raw as SessionFilter) ? (raw as SessionFilter) : "all";
 }
 
-/**
- * 「需要處理」：waiting、error，以及還沒看過的 done。直接沿用 fleetStateOfSession
- * —— 看過的 done 在那裡已經回 undefined，所以和狀態燈、fleet chip 的判定一致。
- */
-export function needsAttention(s: FleetSessionLike): boolean {
-  const state = fleetStateOfSession(s);
-  return state === "waiting" || state === "error" || state === "done";
+/** 待處理清單的狀態，順序即畫面順序：卡住 agent 的排前面。 */
+export const ATTENTION_STATES = ["waiting", "error", "done"] as const satisfies readonly FleetState[];
+export type AttentionState = (typeof ATTENTION_STATES)[number];
+
+export interface AttentionSection<S> {
+  state: AttentionState;
+  /** pinned 以分割群組為單位，和一般清單的釘選區相同。 */
+  rows: { session: S; spaceName: string; pinned: boolean }[];
 }
 
-/** 篩掉不符合的列；變空的區段整個拿掉（不留孤零零的標題）。 */
-export function filterSections<S>(
-  sections: readonly SessionListSection<S>[],
-  keep: (session: S) => boolean,
-): SessionListSection<S>[] {
-  return sections
-    .map((section) => ({ ...section, rows: section.rows.filter(({ session }) => keep(session)) }))
+/**
+ * 篩選「待處理」：跨 Space 的 waiting、error 與還沒看過的 done，依狀態分段，段內
+ * 維持側欄順序（Space 順序 → sessionListSections 的列順序）。狀態直接沿用
+ * fleetStateOfSession，所以和狀態燈、工具列 fleet 的數量一致。空的狀態不出現。
+ * `kept`：使用者正在操作的列，不論現在的狀態都留在指定的那一段。
+ */
+export function attentionSections<S extends SectionSession & FleetSessionLike>(
+  groups: readonly { workspace: { name: string }; sessions: readonly S[] }[],
+  groupIdOf: (sessionId: string) => string | null,
+  kept?: ReadonlyMap<string, AttentionState>,
+): AttentionSection<S>[] {
+  const ordered = groups.flatMap(({ workspace, sessions }) =>
+    sessionListSections(sessions, groupIdOf).flatMap((section) =>
+      section.rows.map(({ session }) => ({
+        session, spaceName: workspace.name, pinned: section.kind === "pinned",
+      }))));
+  const stateOf = (session: S) => kept?.get(session.id) ?? fleetStateOfSession(session);
+  return ATTENTION_STATES
+    .map((state) => ({ state, rows: ordered.filter(({ session }) => stateOf(session) === state) }))
     .filter((section) => section.rows.length > 0);
 }
 
