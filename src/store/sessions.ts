@@ -471,21 +471,28 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       initialSessionTracker.invalidateWorkspace(targetWorkspaceId);
     }
 
+    // 跨 workspace 會先把 session 移出群組，所以 trees 要在呼叫當下才讀。
+    const runOf = (id: string) => {
+      const { trees } = useLayoutStore.getState();
+      return splitRunIds(sessions, id, (sid) => findTreeBySession(trees, sid));
+    };
     let ids: string[];
     if (target.workspaceId === targetWorkspaceId) {
       // Within one workspace a split cluster moves as a unit: moving a single
       // member would just get pulled back beside its siblings on the next
       // render, landing the row somewhere the user never pointed at.
-      const { trees } = useLayoutStore.getState();
-      ids = splitRunIds(sessions, sessionId, (id) => findTreeBySession(trees, id));
+      ids = runOf(sessionId);
     } else {
       // 維持「群組只含同 workspace 的 session」不變量：跨 workspace 即踢出群組。
       useLayoutStore.getState().removeSession(sessionId);
       ids = [sessionId];
     }
 
+    // 群組成員分屬不同 agent 分類時，某分類看到的第一列可能不是群組的第一個成員；
+    // 群組的位置由第一個成員決定，插在其他成員之前不會有任何效果。
+    const anchorId = beforeId === null ? null : runOf(beforeId)[0];
     set((s) => ({
-      sessions: moveSessionOrder(s.sessions, ids, targetWorkspaceId, beforeId),
+      sessions: moveSessionOrder(s.sessions, ids, targetWorkspaceId, anchorId),
     }));
   },
 

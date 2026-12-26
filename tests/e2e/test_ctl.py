@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from harness import Results, boot, dev_server, fresh_page
+from harness import Results, boot, dev_server, fresh_page, sidebar_order
 from playwright.sync_api import sync_playwright
 
 PTY = """
@@ -54,6 +54,29 @@ export function dirExists() {
   if (!window.__holdDirExists) return Promise.resolve(true);
   return new Promise((resolve) => { window.__releaseDirExists = () => resolve(true); });
 }
+"""
+
+# r-other 排在 r-kid 之前：沒有巢狀的話，r-kid 會落在最後。
+APP_STORE = """
+export const SNAPSHOT_FILE = 'sessions.json';
+export const SCROLLBACK_PREFIX = 'scrollback-';
+export const JOURNAL_FILE = 'events.jsonl';
+export const scrollbackFileName = id => `scrollback-${id}.txt`;
+const snapshot = JSON.stringify({version: 1, savedAt: Date.now(), activeId: 'r-boss', groups: [],
+  sessions: ['r-boss', 'r-other', 'r-kid'].map(id => ({id, title: id, status: 'idle',
+    createdAt: Date.now(), workspaceId: 'default', agentId: null})),
+  spawnedBy: {'r-kid': 'r-boss'}});
+window.__snapshots = [];
+export const readAppFileOr = async (name, fallback = '') => fallback;
+export const readAppFile = async name => ({ok: true, text: name === SNAPSHOT_FILE ? snapshot : null});
+export const listAppFiles = async () => [];
+export const writeAppFile = async (name, contents) => {
+  if (name === SNAPSHOT_FILE) window.__snapshots.push(contents);
+  return true;
+};
+export const appendAppFile = async () => true;
+export const deleteAppFile = async () => true;
+export const forgetPersistedState = async () => true;
 """
 
 
@@ -411,6 +434,61 @@ def main():
           s.getState().closeSession(id);
           return s.getState().emptyWorkspaceId === 'ghost';
         """), False)
+
+        # 16. 側欄：ctl 開出的終端緊接在開啟者下方；開啟者關閉後仍留在清單上。
+        def row(target: str):
+            return page.locator(f'.session-item[data-session-id="{target}"]')
+
+        def run_agent(target: str, agent: str):
+            store("s.getState().setDetectedAgent(arg[0], arg[1], arg[1]);"
+                  " s.getState().setAgentRunning(arg[0], true)", [target, agent])
+
+        opener = store("const id = s.getState().createSession(); s.getState().renameSession(id, 'boss'); return id")
+        tail = store("return s.getState().createSession()")
+        kid = call("new", {"title": "kid"}, caller=opener)["result"]["id"]
+        row(kid).wait_for()
+        order = sidebar_order(page)
+        r.eq("a ctl session is directly beneath its opener, before later roots",
+             order[order.index(opener):][:3], [opener, kid, tail])
+        r.eq("depths of opener and worker",
+             [row(x).get_attribute("data-depth") for x in (opener, kid)], [None, "1"])
+        r.eq("the worker row is described by its opener",
+             row(kid).evaluate("e => document.getElementById(e.getAttribute('aria-describedby'))?.textContent"),
+             "由 boss 開啟")
+        r.eq("a root row has no opener description", row(opener).get_attribute("aria-describedby"), None)
+
+        run_agent(opener, "claude-code")
+        run_agent(kid, "claude-code")
+        page.wait_for_timeout(100)
+        r.eq("same agent as the opener -> no mark", row(kid).locator(".agent-mark").count(), 0)
+        run_agent(kid, "codex")
+        page.wait_for_timeout(100)
+        r.eq("different agent -> exactly one mark", row(kid).locator(".agent-mark").evaluate_all(
+            "els => els.map(e => e.dataset.agentMark)"), ["codex"])
+
+        r.check("closing the opener ok", call("close", {"target": opener}).get("ok") is True)
+        row(opener).wait_for(state="detached")
+        r.eq("the worker stays listed as a root",
+             [row(kid).count(), row(kid).get_attribute("data-depth")], [1, None])
+        ctx.close()
+
+        # 17. 重啟：快照的 spawnedBy 還原成巢狀，之後寫出的快照仍保留它。
+        ctx, page = fresh_page(browser)
+        page.add_init_script("localStorage.setItem('helm.restoreSessions', 'true')")
+        page.route("**/src/ipc/pty.ts", lambda route: route.fulfill(body=PTY, content_type="text/javascript"))
+        page.route("**/src/ipc/ctl.ts", lambda route: route.fulfill(body=CTL, content_type="text/javascript"))
+        page.route("**/src/ipc/paths.ts", lambda route: route.fulfill(body=PATHS, content_type="text/javascript"))
+        page.route("**/src/ipc/appStore.ts", lambda route: route.fulfill(body=APP_STORE, content_type="text/javascript"))
+        boot(page)
+        page.wait_for_function("window.__ctlListening === true")
+        r.eq("the restored child is nested beneath its opener", sidebar_order(page), ["r-boss", "r-kid", "r-other"])
+        r.eq("the restored child has depth 1", row("r-kid").get_attribute("data-depth"), "1")
+        r.eq("list --children returns the restored child",
+             [x["id"] for x in call("list", {"children": True}, caller="r-boss")["result"]["sessions"]], ["r-kid"])
+        store("s.getState().renameSession('r-other', 'renamed')")
+        page.wait_for_function("window.__snapshots.some(t => t.includes('renamed'))")
+        r.eq("the next written snapshot still has spawnedBy",
+             page.evaluate("JSON.parse(window.__snapshots.at(-1)).spawnedBy"), {"r-kid": "r-boss"})
 
         browser.close()
     return r.report("helm-ctl frontend wiring")

@@ -567,6 +567,7 @@ export const zhTW: Record<string, string> = {
   "sidebar.state.idle": "閒置",
   "sidebar.state.exited": "已結束",
   "sidebar.pinnedSection": "已釘選",
+  "sidebar.openedBy": "由 {title} 開啟",
   "sidebar.pin": "釘選到最上面（p）",
   "sidebar.unpin": "取消釘選（p）",
   "sidebar.archive": "封存（e）——結束這個終端，之後可從「已封存」接續",

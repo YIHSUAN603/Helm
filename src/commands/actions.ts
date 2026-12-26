@@ -20,7 +20,7 @@ import { groupTreeOf, useLayoutStore } from "../store/layout";
 import { useWorkspaceStore } from "../store/workspaces";
 import { findWorkspaceByFolder, workspaceNameForFolder } from "../store/launchFolder";
 import { projectSidebarSessions } from "../store/sidebarProjection";
-import { sectionOf, sectionOrderIds, sessionListSections } from "../store/sessionListSections";
+import { sectionOf, sectionOrderIds, sessionListSections, siblingRows } from "../store/sessionListSections";
 import { archiveRecordFor, sessionFromArchived } from "../store/sessionSnapshot";
 import {
   DEFAULT_WORKSPACE_ID,
@@ -32,10 +32,10 @@ import {
 import {
   beforeIdAt,
   stepInsertIndex,
-  type OrderRow,
 } from "../store/sidebarOrder";
 import { computeLayout, findTreeBySession, type LayoutNode, type SplitDir } from "../store/layoutTree";
 import { fleetStateOfSession, nextIdInState, type FleetState } from "../store/fleet";
+import { currentSpawnedBy } from "../ctl/runtime";
 import { getProfile } from "../agents/registry";
 import { ptyWrite } from "../ipc/pty";
 import { sendPrefixLiteralToDrawer } from "./acpDrawer";
@@ -244,7 +244,7 @@ export function splitActivePane(dir: SplitDir, launcher?: AgentLauncher): void {
 /**
  * Session ids in sidebar visual order: workspace order, then the same sections
  * the list renders (pinned first, then agent categories, split clusters kept
- * together) — sessionListSections is the single definition both sides use.
+ * together, workers beneath their opener) — sessionListSections is the single definition both sides use.
  * The sidebar filter deliberately does not apply here: session cycling and
  * fleet jumps stay global.
  */
@@ -255,12 +255,12 @@ function sessionIdsInSidebarOrder(): string[] {
   const { trees } = useLayoutStore.getState();
   const groupIdOf = (id: string) => findTreeBySession(trees, id);
   return groupSessions(workspaces, sessions).flatMap((g) =>
-    sectionOrderIds(sessionListSections(g.sessions, groupIdOf)));
+    sectionOrderIds(sessionListSections(g.sessions, groupIdOf, currentSpawnedBy())));
 }
 
 /**
- * Reorder within the focused session's visible section (the pinned section or
- * its agent category). At the section's end the move clamps.
+ * 在同一區段的同層列之間移動，到頭尾夾住。只和同層比較，所以移動上層時底下的
+ * worker 會在畫面上跟著走，也不會落進別人的子樹裡。
  */
 export function moveSessionInSidebar(sessionId: string, delta: 1 | -1): void {
   const { sessions, reorderSession } = useSessionStore.getState();
@@ -271,11 +271,13 @@ export function moveSessionInSidebar(sessionId: string, delta: 1 | -1): void {
   const section = sectionOf(sessionListSections(
     projectSidebarSessions(sessions).filter((s) => s.workspaceId === session.workspaceId),
     groupIdOf,
+    currentSpawnedBy(),
   ), sessionId);
   if (!section) return;
-  // 區段是全域陣列的子序列，所以「插在區段內某列之前」或「workspace 最後面」
-  // （beforeIdAt 在區段尾端回 null）都只改變這個區段內的相對順序。
-  const rows: OrderRow[] = section.rows.map(({ session: s, cluster }) => ({ id: s.id, groupId: cluster.groupId }));
+  // 同層的列不一定是全域陣列的子序列：群組成員分屬不同分類時，這裡的第一列可能
+  // 不是群組的第一個成員，由 reorderSession 換算成群組的第一個成員。尾端回 null
+  // （workspace 最後面）。
+  const rows = siblingRows(section, sessionId);
   const i = rows.findIndex((r) => r.id === sessionId);
   if (i < 0) return;
   const at = stepInsertIndex(rows, i, delta);
