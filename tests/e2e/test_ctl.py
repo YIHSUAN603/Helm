@@ -49,6 +49,14 @@ export async function ctlReply(reqId, response) { window.__ctlReplies[reqId] = r
 """
 
 
+PATHS = """
+export function dirExists() {
+  if (!window.__holdDirExists) return Promise.resolve(true);
+  return new Promise((resolve) => { window.__releaseDirExists = () => resolve(true); });
+}
+"""
+
+
 def main():
     r = Results()
     with dev_server(), sync_playwright() as p:
@@ -56,6 +64,7 @@ def main():
         ctx, page = fresh_page(browser)
         page.route("**/src/ipc/pty.ts", lambda route: route.fulfill(body=PTY, content_type="text/javascript"))
         page.route("**/src/ipc/ctl.ts", lambda route: route.fulfill(body=CTL, content_type="text/javascript"))
+        page.route("**/src/ipc/paths.ts", lambda route: route.fulfill(body=PATHS, content_type="text/javascript"))
         boot(page)
         page.wait_for_function("window.__ctlListening === true && window.__ptySpawned?.length >= 1")
         sid = page.evaluate("window.__ptySpawned[0]")
@@ -363,6 +372,45 @@ def main():
         wx = resp["result"]["id"]
         resp = call("wait", {"target": wx, "until": "prompted", "pollMs": 3000})
         r.eq("no ready signal -> expired", resp["result"]["session"]["firstMessage"], "expired")
+
+        # 14. new 在等 dirExists 時目標 Space 被刪掉 -> not_found，不留孤兒。
+        doomed = page.evaluate("""async () => {
+          const { useWorkspaceStore } = await import('/src/store/workspaces.ts');
+          return useWorkspaceStore.getState().createWorkspace();
+        }""")
+        page.evaluate("window.__holdDirExists = true")
+        pending = send("new", {"workspace": doomed, "cwd": "/tmp"})
+        page.wait_for_function("typeof window.__releaseDirExists === 'function'")
+        page.evaluate("""async id => {
+          const { removeWorkspace } = await import('/src/commands/actions.ts');
+          removeWorkspace(id);
+          // 另一個 Space 的名稱剛好等於被刪掉的 id：不可因為同名而放行。
+          const { useWorkspaceStore } = await import('/src/store/workspaces.ts');
+          const ws = useWorkspaceStore.getState();
+          ws.renameWorkspace(ws.createWorkspace(), id);
+          window.__holdDirExists = false;
+          window.__releaseDirExists();
+        }""", doomed)
+        r.eq("new into a Space deleted mid-request -> not_found", code(reply(pending)), "not_found")
+        r.eq("and no session points at it", store(
+            "return s.getState().sessions.filter(x => x.workspaceId === arg).length", doomed), 0)
+
+        # 15. store 的防線：未知的 Space 不會寫進 session 或 emptyWorkspaceId。
+        r.eq("createSession with an unknown Space lands in an existing one", store("""
+          const id = s.getState().createSession(undefined, 'ghost');
+          const made = s.getState().sessions.find(x => x.id === id).workspaceId;
+          s.getState().closeSession(id);
+          return made === 'ghost';
+        """), False)
+        r.eq("closeSession never stores a missing emptyWorkspaceId", store("""
+          const id = s.getState().createSession();
+          s.setState({
+            sessions: s.getState().sessions.map(x => x.id === id ? { ...x, workspaceId: 'ghost' } : x),
+          });
+          s.getState().setActive(id);
+          s.getState().closeSession(id);
+          return s.getState().emptyWorkspaceId === 'ghost';
+        """), False)
 
         browser.close()
     return r.report("helm-ctl frontend wiring")

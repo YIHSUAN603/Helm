@@ -136,12 +136,11 @@ def main():
         page.wait_for_function("__folderSpawns.some(s => s.id === __folderMembers().at(-1).id && !s.cwd)")
         r.check("cwd fallback preserves original session", page.evaluate("__folderMembers().length === 2 && __folderMembers().some(s => s.id === __folderInitial)"))
 
-        spaces = page.get_by_role("navigation", name="Spaces")
+        spaces = page.get_by_role("navigation", name="Space", exact=True)
         page.evaluate("__folderPath = 'C:/space-project'")
         page.locator(".space-add-trigger").click()
         page.get_by_role("menuitem", name="開啟專案資料夾…").click()
         page.wait_for_function("__folderSpawns.some(s => s.cwd === 'C:/space-project')")
-        page.locator(".space-navigation-idle").click()
         folder_space = spaces.get_by_role("button", name="space-project", exact=True)
         r.eq("opening a folder selects its space", folder_space.get_attribute("aria-current"), "true")
         r.eq("only the selected space's shell is listed", page.locator(".session-list .session-item").count(), 1)

@@ -26,6 +26,11 @@
   gap: 2px;
 }
 
+.sidebar-actions > .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+
 .sidebar-spaces-title {
   color: var(--fg);
   font-weight: 600;
@@ -49,7 +54,8 @@
 /* During a drag the rAF loop in dragContext owns scrolling (pointer capture
    stops the list scrolling itself); leaving overflow live lets a stray wheel or
    momentum scroll fight it mid-gesture. */
-.sidebar[data-dragging="true"] .session-list {
+.sidebar[data-dragging="true"] .session-list,
+.sidebar[data-dragging="true"] .space-navigation {
   overflow-y: hidden;
 }
 
@@ -89,6 +95,8 @@
 .icon-btn.confirm-yes,
 .icon-btn.confirm-no {
   flex: 0 0 auto;
+  min-width: 24px;
+  min-height: 24px;
   font-size: 12px;
   padding: 2px 5px;
 }
@@ -122,7 +130,9 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 4px 5px 9px;
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 3px 4px 3px 9px;
   border-radius: 5px;
   cursor: pointer;
   color: var(--muted);
@@ -270,28 +280,25 @@
 /* ---- 形狀模式（設定 →「狀態燈用形狀區分」）----
    顏色之外再用形狀區分狀態，色弱也讀得出來。clip-path 會連 box-shadow 光暈
    一起裁掉，所以這個模式下不帶光暈；尺寸放大到 8px 才看得出形狀。 */
-.app[data-status-symbols="true"] .status-dot,
-.app[data-status-symbols="true"] .tb-chip-dot {
+:is(.app[data-status-symbols="true"], .space-navigation-badge) .status-dot {
   width: 8px;
   height: 8px;
   box-shadow: none;
 }
 
 /* 執行中（thinking / tool / busy）：實心圓，沿用預設圓角。 */
-.app[data-status-symbols="true"] .status-dot.agent-tool {
+:is(.app[data-status-symbols="true"], .space-navigation-badge) .status-dot.agent-tool {
   border-radius: 1px;
 }
 
 /* 等待：三角形（警示）。 */
-.app[data-status-symbols="true"] .status-dot.agent-waiting,
-.app[data-status-symbols="true"] .tb-chip[data-state="waiting"] .tb-chip-dot {
+:is(.app[data-status-symbols="true"], .space-navigation-badge) .status-dot.agent-waiting {
   border-radius: 0;
   clip-path: polygon(50% 0, 100% 100%, 0 100%);
 }
 
 /* 錯誤：叉叉。 */
-.app[data-status-symbols="true"] .status-dot.agent-error,
-.app[data-status-symbols="true"] .tb-chip[data-state="error"] .tb-chip-dot {
+:is(.app[data-status-symbols="true"], .space-navigation-badge) .status-dot.agent-error {
   border-radius: 0;
   clip-path: polygon(
     20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%,
@@ -300,21 +307,20 @@
 }
 
 /* 完成（未看）：菱形。 */
-.app[data-status-symbols="true"] .status-dot.agent-done,
-.app[data-status-symbols="true"] .tb-chip[data-state="done"] .tb-chip-dot {
+:is(.app[data-status-symbols="true"], .space-navigation-badge) .status-dot.agent-done {
   border-radius: 0;
   clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
 }
 
 /* 閒置（含看過的 done）：空心圓。 */
-.app[data-status-symbols="true"] .status-dot.idle,
-.app[data-status-symbols="true"] .status-dot.agent-idle {
+:is(.app[data-status-symbols="true"], .space-navigation-badge) .status-dot.idle,
+:is(.app[data-status-symbols="true"], .space-navigation-badge) .status-dot.agent-idle {
   background: transparent;
   box-shadow: inset 0 0 0 1.5px var(--c-idle);
 }
 
 /* 已結束：橫槓。 */
-.app[data-status-symbols="true"] .status-dot.exited {
+:is(.app[data-status-symbols="true"], .space-navigation-badge) .status-dot.exited {
   border-radius: 0;
   clip-path: inset(35% 0);
 }
@@ -389,45 +395,135 @@
   color: var(--fg);
 }
 
-.session-item .icon-btn {
+.session-label {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+}
+
+.session-pin-mark {
+  display: inline-flex;
+  flex: none;
+  color: var(--accent);
+}
+
+/* 操作按鈕平常不顯示也不佔寬度，滑過或聚焦時疊在列的右側。底下的標題以遮罩
+   淡出而不是縮短；不用漸層底色，因為列底色有滑過／作用中／分割群組好幾種。 */
+.session-actions {
+  position: absolute;
+  inset-block: 0;
+  right: 4px;
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.session-item:is(:hover, :focus, :focus-within) .session-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.session-item:is(:hover, :focus, :focus-within) .session-label {
+  -webkit-mask-image: linear-gradient(to left, transparent 74px, #000 94px);
+  mask-image: linear-gradient(to left, transparent 74px, #000 94px);
+}
+
+/* ACP「等待核准」不能被遮掉：這種列改成讓出按鈕的寬度。 */
+.session-item:is(:hover, :focus, :focus-within) .session-label:has(.sidebar-mode[data-alert]) {
+  -webkit-mask-image: none;
+  mask-image: none;
+  padding-inline-end: 74px;
+}
+
+/* 最窄的側欄放不下圖示＋狀態文字＋按鈕，先收起圖示。 */
+.session-item:is(:hover, :focus, :focus-within) .session-label:has(.sidebar-mode[data-alert]) .agent-mark {
+  display: none;
+}
+
+.session-actions .icon-btn {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   padding: 0;
 }
 
-.session-item .icon-btn.close {
-  opacity: 0;
+.session-actions .icon-btn.close {
   font-size: 14px;
-}
-
-.session-item:hover .icon-btn.close,
-.session-item.active .icon-btn.close {
-  opacity: 1;
-}
-
-/* 釘選／封存按鈕平常不佔寬度（側欄最窄 180px，三顆常駐按鈕會把標題擠掉），
-   滑過、聚焦或作用中的列才出現；已釘選的列常駐釘選鈕，兼作狀態標示。 */
-.session-item .icon-btn.session-pin,
-.session-item .icon-btn.session-archive {
-  display: none;
-}
-
-.session-item:hover .icon-btn.session-pin,
-.session-item:hover .icon-btn.session-archive,
-.session-item:focus .icon-btn.session-pin,
-.session-item:focus .icon-btn.session-archive,
-.session-item.active .icon-btn.session-pin,
-.session-item.active .icon-btn.session-archive,
-.session-item[data-pinned] .icon-btn.session-pin {
-  display: inline-flex;
 }
 
 .session-item[data-pinned] .icon-btn.session-pin {
   color: var(--accent);
+}
+
+/* 待處理清單的列：第二行顯示所屬 Space 與提示。操作按鈕只佔第一行。 */
+.session-item[data-detail] {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.session-item[data-detail] > :is(.session-label, .sidebar-inline-confirm, .session-rename-input) {
+  flex-basis: 0;
+}
+
+/* 窄側欄的確認文字會折成兩行，壓在第一行的 24px 內，列高才不會跳。 */
+.session-item[data-detail] > .sidebar-inline-confirm {
+  line-height: 12px;
+}
+
+.session-item[data-detail] .session-label {
+  min-height: 24px;
+}
+
+.session-item[data-detail] > .session-rename-input {
+  box-sizing: border-box;
+  height: 24px;
+}
+
+.session-item[data-detail] .session-actions {
+  inset-block: 3px auto;
+}
+
+.session-detail {
+  display: flex;
+  flex: 1 0 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  gap: 6px;
+  padding-inline-start: 13px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.session-detail-space {
+  flex: 0 1 auto;
+  min-width: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 後面還有提示時，長名稱不能把提示擠掉。 */
+.session-detail-space:not(:last-child) {
+  max-width: 40%;
+}
+
+.session-detail-kind {
+  flex: none;
+  color: var(--c-peach);
+}
+
+.session-detail-prompt {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---- 側欄篩選（全部／目前 Space／待處理） ---- */
@@ -441,8 +537,11 @@
 }
 
 .sidebar-filter-option {
-  flex: 1 1 0;
+  /* 依文字長度分配，最窄的側欄也放得下「目前 Space」。 */
+  flex: 1 1 auto;
   min-width: 0;
+  min-height: 24px;
+  padding-inline: 4px;
   border: none;
   border-radius: 4px;
   background: transparent;
@@ -469,6 +568,17 @@
 .sidebar-filter-option:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+.sidebar-filter-count {
+  color: var(--c-peach);
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-filter-empty:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .sidebar-filter-empty {
@@ -535,6 +645,7 @@
 
 .archived-resume {
   flex: none;
+  min-height: 24px;
   border: 1px solid var(--border);
   border-radius: 4px;
   background: transparent;
@@ -551,6 +662,8 @@
 
 .archived-item .icon-btn {
   flex: none;
+  min-width: 24px;
+  min-height: 24px;
   font-size: 13px;
   padding: 1px 4px;
 }
@@ -567,9 +680,12 @@
   gap: 6px;
 }
 
-.sidebar-help-btn {
+.sidebar-help-btn,
+.settings-btn {
   flex: 0 0 auto;
   width: 30px;
+  height: 30px;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: transparent;
@@ -579,22 +695,7 @@
 }
 
 .sidebar-help-btn:hover,
-.sidebar-help-btn.on {
-  background: var(--hover);
-  color: var(--fg);
-}
-
-.settings-btn {
-  flex: 1 1 auto;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  padding: 6px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
+.sidebar-help-btn.on,
 .settings-btn:hover,
 .settings-btn.on {
   background: var(--hover);
@@ -663,14 +764,6 @@
 
 .session-peek-doing {
   color: var(--accent);
-}
-
-.session-peek-hint {
-  margin-top: 6px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
-  color: var(--muted);
-  font-size: 10.5px;
 }
 
 .sidebar-launcher-menu button[role="menuitem"] {

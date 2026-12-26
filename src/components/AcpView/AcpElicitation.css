@@ -1,0 +1,106 @@
+.acp-elicitations {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 60%;
+  overflow: auto;
+  margin: 0 var(--acp-gutter) 6px;
+}
+
+.acp-elicitation {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 10px 8px;
+  background: var(--acp-surface);
+  border-inline-start: 2px solid var(--acp-agent-color);
+  overflow-wrap: anywhere;
+}
+
+.acp-elicitation[data-blocking] { border-inline-start-color: var(--c-yellow); }
+.acp-elicitation-title { font-weight: 600; }
+.acp-elicitation-message { white-space: pre-wrap; }
+.acp-elicitation-note { color: var(--acp-dim); font-size: .92em; white-space: pre-wrap; }
+.acp-elicitation-required { color: var(--c-yellow); font-size: .88em; font-weight: 400; }
+.acp-elicitation-error { color: var(--c-red); font-size: .92em; }
+
+.acp-elicitation-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.acp-elicitation-field > legend { padding: 0; }
+.acp-elicitation-field > :is(legend, label) { font-weight: 600; }
+
+.acp-elicitation-field > :is(input, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 8lh;
+  padding: 4px 7px;
+  field-sizing: content;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--term-bg);
+  color: var(--fg);
+  font: inherit;
+}
+
+.acp-elicitation-field > [aria-invalid="true"] { border-color: var(--c-red); }
+
+.acp-elicitation-choices label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 7px;
+  padding-block: 2px;
+  cursor: pointer;
+}
+
+.acp-elicitation-choices input { margin: 0; accent-color: var(--accent); }
+.acp-elicitation-choices small { display: block; color: var(--acp-dim); font-size: .92em; }
+.acp-pane .acp-elicitation-clear { align-self: flex-start; padding: 0 6px; font-size: .88em; }
+
+.acp-elicitation-url {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  background: var(--term-bg);
+  color: var(--acp-dim);
+  user-select: text;
+}
+
+.acp-elicitation-url strong { color: var(--fg); text-decoration: underline; }
+
+/* 長表單捲動時，送出／拒絕／關閉一直看得到。 */
+.acp-elicitation-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  padding-block: 4px;
+  background: var(--acp-surface);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.acp-elicitation-opened {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 2px 10px;
+  background: var(--acp-surface);
+  font-size: .92em;
+  overflow-wrap: anywhere;
+}
+
+.acp-pane .acp-elicitation-opened button { padding: 0 6px; border-color: transparent; background: transparent; }
+.acp-status[data-state="question"] { --acp-status-color: var(--c-yellow); }

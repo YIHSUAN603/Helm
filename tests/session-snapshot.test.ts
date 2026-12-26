@@ -160,6 +160,15 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
   check("legacy snapshots default UI fields", legacy?.sidebarHidden === undefined && legacy?.zoomedId === undefined);
 }
 
+// 預設 Space 已被刪除：孤兒歸到第一個既有 Space，選取也不可指向它。
+{
+  const orphan = projectSnapshot({ sessions: [sess("o", { workspaceId: "default" })], trees: {}, activeId: "o", savedAt: 0 });
+  const rehomed = reconcileSnapshot(roundTrip(orphan)!, ["ws-b", "ws-a"]);
+  check("orphaned session moves to the first known space", rehomed.sessions[0].workspaceId === "ws-b");
+  const gone = projectSnapshot({ sessions: [], trees: {}, activeId: null, emptyWorkspaceId: "default", savedAt: 0 });
+  check("deleted default is not kept as the empty selection", reconcileSnapshot(roundTrip(gone)!, ["ws-a"]).emptyWorkspaceId === null);
+}
+
 // ----------------------------------------------------- 模擬一次完整的重啟
 // 存檔 → JSON → 讀回 → 收斂，佈局與歸屬都應該原封不動地重建出來。
 {
@@ -1036,6 +1045,14 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
   check("抽屜狀態相同（不同物件）→ 等值", snapshotFieldsEqual(
     sess("a", { ...acpBase, acpDrawer: { open: true, height: 240 } }),
     sess("a", { ...acpBase, acpDrawer: { open: true, height: 240 } })));
+}
+
+// ---- worktree 分支 ----
+{
+  const s = sess("w", { worktreeBranch: "feature/x" });
+  const archived = toArchivedSession(s, undefined, 5);
+  check("worktreeBranch 寫進快照", archived.worktreeBranch === "feature/x");
+  check("worktreeBranch 改變 → 欄位不等", !snapshotFieldsEqual(s, sess("w")));
 }
 
 console.log(`\nsession-snapshot: ${passed} checks passed`);

@@ -2,81 +2,56 @@ import { fleetStateOfSession } from "../../store/fleet.ts";
 import type { SidebarSession } from "../../store/sidebarProjection";
 import type { WorkspaceGroup } from "../../store/workspaceGroups";
 
-interface SpaceActivity {
+export interface SpaceActivity {
   id: string;
   name: string;
   waiting: SidebarSession[];
   busy: number;
-  error: boolean;
-  done: boolean;
+  error: number;
+  /** 還沒看過的完成。 */
+  done: number;
 }
 
 export type SpaceRow =
-  | { kind: "space"; key: string; space: SpaceActivity; heading?: "waiting" | "busy" | "alerts" }
-  | { kind: "session"; key: string; space: SpaceActivity; session: SidebarSession }
-  | { kind: "idle"; key: "idle" };
+  | { kind: "space"; key: string; space: SpaceActivity }
+  | { kind: "session"; key: string; space: SpaceActivity; session: SidebarSession };
 
 /**
- * Bucket once, in workspace order. Error and unseen completions are independent of placement.
- * `attentionOnly`（側欄篩選「只看需要處理的」）：只留有 waiting／error／未讀 done 的
- * Space —— waiting 照常在最上面，其餘有錯誤或完成的 Space 接在「alerts」標題下；
- * 忙碌中與閒置的 Space 都不顯示，閒置群組的開關也不出現。
+ * Space 依 `workspaces[]` 的順序排成一份清單，agent 狀態只影響提示、不影響位置。
+ * 等待中的 session 緊接在所屬 Space 之下。`rows` 的順序即畫面上按鈕的順序。
  */
 export function spaceNavigationLayout(
   groups: readonly WorkspaceGroup<SidebarSession>[],
-  idleOpen: boolean,
-  attentionOnly = false,
 ) {
-  const waiting: SpaceActivity[] = [];
-  const busy: SpaceActivity[] = [];
-  const idle: SpaceActivity[] = [];
-  let waitingCount = 0;
-  for (const { workspace, sessions } of groups) {
+  const spaces: SpaceActivity[] = groups.map(({ workspace, sessions }) => {
     const space: SpaceActivity = {
       id: workspace.id,
       name: workspace.name,
       waiting: [],
       busy: 0,
-      error: false,
-      done: false,
+      error: 0,
+      done: 0,
     };
     for (const session of sessions) {
       if (session.status === "exited") continue;
       switch (fleetStateOfSession(session)) {
-        case "waiting":
-          space.waiting.push(session);
-          waitingCount++;
-          break;
+        case "waiting": space.waiting.push(session); break;
         case "busy": space.busy++; break;
-        case "error": space.error = true; break;
-        case "done": space.done = true; break;
+        case "error": space.error++; break;
+        case "done": space.done++; break;
       }
     }
-    if (space.waiting.length) waiting.push(space);
-    else if (space.busy) busy.push(space);
-    else idle.push(space);
-  }
+    return space;
+  });
 
-  const rows: SpaceRow[] = [];
-  function append(space: SpaceActivity, heading?: "waiting" | "busy" | "alerts") {
-    rows.push({ kind: "space", key: `space:${space.id}`, space, heading });
-    for (const session of space.waiting) {
-      rows.push({ kind: "session", key: `session:${session.id}`, space, session });
-    }
-  }
-  waiting.forEach((space, i) => append(space, i === 0 ? "waiting" : undefined));
-  if (attentionOnly) {
-    const alerts = [...busy, ...idle].filter((space) => space.error || space.done);
-    alerts.forEach((space, i) => append(space, i === 0 ? "alerts" : undefined));
-    return { rows, idle: [], waitingCount, orderedIds: [...waiting, ...alerts].map((s) => s.id) };
-  }
-  busy.forEach((space, i) => append(space, i === 0 ? "busy" : undefined));
-  if (idle.length) {
-    rows.push({ kind: "idle", key: "idle" });
-    if (idleOpen) idle.forEach((space) => append(space));
-  }
+  const rows: SpaceRow[] = spaces.flatMap((space): SpaceRow[] => [
+    { kind: "space", key: `space:${space.id}`, space },
+    ...space.waiting.map((session): SpaceRow => (
+      { kind: "session", key: `session:${session.id}`, space, session }
+    )),
+  ]);
 
-  return { rows, idle, waitingCount, orderedIds: [...waiting, ...busy, ...idle].map((s) => s.id) };
+  return { spaces, rows, orderedIds: spaces.map((s) => s.id) };
 }
 
 export function adjacentSpace(ids: readonly string[], id: string): string | undefined {

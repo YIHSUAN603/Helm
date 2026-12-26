@@ -98,16 +98,19 @@ below.
    Install `claude-agent-acp` or `codex-acp`, respectively, and make sure the
    adapter is on your `PATH`. Press `Enter` to send a message and
   `Shift+Enter` for a new line. Terminal search and dropping files to insert
-  a path are available in shell panes.
+   a path are available in shell panes. In ACP panes, `↑` / `↓` recall earlier
+   prompts, cancelling a turn puts its prompt back in the input, and adapters
+   that support prompt suggestions show one you can fill in with `Tab`
+   (turn it off in Settings).
 4. When an agent asks for approval, Helm shows the approval panel. ACP panes
    also show the options provided by the adapter in the conversation.
 
 ## Organizing sessions
 
-The sidebar lists **Spaces** above the current Space's terminals. Spaces that
-need input come first, followed by running Spaces and a collapsible idle list.
-Select a waiting row to focus its terminal, or select a Space to switch to it
-and continue browsing the sidebar. `Ctrl+A g` focuses the Space list, where
+The sidebar lists **Spaces** above the current Space's terminals, in the order
+you arrange them; agent status never moves a Space. Terminals waiting for input
+appear as rows directly beneath their Space. Select a waiting row to focus its
+terminal, or select a Space to switch to it and continue browsing the sidebar. `Ctrl+A g` focuses the Space list, where
 `↑` / `↓` and `Home` / `End` move focus and `Enter` opens the focused item.
 
 - Choose **New empty Space** from the **+** beside Spaces, then use **Open first
@@ -115,9 +118,11 @@ and continue browsing the sidebar. `Ctrl+A g` focuses the Space list, where
 - Choose **Open project folder** from the same menu to open a shell in a folder.
   Opening that folder again reuses its Space.
 - Use **⋯** beside the current Space name to rename it, set or clear its folder,
-  change its startup settings, or delete it and close its terminals. The
-  default Space is always available.
+  change its startup settings, or delete it and close its terminals. Any Space,
+  including the first one, can be deleted as long as another one remains.
 - Use **+ Terminal** or its launcher menu to open another terminal in the current Space.
+- **Reorder Spaces** — drag a Space up or down, or focus it and press
+  `Shift+↑`/`Shift+↓` (`Shift+K`/`Shift+J`). The order is remembered.
 - **Reorder sessions** — drag sessions within their category.
 - **Rename a session** — double-click it, or select it and press `F2` or
   `r` (`Ctrl+A r` works from anywhere). Handy when three tabs are all
@@ -140,6 +145,17 @@ which opens a new conversation with the saved launcher settings.
 
 If a Space's folder is unavailable, Helm shows its path struck through and
 starts new shells there in your home directory.
+
+### Parallel work with git worktrees
+
+Choose **Open in a new git worktree…** from the launcher menu (▾) or the command palette to start a terminal or ACP agent on its own branch and folder, so several agents can change one repository without stepping on each other. Uncommitted changes are not carried over, and Helm installs nothing and copies no untracked files.
+
+Closing the session never deletes the worktree. Clean up yourself when you are done:
+
+```bash
+git worktree remove ../<repo>-<name>
+git branch -d feature/<name>
+```
 
 ## Split groups
 
@@ -320,7 +336,7 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | `Tab` | Cycle Focus Region |
 | `Shift+Tab` | Cycle Focus Region (Backward) |
 | `i` | Back to Terminal |
-| `/` | Find in Terminal |
+| `/` | Find in Terminal or ACP Conversation |
 | `?` | Keyboard Shortcuts |
 | `a` | Send Ctrl+A to Terminal |
 
@@ -341,8 +357,8 @@ Use Ctrl+A g to reach the sidebar. Rename fields keep their text editing shortcu
 | `↓ · ↑ · j · k` | Move up or down across the Space and terminal lists |
 | `Home · End · g · G` | Jump to the first or last row of the focused list |
 | `→ · l` | From the Space list, focus the selected Space’s active or first terminal row. In an empty Space, focus New Terminal. |
-| `Shift+↑ · Shift+K` | Move the terminal up in its category |
-| `Shift+↓ · Shift+J` | Move the terminal down in its category |
+| `Shift+↑ · Shift+K` | Move the Space, or the terminal within its category, up |
+| `Shift+↓ · Shift+J` | Move the Space, or the terminal within its category, down |
 | `r · F2` | Rename |
 | `c` | New terminal in this Space |
 | `w` | New empty Space |
@@ -351,7 +367,7 @@ Use Ctrl+A g to reach the sidebar. Rename fields keep their text editing shortcu
 | `e` | Archive the terminal (ends its process; resume from Archived) |
 | `Delete · Backspace · x` | Close terminal (asks first) |
 | `Esc` | Back to the terminal |
-| `Enter · Space` | Select the focused Space, toggle the idle group, or open the focused terminal |
+| `Enter · Space` | Select the focused Space, or open the focused terminal |
 | `h · ←` | Return from the terminals to the Space list |
 
 ### Git panel
@@ -445,6 +461,11 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | `Ctrl+E` | Edit the draft in an external editor |
 | `Shift+Tab` | Cycle agent modes (when there are two or more) |
 | `F2` | Cycle recently used models |
+| `Ctrl+F · ⌘F` | Find in the conversation |
+| `Enter · Shift+Enter · Esc` | In the find bar: next, previous, close |
+| `↑ · ↓` | Recall earlier prompts (from the first or last line of the input) |
+| `Tab · →` | Fill in the suggested prompt when the input is empty |
+| `Esc · Ctrl+C` | Cancel the turn and put its prompt back in the input |
 
 ### Terminal
 

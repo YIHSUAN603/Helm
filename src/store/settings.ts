@@ -30,6 +30,8 @@ export const SCROLLBACK_MAX = 100000;
 export const SIDEBAR_WIDTH_DEFAULT = 220;
 export const SIDEBAR_WIDTH_MIN = 180;
 export const SIDEBAR_WIDTH_MAX = 480;
+/** Space 清單高度的下限（px）；上限取決於視窗，由版面限制。 */
+export const SPACE_NAV_HEIGHT_MIN = 60;
 
 /** 字型下拉選單的預設選項，value 為含備援字型的完整 CSS font-family 字串 */
 export interface FontFamilyPreset {
@@ -96,6 +98,7 @@ const KEYS = {
   cursorBlink: "helm.cursorBlink",
   scrollback: "helm.scrollback",
   sidebarWidth: "helm.sidebarWidth",
+  spaceNavHeight: "helm.spaceNavHeight",
   defaultShell: "helm.defaultShell",
   defaultCwd: "helm.defaultCwd",
   acpEditor: "helm.acpEditor",
@@ -113,6 +116,7 @@ const KEYS = {
   allowOsc52Write: "helm.allowOsc52Write",
   statusSymbols: "helm.statusSymbols",
   sessionBrief: "helm.sessionBrief",
+  promptSuggestions: "helm.promptSuggestions",
   restoreSessions: "helm.restoreSessions",
   restoreScrollback: "helm.restoreScrollback",
   backgroundImage: "helm.backgroundImage",
@@ -135,6 +139,8 @@ interface SettingsState {
   // 側欄寬度（px）。agent 自動標題動輒 40 字元，預設 220px 只放得下一半，
   // 所以寬度是使用者偏好而非固定版面常數。
   sidebarWidth: number;
+  /** 側欄 Space 清單的高度（px）；null = 自動（側欄的 40%、最多 220px，不隨內容變動）。 */
+  spaceNavHeight: number | null;
   defaultShell: string;
   defaultCwd: string;
   // ACP 輸入框 Ctrl+E 用的外部編輯器指令（例如 `code --wait`）。留空時依序用 VISUAL、
@@ -163,6 +169,9 @@ interface SettingsState {
   statusSymbols: boolean;
   // 離開一陣子後回到 session，自動跳出提醒卡（目標 / 離開期間的活動）。
   sessionBrief: boolean;
+  // ACP agent 的下一步提示建議（協定尚未穩定）。每回合多一次模型請求；
+  // 只在啟動 agent 時的 initialize 讀取。
+  promptSuggestions: boolean;
   // 重啟還原：session 清單 + 分割佈局（PTY 一律是新的，不會復活行程），
   // 以及每個 pane 的 scrollback 快照重播。
   restoreSessions: boolean;
@@ -189,6 +198,7 @@ interface SettingsState {
   setCursorBlink: (v: boolean) => void;
   setScrollback: (v: number) => void;
   setSidebarWidth: (v: number) => void;
+  setSpaceNavHeight: (v: number | null) => void;
   setDefaultShell: (v: string) => void;
   setDefaultCwd: (v: string) => void;
   setAcpEditor: (v: string) => void;
@@ -206,6 +216,7 @@ interface SettingsState {
   setAllowOsc52Write: (v: boolean) => void;
   setStatusSymbols: (v: boolean) => void;
   setSessionBrief: (v: boolean) => void;
+  setPromptSuggestions: (v: boolean) => void;
   setRestoreSessions: (v: boolean) => void;
   setRestoreScrollback: (v: boolean) => void;
   setBackgroundImage: (v: string) => void;
@@ -254,6 +265,11 @@ function initialBool(key: string): boolean {
   return v === null ? true : v === "true";
 }
 
+function initialSpaceNavHeight(): number | null {
+  const v = Number(localStorage.getItem(KEYS.spaceNavHeight));
+  return Number.isFinite(v) && v >= SPACE_NAV_HEIGHT_MIN ? v : null;
+}
+
 /** 預設關閉的開關（沒寫過就是 false）。 */
 function initialBoolOff(key: string): boolean {
   return localStorage.getItem(key) === "true";
@@ -277,6 +293,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   cursorBlink: initialCursorBlink(),
   scrollback: initialScrollback(),
   sidebarWidth: initialSidebarWidth(),
+  spaceNavHeight: initialSpaceNavHeight(),
   defaultShell: localStorage.getItem(KEYS.defaultShell) || "",
   defaultCwd: localStorage.getItem(KEYS.defaultCwd) || "",
   acpEditor: localStorage.getItem(KEYS.acpEditor) || "",
@@ -292,8 +309,9 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   soundVolume: initialSoundVolume(),
   soundChoices: parseSoundChoices(localStorage.getItem(KEYS.soundChoices)),
   allowOsc52Write: initialBool(KEYS.allowOsc52Write),
-  statusSymbols: initialBoolOff(KEYS.statusSymbols),
+  statusSymbols: initialBool(KEYS.statusSymbols),
   sessionBrief: initialBool(KEYS.sessionBrief),
+  promptSuggestions: initialBool(KEYS.promptSuggestions),
   restoreSessions: initialBool(KEYS.restoreSessions),
   restoreScrollback: initialBool(KEYS.restoreScrollback),
   backgroundImage: localStorage.getItem(KEYS.backgroundImage) || "",
@@ -340,6 +358,12 @@ export const useSettingsStore = create<SettingsState>((set) => ({
     const width = Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(v)));
     localStorage.setItem(KEYS.sidebarWidth, String(width));
     set({ sidebarWidth: width });
+  },
+  setSpaceNavHeight: (v) => {
+    const height = v === null ? null : Math.max(SPACE_NAV_HEIGHT_MIN, Math.round(v));
+    if (height === null) localStorage.removeItem(KEYS.spaceNavHeight);
+    else localStorage.setItem(KEYS.spaceNavHeight, String(height));
+    set({ spaceNavHeight: height });
   },
   setDefaultShell: (v) => {
     localStorage.setItem(KEYS.defaultShell, v);
@@ -412,6 +436,10 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setSessionBrief: (v) => {
     localStorage.setItem(KEYS.sessionBrief, String(v));
     set({ sessionBrief: v });
+  },
+  setPromptSuggestions: (v) => {
+    localStorage.setItem(KEYS.promptSuggestions, String(v));
+    set({ promptSuggestions: v });
   },
   setRestoreSessions: (v) => {
     localStorage.setItem(KEYS.restoreSessions, String(v));

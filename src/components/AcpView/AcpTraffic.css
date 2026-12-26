@@ -1,0 +1,96 @@
+.acp-traffic-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: .9em;
+}
+
+.acp-traffic-controls label, .acp-traffic-tools label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.acp-traffic-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 45%);
+}
+
+.acp-traffic {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(820px, calc(100vw - 24px));
+  height: min(640px, calc(100vh - 48px));
+  padding: 12px;
+  color: var(--fg);
+  background: var(--app-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.acp-traffic header, .acp-traffic-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.acp-traffic header { justify-content: space-between; }
+
+.acp-traffic header button, .acp-traffic-tools button, .acp-traffic-controls button, .acp-traffic input[type="search"] {
+  padding: 3px 10px;
+  color: var(--fg);
+  font: inherit;
+  background: var(--hover);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.acp-traffic button:disabled { opacity: .45; }
+.acp-traffic p { margin: 0; }
+.acp-traffic-warning { color: var(--c-peach); font-size: .9em; }
+.acp-traffic-tools input[type="search"] { flex: 1; min-width: 120px; }
+.acp-traffic-status { font-size: .85em; opacity: .7; overflow-wrap: anywhere; }
+
+.acp-traffic ul {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+}
+
+.acp-traffic li > button {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 4px;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+}
+
+.acp-traffic li > button:is(:hover, :focus-visible) { background: var(--active); }
+.acp-traffic-method { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.acp-traffic-bytes { opacity: .6; white-space: nowrap; }
+
+.acp-traffic li pre {
+  margin: 2px 0 6px;
+  padding: 6px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+}

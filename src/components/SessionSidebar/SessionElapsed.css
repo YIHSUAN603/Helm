@@ -1,0 +1,14 @@
+/* 放在 .session-label 裡，所以 hover 時跟標題一起在操作按鈕下淡出。 */
+.session-elapsed {
+  flex: none;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ACP「待審批」列的狀態文字已經佔滿窄側欄，不再放時間（摘要卡仍看得到）。 */
+.session-label:has(.sidebar-mode[data-alert]) .session-elapsed {
+  display: none;
+}

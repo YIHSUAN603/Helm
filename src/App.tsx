@@ -90,6 +90,7 @@ import { runCommand } from "./commands/registry";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { onFileDrop } from "./ipc/fileDrop";
+import { dispatchAcpDrop } from "./acp/dropBus";
 import { buildDropInput } from "./components/Terminal/fileDrop";
 import { resolveDropTarget, toAreaPoint, type DropCandidate } from "./components/Terminal/dropTarget";
 import { ptyWrite } from "./ipc/pty";
@@ -244,13 +245,26 @@ const AcpTimeline = lazy(() =>
   })),
 );
 
+const AcpHistory = lazy(() =>
+  import("./components/AcpHistory/AcpHistory").then((m) => ({
+    default: m.AcpHistory,
+  })),
+);
+
 const WorkspaceRecipeDialog = lazy(() =>
   import("./components/WorkspaceRecipeDialog/WorkspaceRecipeDialog").then((m) => ({
     default: m.WorkspaceRecipeDialog,
   })),
 );
 
+const NewWorktreeDialog = lazy(() =>
+  import("./components/NewWorktreeDialog/NewWorktreeDialog").then((m) => ({
+    default: m.NewWorktreeDialog,
+  })),
+);
+
 function LazyOverlays() {
+  const worktreeWorkspaceId = useUiStore((s) => s.worktreeWorkspaceId);
   const paletteOpen = useUiStore((s) => s.paletteOpen);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const diffOpen = useUiStore((s) => s.diffTarget !== null);
@@ -258,6 +272,7 @@ function LazyOverlays() {
   const reviewOpen = useUiStore((s) => s.reviewTarget !== null);
   const shortcutsOpen = useUiStore((s) => s.shortcutsOpen);
   const timelineSessionId = useUiStore((s) => s.timelineSessionId);
+  const historySessionId = useUiStore((s) => s.historySessionId);
   const recipeWorkspaceId = useUiStore((s) => s.recipeWorkspaceId);
   const setRecipeWorkspaceId = useUiStore((s) => s.setRecipeWorkspaceId);
   return (
@@ -269,6 +284,8 @@ function LazyOverlays() {
       {lazyGitOpen && <WorkspaceLazyGit />}
       {shortcutsOpen && <ShortcutsHelp />}
       {timelineSessionId && <AcpTimeline sessionId={timelineSessionId} />}
+      {historySessionId && <AcpHistory sessionId={historySessionId} />}
+      {worktreeWorkspaceId && <NewWorktreeDialog workspaceId={worktreeWorkspaceId} />}
       {recipeWorkspaceId && (
         <WorkspaceRecipeDialog
           workspaceId={recipeWorkspaceId}
@@ -824,6 +841,13 @@ function App() {
       const { candidates, activeId: fallbackId } = dropStateRef.current;
       const target = resolveDropTarget(toAreaPoint(x, y, area), candidates, fallbackId);
       if (!target) return;
+      // ACP pane 沒有自己的 PTY：路徑交給它的輸入框當附件。落在抽屜終端機上也一樣
+      //（整個 pane 一致處理，不寫進任何 PTY）。
+      if (useSessionStore.getState().sessions.find((item) => item.id === target)?.kind === "acp") {
+        useSessionStore.getState().setActive(target);
+        dispatchAcpDrop(target, paths);
+        return;
+      }
       const input = buildDropInput(paths, IS_WINDOWS ? "windows" : "posix");
       if (!input) return; // 全是空路徑：不要送出空輸入
       // 拖放同時把該 pane 帶到前景，跟點擊 pane 的行為一致 —— 否則使用者拖完
@@ -969,8 +993,9 @@ function App() {
         openFolderSession(launchedFolder);
       } else if (!restored) {
         // Via newSession (not createSession) so it picks up the focused
-        // workspace's persisted folder and expands it if left collapsed.
-        newSession();
+        // workspace's persisted folder. 使用者沒有要求新增終端，所以不執行啟動
+        // 指令（資料夾與 env 照常套用）。
+        newSession(undefined, undefined, { recipe: false });
       }
       // App 已在執行時又從資料夾啟動一次：single-instance 已把視窗帶到前景，
       // 這裡只負責補上 session。

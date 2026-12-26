@@ -7,6 +7,7 @@
 // factory），無 React/Zustand 依賴，node 測試可直接載入。
 // 注意：側欄新增顯示欄位時，必須同步加進 SidebarSession 與 sameProjected。
 import type { Session } from "./sessions";
+import { elapsedSince } from "./stateElapsed.ts";
 
 export type SidebarSession = Pick<
   Session,
@@ -16,6 +17,9 @@ export type SidebarSession = Pick<
   acpAgentId?: string | null;
   agentLabel?: string;
   promptText?: string;
+  promptKind?: NonNullable<Session["pendingPrompt"]>["kind"];
+  /** 忙碌或等待的起點（見 stateElapsed.ts）。 */
+  since?: number;
 };
 
 /** 分類所需的最小形狀（SidebarSession 與 sessionListSections 的列都符合）。 */
@@ -59,6 +63,7 @@ let cache = new Map<string, SidebarSession>();
 
 function sameProjected(
   s: Session, p: SidebarSession, activeAgentId: string | null, acpAgentId: string | null | undefined,
+  since: number | undefined,
 ): boolean {
   return (
     s.id === p.id &&
@@ -69,10 +74,12 @@ function sameProjected(
     acpAgentId === p.acpAgentId &&
     (activeAgentId ? s.agentLabel : undefined) === p.agentLabel &&
     s.agentState === p.agentState &&
+    since === p.since &&
     s.doneSeen === p.doneSeen &&
     s.pendingApproval === p.pendingApproval &&
     Boolean(s.pinned) === Boolean(p.pinned) &&
-    s.pendingPrompt?.text === p.promptText
+    s.pendingPrompt?.text === p.promptText &&
+    s.pendingPrompt?.kind === p.promptKind
   );
 }
 
@@ -88,8 +95,9 @@ export function projectSidebarSessions(sessions: Session[]): SidebarSession[] {
     const prev = cache.get(s.id);
     const activeAgentId = activeAgentIdFor(s);
     const acpAgentId = s.kind === "acp" ? s.agentId : undefined;
+    const since = elapsedSince(s, prev);
     const proj =
-      prev && sameProjected(s, prev, activeAgentId, acpAgentId)
+      prev && sameProjected(s, prev, activeAgentId, acpAgentId, since)
         ? prev
         : {
             id: s.id,
@@ -104,6 +112,8 @@ export function projectSidebarSessions(sessions: Session[]): SidebarSession[] {
             pendingApproval: s.pendingApproval,
             pinned: s.pinned || undefined,
             promptText: s.pendingPrompt?.text,
+            promptKind: s.pendingPrompt?.kind,
+            since,
           };
     nextCache.set(s.id, proj);
     if (proj !== prevOutput[i]) changed = true;

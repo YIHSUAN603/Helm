@@ -12,7 +12,7 @@ def main() -> int:
         )
         page = context.new_page()
         boot(page)
-        opener = page.get_by_role("button", name="⚙ Settings", exact=True)
+        opener = page.get_by_role("button", name="Settings", exact=True)
         opener.click()
         dialog = page.get_by_role("dialog", name="Settings")
         panel = dialog.get_by_role("tabpanel")

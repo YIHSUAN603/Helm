@@ -5,6 +5,7 @@ import { groupTreeOf, useLayoutStore, visibleSessionIdsNow } from "./layout";
 import { markDoneSeen, nextDoneSeen } from "./doneSeen";
 import { findTreeBySession, siblingFirstSession } from "./layoutTree";
 import { resolveFocusedWorkspace, splitRunIds } from "./workspaceGroups";
+import { useWorkspaceStore } from "./workspaces";
 import { moveSessionOrder } from "./sidebarOrder";
 import {
   addArchived as addArchivedEntry,
@@ -84,6 +85,9 @@ export interface Session {
   // agent 的任務清單（TaskCreate / TaskUpdate / TodoWrite / update_plan）→ 提醒卡
   // 的「進度」。和 goal 同一側：重啟後仍想知道上次做到哪。
   tasks?: readonly BriefTask[];
+  // cwd 是「在新的 git worktree 中開啟」建立的工作樹時，建立當下的分支名。
+  // durable：寫進快照，pane 標題列據此標示。
+  worktreeBranch?: string;
   // 使用者自己寫給這個 session 的備註（提醒卡上編輯）。durable，會寫進快照。
   note?: string;
   // 提醒卡釘選：卡片收起時仍在 pane 右上角留一行摘要。durable。
@@ -124,6 +128,10 @@ interface SessionState {
   // 方案速率限制剩餘（Claude Code Pro/Max，來自 statusline rate_limits）。
   // 帳號級、跨 session 同一份，故存全 app 最新值而非掛在個別 session 上。
   accountPlanUsage?: PlanUsage;
+  /** Codex 帳號的方案額度：Toolbar 輪詢的本機 rollout，或 Codex ACP 窗格的額度回報。 */
+  codexPlanUsage?: PlanUsage;
+  /** 比現值舊的資料不寫入（依 observedAt，沒有就視為最舊）。 */
+  setCodexPlanUsage: (usage: PlanUsage) => void;
   /** `startup` carries what the workspace recipe contributes (env, and the
    *  fallback command used only when no launcher was chosen). Grouped rather
    *  than appended as more positional params — callers already pass three. */
@@ -133,7 +141,7 @@ interface SessionState {
     cwd?: string,
     startup?: { env?: Record<string, string>; command?: string },
     // activate: false = 不搶 active（helm-ctl 預設不切走使用者正在看的畫面）。
-    options?: { activate?: boolean },
+    options?: { activate?: boolean; worktreeBranch?: string },
   ) => string;
   closeSession: (id: string) => void;
   /**
@@ -359,7 +367,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   selectWorkspace: (id) => {
     const { sessions, activeId, emptyWorkspaceId, setActive } = get();
-    if (activeId && resolveFocusedWorkspace(sessions, activeId, emptyWorkspaceId) === id) return;
+    if (activeId && focusedWorkspaceId({ sessions, activeId, emptyWorkspaceId }) === id) return;
     const lastId = lastActiveByWorkspace.get(id);
     const target = sessions.find((s) => s.workspaceId === id && s.id === lastId)
       ?? sessions.find((s) => s.workspaceId === id);
@@ -377,6 +385,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const profile = getProfile(profileId);
     const acp = launcher && createAcpLaunch(launcher, startup?.env);
     const { sessions, activeId, emptyWorkspaceId } = get();
+    // 呼叫端拿著的 id 可能已被刪除（非同步流程、開著的對話框）：改用聚焦的
+    // Space，聚焦的也不存在時用第一個。
+    let targetWorkspaceId = workspaceId;
+    if (!targetWorkspaceId || !workspaceExists(targetWorkspaceId)) {
+      const focused = focusedWorkspaceId({ sessions, activeId, emptyWorkspaceId });
+      targetWorkspaceId = workspaceExists(focused)
+        ? focused
+        : useWorkspaceStore.getState().workspaces[0].id;
+    }
     const session: Session = {
       id,
       ...(acp && launcher && {
@@ -388,8 +405,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       title: launcher?.label ?? nextSessionTitle(sessions),
       status: "idle",
       createdAt: Date.now(),
-      workspaceId: workspaceId ?? resolveFocusedWorkspace(sessions, activeId, emptyWorkspaceId),
+      workspaceId: targetWorkspaceId,
       cwd,
+      worktreeBranch: options?.worktreeBranch,
       env: startup?.env,
       agentId: profileId,
       agentRunning: acp !== undefined || profileId !== null,
@@ -426,7 +444,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       set({
         sessions: remaining,
         activeId: sibling ?? next?.id ?? null,
-        emptyWorkspaceId: sibling || next ? null : (workspaceId ?? null),
+        emptyWorkspaceId: !sibling && !next && workspaceId && workspaceExists(workspaceId)
+          ? workspaceId
+          : null,
       });
     } else {
       set({ sessions: remaining });
@@ -812,6 +832,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  setCodexPlanUsage: (usage) => {
+    if ((usage.observedAt ?? 0) >= (get().codexPlanUsage?.observedAt ?? 0)) set({ codexPlanUsage: usage });
+  },
+
   setUsage: (id, usage) => {
     // statusline 每次整包送來 rate_limits，以整個物件替換即可（無須逐欄合併）。
     if (usage.planUsage && !samePlanUsage(usage.planUsage, get().accountPlanUsage)) {
@@ -854,9 +878,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 }));
 
+function workspaceExists(id: string): boolean {
+  return useWorkspaceStore.getState().workspaces.some((w) => w.id === id);
+}
+
 /** Shared scope for workspace panels, including spaces without terminals. */
 export function focusedWorkspaceId(state: Pick<SessionState, "sessions" | "activeId" | "emptyWorkspaceId">): string {
-  return resolveFocusedWorkspace(state.sessions, state.activeId, state.emptyWorkspaceId);
+  // workspaces store 保證清單不為空。
+  return resolveFocusedWorkspace(
+    state.sessions,
+    state.activeId,
+    state.emptyWorkspaceId,
+    useWorkspaceStore.getState().workspaces[0].id,
+  );
 }
 
 useSessionStore.subscribe((state, previous) => {

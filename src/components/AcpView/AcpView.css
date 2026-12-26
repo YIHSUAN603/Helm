@@ -407,6 +407,59 @@
   color: var(--acp-dim);
 }
 
+.acp-subagent { padding-block: 4px; }
+
+.acp-workers {
+  flex-shrink: 0;
+  padding: 4px var(--acp-gutter);
+  border-top: 1px solid var(--border);
+  color: var(--acp-dim);
+  font-size: .92em;
+}
+
+.acp-workers > summary { width: fit-content; max-width: 100%; }
+
+.acp-workers > ul {
+  max-height: clamp(2lh, 24cqh, 180px);
+  overflow: auto;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.acp-pane .acp-worker {
+  display: grid;
+  grid-template-columns: var(--acp-marker-width) minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  column-gap: .55em;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 1px 4px 1px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: inherit;
+  line-height: 1.5;
+  text-align: start;
+}
+
+.acp-pane button.acp-worker:hover { background: var(--active); }
+.acp-pane button.acp-worker:focus-visible { outline-offset: -2px; }
+.acp-worker-mark { font-weight: 700; }
+.acp-worker-mark .status-dot { display: inline-block; vertical-align: middle; }
+.acp-worker[data-status="waiting"] .acp-worker-mark { color: var(--c-yellow); }
+.acp-worker:is([data-status="running"], [data-status="background"]) .acp-worker-mark { color: var(--c-blue); }
+.acp-worker[data-status="completed"] .acp-worker-mark { color: var(--c-green); }
+.acp-worker[data-status="failed"] .acp-worker-mark { color: var(--c-red); }
+.acp-worker-title { color: var(--fg); }
+.acp-worker-detail { grid-column: 2 / -1; }
+
+.acp-worker-title, .acp-worker-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .acp-compose-field {
   display: grid;
   grid-template-columns: var(--acp-marker-width) minmax(0, 1fr);
@@ -473,6 +526,11 @@
 
 .acp-attachments .acp-shell-chip { border-color: color-mix(in srgb, var(--c-yellow) 45%, var(--border)); }
 .acp-attachments .acp-shell-chip[data-failed] { border-color: color-mix(in srgb, var(--c-red) 55%, var(--border)); }
+
+.acp-attachments { flex-wrap: wrap; }
+.acp-attachments .acp-image-chip .acp-image { max-width: 48px; max-height: 32px; border-radius: 3px; }
+.acp-image { display: block; max-width: min(100%, 420px); max-height: 320px; object-fit: contain; }
+.acp-image-placeholder { color: var(--acp-dim); font-size: .9em; }
 
 .acp-editing {
   display: flex;
@@ -689,6 +747,26 @@
   text-overflow: ellipsis;
 }
 
+/* agent 的 boolean 設定開關；放不下時整組換行，名稱過長則截斷。 */
+.acp-compose-footer:has(.acp-toggles) { flex-wrap: wrap; }
+.acp-toggles { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%; }
+.acp-pane .acp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 18ch;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--acp-dim);
+}
+.acp-pane .acp-toggle[aria-checked="true"] {
+  border-color: var(--acp-agent-color);
+  color: var(--acp-agent-color);
+}
+.acp-toggle-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .acp-hint, .acp-command-keys { color: var(--acp-dim); font-size: .94em; }
 .acp-command-keys { padding: 2px 0 1px 8px; font-size: .82em; }
 .acp-compose-footer .acp-hint { margin-inline-start: auto; }
@@ -775,7 +853,7 @@
   .acp-header { padding-block: 3px; }
   .acp-composer { padding-bottom: 4px; }
   .acp-compose-field { padding-block: 3px; }
-  .acp-compose-footer :is(.acp-model, .acp-mode, .acp-hint) { display: none; }
+  .acp-compose-footer :is(.acp-model, .acp-mode, .acp-toggles, .acp-hint) { display: none; }
   .acp-compose-footer { padding-top: 0; }
   .acp-working { padding-block: 2px; }
   .acp-composer textarea { min-height: 24px; max-height: max(40px, calc(1lh + 6px)); }
@@ -892,6 +970,20 @@
   white-space: nowrap;
 }
 .acp-header-toggle[aria-pressed="true"] { color: var(--fg); border-color: var(--acp-agent-color); }
+.acp-header-toggle[aria-disabled="true"] { opacity: .55; cursor: default; }
+.acp-history-label { margin-inline-start: 4px; }
+@container (max-width: 460px) {
+  .acp-history-label { display: none; }
+  .acp-pane .acp-history-open { padding-inline: 6px; }
+}
+/* 標頭放不下時，「歷史」改由 ACP 選單進入，狀態文字才不會被擠掉。 */
+.acp-connection .acp-history-menu { display: none; }
+@container (max-width: 420px) {
+  .acp-pane .acp-history-open { display: none; }
+  .acp-connection .acp-history-menu { display: revert; }
+}
+/* 接續時先前內容不完整的說明，放在對話最上方。 */
+.acp-replay-gap { color: var(--acp-dim); font-size: .88em; font-style: italic; }
 .acp-auto-toggle[data-on] {
   color: var(--c-yellow);
   border-color: var(--c-yellow);
@@ -918,3 +1010,12 @@
 @container (max-width: 300px) {
   .acp-header .acp-tps { display: none; }
 }
+
+.acp-terminal-output {
+  max-height: 240px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.acp-terminal-exit { color: var(--acp-dim); font-size: .85em; margin-block: 2px 6px; }
+.acp-terminal-exit[data-failed] { color: var(--c-red); }

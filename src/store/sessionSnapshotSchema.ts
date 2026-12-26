@@ -88,6 +88,8 @@ export interface SnapshotSession {
   goal?: SnapshotGoal;
   /** 提醒卡的進度（agent 的任務清單）。 */
   tasks?: BriefTask[];
+  /** session 是在 Helm 建立的 git worktree 裡開的：建立當下的分支名。 */
+  worktreeBranch?: string;
   /** 使用者備註。 */
   note?: string;
   briefPinned?: boolean;
@@ -159,6 +161,7 @@ export interface ProjectableSession {
   transcriptPath?: string;
   goal?: SnapshotGoal;
   tasks?: readonly BriefTask[];
+  worktreeBranch?: string;
   note?: string;
   briefPinned?: boolean;
   pinned?: boolean;
@@ -240,6 +243,7 @@ export function projectSession(s: ProjectableSession, carried?: string): Snapsho
   if (s.transcriptPath !== undefined) out.transcriptPath = s.transcriptPath;
   if (s.goal) out.goal = { text: s.goal.text, at: s.goal.at };
   if (s.tasks && s.tasks.length > 0) out.tasks = s.tasks.map((t) => ({ ...t }));
+  if (s.worktreeBranch) out.worktreeBranch = s.worktreeBranch;
   if (s.note) out.note = s.note;
   if (s.briefPinned) out.briefPinned = true;
   if (s.pinned) out.pinned = true;
@@ -365,6 +369,7 @@ function normalizeSession(item: unknown): SnapshotSession | null {
     briefPinned,
     pinned,
     acpDrawer,
+    worktreeBranch,
   } = item as Record<string, unknown>;
   if (typeof id !== "string" || id === "") return null;
   if (typeof title !== "string") return null;
@@ -412,6 +417,7 @@ function normalizeSession(item: unknown): SnapshotSession | null {
   const cleanTasks = normalizeSnapshotTasks(tasks);
   if (cleanTasks) out.tasks = cleanTasks;
   if (typeof note === "string" && note.trim() !== "") out.note = note;
+  if (typeof worktreeBranch === "string" && worktreeBranch !== "") out.worktreeBranch = worktreeBranch;
   if (briefPinned === true) out.briefPinned = true;
   if (pinned === true) out.pinned = true;
   const cleanDrawer = kind === "acp" ? normalizeDrawerState(acpDrawer) : undefined;
@@ -540,6 +546,8 @@ export function reconcileSnapshot(
 ): ReconciledSnapshot {
   const repairs: string[] = [];
   const known = new Set(knownWorkspaceIds);
+  // 孤兒 session 歸到第一個既有 Space（清單實務上不會是空的）。
+  const fallbackWorkspaceId = knownWorkspaceIds[0] ?? DEFAULT_WORKSPACE_ID;
 
   // (1) session 本身
   const sessions: SnapshotSession[] = [];
@@ -553,9 +561,9 @@ export function reconcileSnapshot(
     const next: SnapshotSession = { ...s };
     if (!known.has(next.workspaceId)) {
       repairs.push(
-        `session ${s.id}: workspace ${s.workspaceId} is gone -> ${DEFAULT_WORKSPACE_ID}`,
+        `session ${s.id}: workspace ${s.workspaceId} is gone -> ${fallbackWorkspaceId}`,
       );
-      next.workspaceId = DEFAULT_WORKSPACE_ID;
+      next.workspaceId = fallbackWorkspaceId;
     }
     // PTY 是新開的，所以上次記下的 busy/exited 是謊話 —— 不記進 repairs：
     // 這是每次還原的常態，不是損壞。
@@ -703,6 +711,7 @@ export function snapshotFieldsEqual(a: ProjectableSession, b: ProjectableSession
     a.goal?.at === b.goal?.at &&
     sameTasks(a.tasks, b.tasks) &&
     a.note === b.note &&
+    a.worktreeBranch === b.worktreeBranch &&
     Boolean(a.briefPinned) === Boolean(b.briefPinned) &&
     Boolean(a.pinned) === Boolean(b.pinned) &&
     sameDrawerState(a.acpDrawer, b.acpDrawer) &&

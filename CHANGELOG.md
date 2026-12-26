@@ -4,6 +4,79 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.29.2](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.2) - 2026-12-25
+
+### Added
+
+- Terminals that have been working or waiting for a minute or more show how long, such as `3m` or `2h`.
+- Resize the Space list by dragging the divider below it, or with `↑` / `↓`. Double-click it to return to the automatic height.
+
+### Changed
+
+- The Attention filter now shows one list across all Spaces, grouped into waiting, errors, and finished work you have not viewed. The filter button shows the count.
+- Each Space stays on a single line, with small badges for running, failed, and unviewed terminals.
+- Pin, archive, and close buttons appear over the row on hover or focus without shortening the title, and sidebar buttons are easier to click.
+- Status lights use different shapes by default. If you turned this off, it stays off.
+- The Space list is hidden when there is only one Space.
+- Helm now uses "Space" and "terminal" consistently across the interface.
+
+### Fixed
+
+- Opening the ACP message timeline (`Ctrl+A j`) no longer blanks the whole window on newer Chromium-based web views.
+- Plan usage in the toolbar now updates from ACP panes, and Codex no longer shows outdated usage after reaching its limit.
+- The Space list no longer changes height when Spaces are added or their state changes.
+- Status lights now have names for screen readers.
+
+## [0.29.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.1) - 2026-12-24
+
+### Added
+
+- ACP panes show a worker strip above the composer with running subagents and the sessions started from that pane with `helm-ctl`, including which ones are waiting.
+- Recall earlier prompts in the ACP composer with `↑` / `↓`. Cancelling a turn puts your prompt back if the composer is empty.
+- ACP agents that support it can suggest your next prompt. Press `Tab` or `→` to fill it in; it is never sent automatically. On by default, uses one extra model request per turn, and can be turned off in Settings.
+- Reorder Spaces by dragging, or with `Shift+↑` / `Shift+↓`.
+- Any Space can be deleted, including the default one, as long as one remains.
+
+### Changed
+
+- Spaces keep a fixed order instead of being grouped by agent state. Each row shows its own state.
+- Claude subagents in ACP panes appear in the worker strip and inside their tool call instead of as separate cards.
+- The terminal Helm opens on a fresh start no longer runs the Space's startup command. Its folder and environment variables still apply.
+
+### Fixed
+
+- ACP conversations keep following new output while the agent streams, and stop only when you scroll up.
+- Dragging a terminal outside the list no longer changes its order after the list has been scrolled.
+- The first click after a cancelled drag is no longer ignored.
+
+## [0.29.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.0) - 2026-12-23
+
+### Added
+
+- Start a terminal or ACP agent in a new git worktree from the launcher menu or command palette, so several agents can work on one repository in parallel. Splits stay in the same worktree, and closing a session never deletes it.
+- Review all changes in one multi-file viewer (`Ctrl+A v`) with a file tree, reviewed marks, and a choice of comparison: last agent turn (ACP), uncommitted changes, last commit, or against main.
+- Toggle LazyGit in a popup with `Ctrl+A l`, or press `g` in the Git panel to open it for the selected worktree. LazyGit must be installed separately.
+- Diffs can be shown side by side (`v`) and have syntax highlighting.
+- Pin terminals to the top of the list, archive them to resume later, and filter the list to the current Space or to terminals that need attention.
+- Choose a notification sound for each event type, from built-in sounds or your own wav, mp3 or ogg file. Sounds are off by default.
+- ACP composer: queue a message while the agent works or interject with `Ctrl+Enter`, run local shell commands with `!`, mention files with `@`, paste images, drop files, and edit the draft in an external editor with `Ctrl+E`.
+- ACP conversations: browse and resume the agent's earlier conversations, search with `Ctrl+F`, jump to a message you sent (`Ctrl+A j`), copy messages, export to Markdown, and clear with `/clear`.
+- ACP panes show live command output, subagent cards, grouped tool calls, turn statistics, context compaction and agent notices, and highlight code blocks.
+- Answer questions from ACP agents through forms or links in the pane.
+- ACP panes gain a terminal drawer (`Ctrl+A d`), per-session auto-approve that resets on restart, stall detection, on/off agent options, and an in-memory traffic log for troubleshooting.
+
+### Changed
+
+- In the Git panel, `g` now opens LazyGit; use `Home` to jump to the top of the list.
+- Restored terminals no longer show the button for viewing the previous history. The history is still replayed into the scrollback.
+
+### Security
+
+- Hook events are tied to the terminal that sent them, so a program in one terminal can no longer forge an approval prompt for another. Installed hooks keep working without reinstalling.
+- Terminal programs can write to the clipboard (OSC 52) only from the focused terminal while Helm is in the foreground, up to 100 KB. A new setting turns this off entirely.
+- Terminal hyperlinks (OSC 8) open only `http` and `https` addresses, in your browser.
+- Removed an unused permission that covered reading files in the home folder.
+
 ## [0.28.4](https://github.com/YIHSUAN603/Helm/releases/tag/v0.28.4) - 2026-12-22
 
 ### Added

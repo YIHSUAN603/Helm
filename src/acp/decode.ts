@@ -1,8 +1,9 @@
 import type {
   AgentAuthMethod, AvailableCommand, ConfigOption, ContentBlock, InitializeResult, NewSessionResult,
-  PermissionRequest, PlanEntry, PromptResult, SessionModeState, SessionUpdate,
-  ToolCallContent, ToolCallUpdate, UsageCost,
+  PermissionRequest, PlanEntry, PromptResult, PromptSuggestion, SessionModeState, SessionUpdate, SubagentWorkState, TerminalEvent,
+  ToolCallContent, ToolCallUpdate, ToolOrigin, UsageCost,
 } from "./types.ts";
+import { MAX_IMAGE_BASE64 } from "./images.ts";
 
 type Decoder<T> = (value: unknown) => T;
 type Fields = Record<string, unknown>;
@@ -20,6 +21,7 @@ const MAX_TEXT = 1024 * 1024;
 const MAX_LABEL = 4096;
 const MAX_ID = 256;
 const MAX_ITEMS = 1024;
+const MAX_SUGGESTIONS = 8;
 
 const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 const UNSAFE_KEY = /[\x00-\x1f\x7f-\x9f]/;
@@ -237,7 +239,7 @@ function contentBlock(value: unknown): ContentBlock | undefined {
       return { type, text: text(item.text) };
     case "image":
     case "audio":
-      return { type, data: string(item.data, MAX_TEXT), mimeType: id(item.mimeType), uri: optional(uri, item.uri) };
+      return { type, data: string(item.data, type === "image" ? MAX_IMAGE_BASE64 : MAX_TEXT), mimeType: id(item.mimeType), uri: optional(uri, item.uri) };
     case "resource": {
       const resource = record(item.resource);
       const base = { uri: uri(resource.uri), mimeType: optional(id, resource.mimeType) };
@@ -269,6 +271,8 @@ function toolContent(value: unknown): ToolCallContent | undefined {
       return { type, path: path(item.path), oldText: optional(text, item.oldText) ?? null, newText: text(item.newText) };
     case "terminal":
       return { type, terminalId: id(item.terminalId) };
+    case "session":
+      return { type, sessionId: id(item.sessionId) };
     default:
       return undefined;
   }
@@ -279,8 +283,65 @@ function location(value: unknown) {
   return { path: path(item.path), line: optional(count, item.line) };
 }
 
+const MAX_TERMINAL_DATA = 512 * 1024;
+
+// 終端機輸出保留控制碼：跳脫序列可能被切在兩個 chunk，由 TerminalBuffer 增量處理。
+// 格式不對的欄位只忽略該欄位，不讓整則工具更新失效。
+function terminalEvents(value: unknown): TerminalEvent[] {
+  const meta = read(record, value);
+  if (!meta) return [];
+  const events: TerminalEvent[] = [];
+  for (const [name, replace] of [["terminal_output", true], ["terminal_output_delta", false]] as const) {
+    const event = read((v) => {
+      const item = record(v);
+      if (typeof item.data !== "string") throw INVALID;
+      return { terminalId: id(item.terminal_id), data: item.data.slice(-MAX_TERMINAL_DATA), replace };
+    }, meta[name]);
+    if (event) events.push(event);
+  }
+  const exit = read((v) => {
+    const item = record(v);
+    return {
+      terminalId: id(item.terminal_id),
+      exit: {
+        code: read(integer, item.exit_code),
+        signal: typeof item.signal === "string" ? truncateDisplayText(cleanAcpText(item.signal), 64) : null,
+      },
+    };
+  }, meta.terminal_exit);
+  if (exit) events.push(exit);
+  return events;
+}
+
+function claudeMeta(item: Fields): Fields | null {
+  return read((value) => record(record(value).claudeCode), item._meta);
+}
+
+// 每個欄位各自驗證；格式錯誤的 _meta 只會被忽略，不影響整筆更新。
+function toolOrigin(meta: Fields | null): ToolOrigin {
+  const toolName = read(id, meta?.toolName);
+  const parentToolUseId = read(id, meta?.parentToolUseId);
+  return { ...(toolName !== null && { toolName }), ...(parentToolUseId !== null && { parentToolUseId }) };
+}
+
+export function runsInBackground(rawInput: unknown): boolean {
+  return read(record, rawInput)?.run_in_background === true;
+}
+
+/** 啟動結果表示 subagent 在背景執行；文字的判斷方式和 Claude adapter 相同。 */
+export function isAsyncLaunch(value: unknown): boolean {
+  const result = read(record, value);
+  if (result) return result.isAsync === true || result.status === "async_launched";
+  const first: unknown = Array.isArray(value) ? value[0] : value;
+  const output = typeof first === "string" ? first : read(record, first)?.text;
+  return typeof output === "string" && /^\s*Async agent launched\b/.test(output);
+}
+
 function toolCall(item: Fields): ToolCallUpdate {
-  const tool: ToolCallUpdate = { toolCallId: id(item.toolCallId) };
+  const meta = claudeMeta(item);
+  const tool: ToolCallUpdate = { toolCallId: id(item.toolCallId), ...toolOrigin(meta) };
+  // rawInput 與 rawOutput 的標記要先知道工具是 Agent／Task，由 transcript 合併時判斷。
+  if (isAsyncLaunch(meta?.toolResponse)) tool.background = true;
   const title = optional(label, item.title);
   const kind = optional((v) => knownValue(v, "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other") ?? "other", item.kind);
   const status = optional((v) => knownValue(v, "pending", "in_progress", "completed", "failed"), item.status);
@@ -291,6 +352,8 @@ function toolCall(item: Fields): ToolCallUpdate {
   if (item.locations != null) tool.locations = validItems(location, item.locations);
   if (item.rawInput !== undefined) tool.rawInput = opaque(item.rawInput);
   if (item.rawOutput !== undefined) tool.rawOutput = opaque(item.rawOutput);
+  const terminal = terminalEvents(item._meta);
+  if (terminal.length) tool.terminal = terminal;
   return tool;
 }
 
@@ -362,15 +425,83 @@ function cost(value: unknown): UsageCost {
   return { amount: nonnegative(item.amount), currency: id(item.currency) };
 }
 
+/** patch 欄位：省略與格式不對都是「不變」（schema 的 default-on-error），null 是清除。 */
+function patch<T>(decode: Decoder<T>, value: unknown): T | null | undefined {
+  return value === null ? null : value === undefined ? undefined : read(decode, value) ?? undefined;
+}
+
+/** 選填欄位格式不對時當成沒有。 */
+function lenient<T>(decode: Decoder<T>, value: unknown): T | undefined {
+  return patch(decode, value) ?? undefined;
+}
+
+function absolutePath(value: unknown): string {
+  const result = path(value);
+  if (!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(result)) throw INVALID;
+  return result;
+}
+
+function workState(value: unknown): SubagentWorkState {
+  const item = record(value);
+  const error = lenient((v) => label(record(v).message), item.error);
+  const stopReason = lenient(id, item.stopReason);
+  return { state: id(item.state), ...(stopReason && { stopReason }), ...(error && { error }) };
+}
+
+function requiredBlock(value: unknown): ContentBlock {
+  const content = contentBlock(value);
+  if (!content) throw INVALID;
+  return content;
+}
+
+// 只接受純文字：agent 給的附件名稱可能和實際檔案不符，所以含其他區塊時丟掉整筆建議。
+// 文字合計過長也整筆丟掉，絕不截斷，免得有人送出被切掉一半的提示。
+function promptSuggestion(value: unknown): PromptSuggestion | null {
+  let text = "";
+  for (const block of array(contentBlock, record(value).prompt)) {
+    if (block?.type !== "text") throw INVALID;
+    text += block.text;
+    if (text.length > MAX_LABEL) throw INVALID;
+  }
+  return text.trim() ? { text } : null;
+}
+
 function sessionUpdate(item: Fields): SessionUpdate {
   const sessionUpdate = item.sessionUpdate;
   switch (sessionUpdate) {
     case "user_message_chunk":
     case "agent_message_chunk":
     case "agent_thought_chunk": {
-      const content = contentBlock(item.content);
-      if (!content) throw INVALID;
-      return { sessionUpdate, content, messageId: optional(id, item.messageId) };
+      const { parentToolUseId } = toolOrigin(claudeMeta(item));
+      return { sessionUpdate, content: requiredBlock(item.content), messageId: optional(id, item.messageId), ...(parentToolUseId && { parentToolUseId }) };
+    }
+    case "subagent_update":
+      return {
+        sessionUpdate, sessionId: id(item.sessionId),
+        title: patch(label, item.title), description: patch(label, item.description),
+        // cancel 只有「是物件」才算支援。
+        capabilities: patch((v) => ({ cancel: lenient(record, record(v).cancel) !== undefined }), item.capabilities),
+        state: patch(workState, item.state), cwd: patch(absolutePath, item.cwd),
+      };
+    case "session_message":
+      return {
+        sessionUpdate, messageId: id(item.messageId),
+        senderSessionId: patch(id, item.senderSessionId), recipientSessionId: patch(id, item.recipientSessionId),
+        content: patch((v) => validItems(contentBlock, v), item.content),
+      };
+    case "session_message_chunk":
+      return { sessionUpdate, messageId: id(item.messageId), content: requiredBlock(item.content) };
+    case "compaction_update":
+      return {
+        sessionUpdate, compactionId: id(item.compactionId), status: id(item.status),
+        summary: patch((v) => validItems(contentBlock, v), item.summary), error: patch(label, item.error),
+      };
+    case "compaction_summary_chunk":
+      return { sessionUpdate, compactionId: id(item.compactionId), content: requiredBlock(item.content) };
+    case "notice": {
+      const title = label(item.title).trim();
+      if (!title) throw INVALID;
+      return { sessionUpdate, severity: id(item.severity), title, description: lenient(label, item.description) };
     }
     case "tool_call":
       return { sessionUpdate, ...toolCall(item), title: label(item.title) };
@@ -392,6 +523,8 @@ function sessionUpdate(item: Fields): SessionUpdate {
       };
     case "usage_update":
       return { sessionUpdate, used: count(item.used), size: count(item.size), cost: optional(cost, item.cost) };
+    case "prompt_suggestions_update":
+      return { sessionUpdate, suggestions: validItems(promptSuggestion, item.suggestions).slice(0, MAX_SUGGESTIONS) };
     default:
       throw INVALID;
   }
@@ -446,6 +579,8 @@ export function decodeInitializeResult(value: unknown): InitializeResult | null 
           const mcp = record(value);
           return { http: optional(boolean, mcp.http), sse: optional(boolean, mcp.sse) };
         }, caps.mcpCapabilities),
+        // unstable 且只影響用量顯示：格式不對就當成不支援，不能讓連線失敗。
+        quota: read(record, caps.quota) ?? undefined,
       },
       agentInfo: optional((value) => {
         const info = record(value);
@@ -502,3 +637,6 @@ export function decodeConfigResult(value: unknown): { configOptions: ConfigOptio
 export function decodeModeResult(value: unknown): object | null {
   return value === null ? {} : read(record, value);
 }
+
+// elicitation.ts 沿用同一套嚴格驗證。
+export { array, boolean, count, displayText, integer, key, number, oneOf, optional, read, record, rpcId, string };

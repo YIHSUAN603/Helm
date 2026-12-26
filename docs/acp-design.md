@@ -56,20 +56,29 @@
 | C→A | `session/new` | `cwd`（絕對路徑）、`mcpServers`（工作區未設定時為空陣列）；回 `sessionId`，可能附 `modes`、`configOptions` |
 | C→A | `session/load` | 需 `agentCapabilities.loadSession`；agent 先以 `session/update` **重播整段歷史**再回應 |
 | C→A | `session/resume` | 需 `sessionCapabilities.resume`；不重播，回 `{}` |
+| C→A | `session/list` | 需 `sessionCapabilities.list`；可帶 `cwd` 篩選與 `cursor`，回 `sessions` 與選填的 `nextCursor`，見 §6 |
 | C→A | `session/prompt` | `prompt: ContentBlock[]`；回 `{ stopReason }`：`end_turn`／`max_tokens`／`max_turn_requests`／`refusal`／`cancelled` |
 | C→A | `session/cancel` | notification；client **必須**把所有待處理的 `request_permission` 回成 `cancelled` |
 | C→A | `session/set_config_option` | 切換 mode／model 等；回完整的 `configOptions` |
 | C→A | `session/close` | 需 `sessionCapabilities.close` |
 | A→C | `session/update` | notification，見 §2.4 |
 | A→C | `session/request_permission` | 見 §2.5 |
+| A→C | `elicitation/create`、`elicitation/complete` | 向使用者提問，見 §2.6 |
+| A→C | `$/cancel_request` | `elicitation/create` 回 `-32800` 並收掉表單；`session/request_permission` 回 `cancelled` 並收掉審批 |
 
-### 2.3 Client 能力：v1 刻意全部不宣告
+### 2.3 Client 能力：v1 刻意不宣告代理操作
+
+（例外：`session.configOptions.boolean: {}` 只表示能顯示布林開關，不開放任何代理操作，所以有宣告。設定布林值時送 `{ sessionId, configId, type: "boolean", value }`。`session.compaction`、`session.notices` 也只關係到顯示，所以有宣告，見 §2.7。`subagents` 刻意不宣告，理由也在 §2.7。）
 
 `fs.readTextFile`、`fs.writeTextFile`、`terminal` 宣告後，agent 會改由 Helm 代讀寫檔、代開終端機。不宣告的理由：
 
 - **安全面最小**：Helm 不必替 agent 做路徑檢查、不必執行它要求的指令——規格明說 client 必須自己驗證路徑與指令，不能因為 agent 問過權限就跳過。不宣告就沒有這整塊攻擊面。
 - **v2 已移除這些方法**（agent 自己處理 I/O，client 只負責顯示 `terminal_update`／`terminal_output_chunk`），現在投資等於之後要拆。
 - 和使用者在 PTY 裡直接跑 CLI 的信任模型相同。
+
+**顯示用終端機（已實作）**：`terminal: false` 不變，但在 `clientCapabilities._meta` 宣告 `terminal_output: true`、`terminal_output_delta: true`。轉接器因此把指令輸出放在 tool_call 的 `_meta.terminal_output`（整段取代）／`terminal_output_delta`（附加）／`terminal_exit { exit_code, signal }`，content 只剩 `{ type: "terminal" }`。兩家轉接器欄位一致。背景指令在工具呼叫完成後仍可能續送。輸出控制碼與上限處理見 `src/acp/terminalOutput.ts`。
+
+唯一選擇性宣告的是 ACP 的不穩定（unstable）能力 `clientCapabilities.session.promptSuggestions: {}`，只在「建議下一步提示」設定開啟時（預設開啟）送出；`{}` 在協定上代表 `text` 與 `resource_link` 區塊，但 Helm 只採用純文字的建議（§5.5）。它不讓 agent 代為執行任何東西，但 adapter 每回合會多用一次模型請求。Helm 不偽裝成其他 client，也不讀取 `_meta.promptSuggestions`。
 
 ### 2.4 `session/update`（Helm 會處理的變體）
 
@@ -83,14 +92,43 @@
 | `current_mode_update`／`config_option_update` | | 代理程式設定選單的模型、推理強度與權限模式 |
 | `usage_update` | `used`、`size`、`cost?: { amount, currency }` | 工具列 context 與費用 |
 | `session_info_update` | | 標題（受 `titleLocked` 約束） |
+| `subagent_update`、`session_message(_chunk)`、`compaction_update`、`compaction_summary_chunk`、`notice` | | 見 §2.7 |
+| `prompt_suggestions_update`（unstable） | `suggestions[] { prompt: ContentBlock[] }` | 輸入框的建議提示（§5.5）。整份取代，`[]` 代表撤回 |
 
-`kind` 列舉：`read`、`edit`、`delete`、`move`、`search`、`execute`、`think`、`fetch`、`switch_mode`、`other`。`content` 類型：`content`、`diff { path, oldText | null, newText }`、`terminal { terminalId }`。
+`kind` 列舉：`read`、`edit`、`delete`、`move`、`search`、`execute`、`think`、`fetch`、`switch_mode`、`other`。`content` 類型：`content`、`diff { path, oldText | null, newText }`、`terminal { terminalId }`、`session { sessionId }`（只連到子 agent 的卡片，不代表它的狀態）。
 
 ### 2.5 `session/request_permission`
 
 - params：`sessionId`、`toolCall`（ToolCallUpdate）、`options[] { optionId, name, kind }`，`kind` 為 `allow_once`／`allow_always`／`reject_once`／`reject_always`。
 - result：`{ outcome: { outcome: "selected", optionId } }` 或 `{ outcome: { outcome: "cancelled" } }`。
 - `*_always` 的範圍與有效期由 agent 決定，client 不必實作。
+
+### 2.6 `elicitation/create`（agent 向使用者提問）
+
+宣告 `elicitation: { form: {}, url: {} }`。回覆 `{ action: "accept", content? }`、`decline` 或 `cancel`；無效請求回 `-32602`。
+
+- **範圍**：綁在 `sessionId`，或綁在尚未完成的 `requestId`（例如登入、建立 session 期間）；後者在那個請求有結果時一併取消。啟動期間等使用者回答時不計入啟動逾時。
+- **form**：支援 schema 的全部欄位型別。數量與長度有上限（64 欄、每欄 512 個選項、同時 16 個請求）。`pattern` 只顯示、不執行：它是不可信的正規表示式，JS 引擎可能因回溯卡住 UI，由 agent 自己再驗。表單裡的網址不可點。
+- **url**：只收 http／https。顯示正規化後的完整網址並突顯網域，對非 HTTPS、punycode 與 `帳號@網域` 警示；按下「在瀏覽器開啟」才回 `accept` 並開啟，不預先載入。
+- **阻塞與非同步**：預設視為阻塞型，session 進入 `waiting`（kind `question`）。Codex 的 `_meta.codex.delivery: "async"` 不阻塞：只發一次提醒，回合結束或取消後仍可作答，回答後可能在沒有 `session/prompt` 的情況下繼續串流。
+- **收尾**：`session/cancel` 與回合結束取消該回合的阻塞型提問；`/clear` 取消舊工作階段的全部提問；行程結束、切換 agent、關閉時直接丟棄。閒置時收到的阻塞型提問照常顯示。
+- **不是審批**：自動核准、全部核准、ApprovalPanel 與 helm-ctl 的 `approve`／`reject` 都不會代答，`send` 回 `invalid_state`。唯一入口是 `respondAcpElicitation`。
+
+### 2.7 子 agent、context 壓縮與即時通知
+
+**子 agent**（`subagents.ts` 的 `SubagentTracker`）。Helm 刻意不宣告 `subagents` 能力：Claude 轉接器因此會讓回合開著直到背景子代理結束，`busy` 與審批才正確；子代理改以工具呼叫的 `_meta.claudeCode` 辨識，顯示在 Worker 狀態列與工具呼叫內。以下規則適用於仍主動送來 child session 的轉接器。
+
+- **登記**：`subagent_update` 外層的 `sessionId` 是親代。只有主 session 或已登記的 child 能宣告新的 child；換親代、成環、深度超過 16 都拒收。沒登記的 session，更新丟棄、權限請求回 `cancelled`、提問拒絕。
+- **狀態**：`session/load` 回應之前的 state 與 capabilities 是歷史，不當成現況。行程結束後，沒結束的 child 顯示「狀態不明」，不推測結果。
+- **不影響主 session**：child 的 usage、plan、標題只留在它自己的紀錄；燈號仍依主回合。例外：變更檔案計入 session（相對路徑以 child 的 cwd 解析，重播不計）、任何更新都算停滯偵測的心跳、審批與提問會讓 session 進入 `waiting`。
+- **審批**：和主 session 同一套規則，標題帶來源（動作在前、來源在後）。child 的請求不隨主回合結束而取消；child 回報 `idle` + `cancelled` 時才收掉。有 child 時，主 session 在回合外的權限請求也會受理（它可能正在處理背景 child 的結果）。
+- **取消**：`session/cancel` 只送給宣告了 `capabilities.cancel` 的 child。`/clear` 會取消能取消的 child。
+- **上限**：256 個 child、每個 100 筆與約 8 MB、全部約 32 MB。超量先清最久沒動靜的已停止者；全部都在執行時拒收新的。
+- **不寫進歷史**：重新載入時由 `session/load` 的重播，依相鄰訊息把卡片放回原位（`placeReplayedSubagents`）。
+
+**context 壓縮**：以 `compactionId` 更新同一列，位置是第一次出現的地方；summary 可展開。行程結束時還沒完成的顯示狀態不明。
+
+**即時通知**（`notices.ts`）：顯示在輸入框上方，不進對話、通知中心與桌面通知，也不改變狀態。最多 4 則，相同內容合併計數；`info` 在看得見時 12 秒後收起，其他由使用者關閉。
 
 ## 3. 可用的 agent（2026-12 查證）
 
@@ -179,12 +217,13 @@ acp?: {
 | `agent_thought_chunk`／`agent_message_chunk` | `thinking` |
 | 有任何 `tool_call` 為 `pending`／`in_progress` | `tool` |
 | 有待回覆的 `request_permission` | `waiting`（kind `approval`） |
+| 有待回答的阻塞型 `elicitation/create`（不限回合中） | `waiting`（kind `question`）；同時有審批時審批優先 |
 | `stopReason: end_turn` | `done` |
 | `stopReason: cancelled` | 清除狀態（使用者自己取消，不發完成通知） |
 | `refusal`／`max_tokens`／`max_turn_requests`、JSON-RPC error | `error` |
 | 行程結束且這一輪仍在進行 | `markInterrupted`（同 PTY 的 `onExit`） |
 
-`waiting` 優先於其他狀態；權限請求回覆後依剩下的 tool call 重新推導。不需要 `TOOL_HOLD_MS`、`programScanVerdict` 等掃描補丁，也不執行 `onScan`／`onTitle`。通知走 `detectAgentEvent` 的邊緣判斷，所以 `done`／`error`／`stalled`／`interrupted` 與 PTY session 行為一致。
+`waiting` 優先於其他狀態；權限請求回覆後依剩下的 tool call 重新推導。不需要 `TOOL_HOLD_MS`、`programScanVerdict` 等掃描補丁，也不執行 `onScan`／`onTitle`。通知走 `detectAgentEvent` 的邊緣判斷，所以 `done`／`error`／`stalled`／`interrupted` 與 PTY session 行為一致。`stalled` 的心跳由 ACP runtime 自己記（送出 prompt、`session/update`、權限請求與回覆後）；等待審批期間停止倒數，避免把使用者的沉默當成 agent 卡住。
 
 ### 5.2 審批
 
@@ -212,7 +251,7 @@ acp?: {
 | `plan.entries` | `tasks` |
 | `session_info_update` 的標題 | `setTitle`（受 `titleLocked` 約束，同 OSC 標題） |
 
-帳號層級的方案用量（statusline 的 `rate_limits`）ACP 沒有對應，ACP session 不更新 `accountPlanUsage`。
+帳號層級的方案用量來自 ACP unstable 的 `quota/status` 與 `quota/status_update`（`src/acp/quota.ts`）：agent 宣告 `agentCapabilities.quota` 時，Helm 在 session 就緒後查詢一次，之後由 agent 在回合中推送完整快照。只取方案池的 5 小時與每週視窗（Claude 是 `plan` 池的 `five_hour`／`seven_day`，Codex 是 `codex` 池中 `window` 為 `PT5H`／`P7D` 的項目）。`claude-code` 的 session 更新 `accountPlanUsage`（與 statusline 的 `rate_limits` 共用，後到的覆蓋先到的）；快照沒有方案額度時保留上一次的值。`codex` 的 session 更新 `codexPlanUsage`，與工具列每 30 秒讀取的本機 rollout 共用；兩者依 `observedAt` 比新舊，較舊的不寫入，因為額度用盡後 rollout 不再更新，舊值不能蓋掉 ACP 回報的現況。
 
 ### 5.5 對話視圖 `AcpView`
 
@@ -224,7 +263,12 @@ acp?: {
 - 處理中的一輪可用 `Esc`（輸入框為空時）或 `Ctrl+C`（沒有選取文字時）送出 `session/cancel`。
 - 點選輸入框下方的模型按鈕或輸入 `/model`，依序選擇模型與推理強度（清單以 ↑↓ 選擇、Enter 確認、Esc 關閉）。選定模型後重新讀取 adapter 回報的推理強度選項，有選項才進入第二步。adapter 沒有提供模型設定、但宣告了自己的 `/model` 指令時，`/model` 照常送給 adapter（`opensAcpModelPicker`）。
 - 權限模式是輸入框下方獨立的下拉選單；只支援舊版 `modes` 的 adapter 使用 `session/set_mode`。工作目錄與剩餘 context 顯示在標頭。
+- **提示歷史**：游標在第一行時按 `↑` 叫回較早的提示，在最後一行時按 `↓` 往回走，走過最新一筆後還原原本的草稿與附件。來源是對話紀錄的使用者訊息（含封存與還原的紀錄），不另外保存；連續重複的合併，內容被截斷的略過。本機送出的附件會一起叫回；還原與重播的紀錄只叫回文字。
+- **取消後放回輸入框**：使用者取消且 `stopReason` 為 `cancelled` 時，剛送出的文字與附件放回空的輸入框（已有內容則不覆蓋），只放回一次。controller 保留送出時的原文，不從清理、截短過的對話紀錄取回。
+- **建議提示**：`suggestions` 缺少或不是陣列時整則更新無效；單一建議格式錯誤、含文字以外的區塊、合併後的文字只有空白或超過 4096 字時只丟該筆（絕不截斷），文字會清除控制序列，最多保留 8 筆。**不接受 agent 提供的附件**：`resource_link` 的名稱由 agent 決定，可能和實際指向的檔案不符，使用者送出前看不出來；叫回重播的歷史時也因此只還原文字。這條連線在 `initialize` 時未開啟設定的話，一律忽略此更新。輸入框與附件皆空時，第一筆以提示文字（placeholder）顯示，按 `Tab`、`→` 或「填入」放進輸入框，絕不自動送出。更新可能早於或晚於 `session/prompt` 的回應，所以回合結束時不清除；送出提示與行程結束時清除。不持久化、不進對話紀錄，重播時忽略。
 - **鍵盤分層**：`isTextEntry` 將帶有 `data-agent-input` 的 ACP 輸入框視為終端輸入區，保留 `Ctrl+A` 前綴。一般文字欄位維持原生編輯快捷鍵。
+- **對話操作**：複製訊息、匯出 Markdown、對話內搜尋與程式碼上色都只在前端處理既有的對話紀錄，不新增任何 ACP 訊息；匯出的寫檔走 `save_text_file`（儲存對話框與寫入都在 Rust）。行為細節見 CLAUDE.md「ACP 對話操作」。
+- **圖片與拖放**：把 OS 檔案拖到 ACP pane 會加成 `resource_link` 附件。輸入框可貼上 PNG、JPEG、WebP、GIF（需 adapter 宣告 `promptCapabilities.image`），以 `image` content block 送出；單張上限 5 MB、每則最多 5 張。對話紀錄以 data URL 顯示使用者與 agent 的圖片，不載入遠端 URI；記憶體預算每個 pane 48 MiB，超出時清掉最舊的；歷史快照只留標籤。
 
 ## 6. 對話切換、持久化與重啟
 
@@ -232,6 +276,7 @@ acp?: {
 - 對話標頭的「切換代理程式」沿用目前的 Helm pane ID、工作目錄、歷史與工作區。在回合與審批完成後切換；工作中的 agent 可先用 Esc 取消。前一個行程會先退出，再啟動選定的 agent。若目標 adapter 無法啟動，可在原 pane 重試，或直接按「切回原代理程式」重新接續。
 - Helm 記住各 launcher 對應的 ACP session ID。切換後，輸入區顯示是接續原工作階段或開啟新的工作階段。使用者可在送出前預覽缺少的近期對話、上一個目標和任務。選擇「只送出這則訊息」或執行 agent 宣告的斜線指令時，交接會保留到下一則訊息。切換本身不會傳送 prompt。
 - 切回原 agent 或重啟後選擇啟動時，Helm 依 `initialize` 回報的能力呼叫 `session/load` 或 `session/resume`。原 session 不存在或未提供接續能力時，Helm 在建立新的 ACP session 時顯示提示，讓使用者下次送出訊息時交接。登入或傳輸失敗會保留原 ID，供使用者處理後重試。
+- 「歷史」按鈕或命令面板可列出 agent 端既有的對話（包含直接在 CLI 開始的），預設只列目前資料夾。選擇後在新的 Helm 工作階段以 `session/load`（優先，會重播）或 `session/resume` 接續，不影響目前窗格；已開啟的對話直接切過去。工作目錄不存在時不開啟。從這裡開啟的對話若接不上，啟動會失敗並說明原因，不會改開新對話。清單不持久化；`session/delete` 不支援。
 - 快照在本機應用程式資料目錄以明文保存有長度上限的使用者和 agent 文字、附件檔名、發言 agent、交接位置及各 launcher 的 session ID。文字跟著 Helm 工作階段保存，即使切換 adapter 帳號，畫面仍會顯示同一份歷史，下一則訊息也可能攜帶交接內容。需要隔開帳號或敏感內容時，請建立新的 Helm 工作階段。重啟時可先閱讀保存的文字。附件 URI、工具細節和審批是即時資料。舊快照沒有新增欄位時仍可開啟。回放時 Helm 以原 agent 的已保存訊息辨識重複內容，不回放先前的審批與通知。
 - 內建 launcher 有固定 ID。自訂 ACP launcher 可以在 `acp.id` 設定一個唯一 ID，改顯示名稱時仍能找到相同 launcher 的 ACP session。舊設定則沿用原本的標籤、profile 和啟動指令識別。
 
@@ -260,6 +305,8 @@ acp?: {
 只為所需工作區設定清單。Agent 會啟動其中的 stdio 命令，或連線到指定的 `http` / `sse` URL。Helm 在 ACP session 建立與接續時傳送清單；若 agent 未宣告某種遠端傳輸能力，會略過該伺服器並列出名稱。清單與憑證不寫進 session 快照。需要自訂認證的 MCP 伺服器可由各 agent 的原生設定與授權流程處理。
 
 驗證時在 Claude Code 呼叫一個共用 MCP 工具，再切換到 Codex 執行相同操作。之後切回 Claude Code，確認工具可用且原對話只顯示一份。 [ACP MCP session setup](https://agentclientprotocol.com/protocol/v1/session-setup)
+
+**在新的 git worktree 中開啟**：ACP launcher 也可以選。session 的 `cwd` 就是新建立的 worktree，adapter 的 `session/new` 因此只在那個工作樹裡讀寫；是全新對話，不接續原目錄的歷史（詳見 CLAUDE.md 同名段落）。
 
 ## 7. helm-ctl
 
@@ -308,7 +355,7 @@ acp?: {
 | P0 | Claude Code／Codex launcher、ACP 對話與取消、權限審批、用量、提醒卡、變更檔案、啟動規格快照、helm-ctl `new --prompt`／`send` | ACP agent 可接收 prompt，並由 ApprovalPanel 回覆明確的選項 |
 | 已補上的介面功能 | Markdown 回覆、`/model` 模型與推理強度選單 | adapter 提供選項時，可從 ACP 窗格切換模型和推理強度 |
 | P1 | 檔案拖放、helm-ctl `cancel` | 可拖入檔案並從 helm-ctl 取消回合 |
-| P2 | `send --wait --reply`（§7.3）、子 agent 顯示（`subagent_update`）、v2 opt-in | 主控可取得 worker 的結構化結果 |
+| P2 | `send --wait --reply`（§7.3）、v2 opt-in | 主控可取得 worker 的結構化結果 |
 
 測試策略：
 
@@ -373,6 +420,8 @@ acpStderr(id: string): Promise<string>
 | `types.ts` | v1 協定型別的子集（§2） |
 | `decode.ts` | 一行文字 → 型別化的 JSON-RPC 訊息或拒收原因；`session/update` 各變體的驗證 |
 | `client.ts` | `AcpClient`：與傳輸無關（建構時給 `send(line)`），`receive(line)` 餵入收到的行；提供 `initialize`／`newSession`／`prompt`／`cancel`，以 handler 回報 `session/update` 與 `session/request_permission`；`dispose()` 讓所有等待中的 request 失敗 |
+| `elicitation.ts`、`elicitationRequests.ts`、`elicitationQueue.ts` | 提問的解碼與表單／URL 驗證、JSON-RPC 請求的收尾（每個請求只回一次）、等待回答的清單（§2.6） |
+| `subagents.ts`、`notices.ts` | 子 agent 的登記、紀錄與上限，即時通知清單（§2.7） |
 | `stateMap.ts` | turn 狀態的 reducer 與 → `AgentState` 的推導（§5.1） |
 | `transcript.ts` | 對話紀錄的 reducer（chunk 合併、tool call upsert）、最後回覆、plan → `BriefTask[]`、diff → `ChangedFile[]` |
 

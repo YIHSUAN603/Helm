@@ -1,0 +1,134 @@
+/* 子 agent 卡片：主對話裡的一列，展開後是它自己的對話。 */
+.acp-subagent, .acp-subagent-list > li, .acp-subagent-bar { --acp-tool-color: var(--c-idle); }
+.acp-subagent[data-status="running"], .acp-subagent-list > [data-status="running"] { --acp-tool-color: var(--c-blue); }
+.acp-subagent[data-status="waiting"], .acp-subagent-list > [data-status="waiting"], .acp-subagent-bar[data-waiting] { --acp-tool-color: var(--c-yellow); }
+.acp-subagent[data-status="done"] { --acp-tool-color: var(--c-green); }
+.acp-subagent[data-status="failed"] { --acp-tool-color: var(--c-red); }
+
+.acp-subagent {
+  border-inline-start: 2px solid var(--acp-tool-color);
+  padding: 2px 6px 2px 8px;
+  background: var(--acp-surface);
+  font-size: .92em;
+}
+.acp-subagent + .acp-subagent { margin-top: 4px; }
+
+.acp-subagent-heading, .acp-subagent-list > li { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+
+.acp-pane :is(.acp-subagent-toggle, .acp-subagent-summary) {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: .55em;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+}
+.acp-subagent-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.acp-subagent-status { flex: none; color: var(--acp-tool-color); }
+.acp-subagent[data-status="unknown"] .acp-subagent-status,
+.acp-subagent:is([data-status="stopped"], [data-status="cancelled"]) .acp-subagent-status { color: var(--acp-dim); }
+.acp-subagent-disclosure { flex: none; color: var(--acp-dim); }
+
+.acp-pane .acp-subagent-cancel {
+  flex: none;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--acp-dim);
+  font-size: .92em;
+}
+.acp-subagent-cancel > span { color: var(--c-red); font-size: .85em; }
+
+.acp-subagent-activity {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--acp-dim);
+}
+.acp-subagent > .acp-subagent-activity { margin-inline-start: calc(var(--acp-marker-width)); }
+.acp-subagent-error { color: var(--c-red); overflow-wrap: anywhere; }
+.acp-subagent-note, .acp-subagent-missing { color: var(--acp-dim); font-size: .92em; overflow-wrap: anywhere; }
+
+.acp-subagent-body {
+  max-height: clamp(120px, 56cqh, 560px);
+  overflow: auto;
+  margin-block: 4px;
+  padding: 6px 4px 6px 8px;
+  border-block-start: 1px solid var(--border);
+}
+/* 巢狀的子 agent 只用最外層的捲軸。 */
+.acp-subagent .acp-subagent .acp-subagent-body { max-height: none; }
+.acp-subagent-body > * + * { margin-top: 8px; }
+
+.acp-subagent-plan { margin: 0; padding: 0; list-style: none; color: var(--acp-dim); }
+.acp-subagent-plan > [data-status="in_progress"] { color: var(--fg); }
+
+.acp-pane .acp-subagent-link { display: block; margin-block: 4px; padding: 2px 8px; }
+
+.acp-subagent-bar {
+  flex-shrink: 0;
+  margin: 0 var(--acp-gutter) 4px;
+  padding: 2px 8px;
+  border-inline-start: 2px solid var(--c-blue);
+  background: var(--acp-surface);
+  font-size: .92em;
+}
+.acp-subagent-bar[data-waiting] { border-inline-start-color: var(--c-yellow); }
+.acp-pane .acp-subagent-summary { width: 100%; }
+.acp-subagent-list { max-height: 24cqh; margin: 2px 0; padding: 0; overflow: auto; list-style: none; }
+.acp-subagent-list .acp-subagent-activity { flex: 1 1 0; }
+
+/* session 之間的訊息與 context 壓縮。 */
+.acp-session-message .acp-tool-heading { width: auto; }
+.acp-session-route { flex: 0 1 auto; min-width: 6ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 600; }
+.acp-session-message .acp-tool-title { flex: 1 1 0; }
+.acp-session-message[open] .acp-tool-title { visibility: hidden; }
+
+.acp-compaction { color: var(--acp-dim); font-size: .92em; }
+.acp-compaction-heading { display: flex; align-items: center; justify-content: center; gap: .55em; list-style: none; }
+.acp-compaction-heading::before, .acp-compaction-heading::after { content: ""; flex: 1 1 0; border-top: 1px dashed var(--border); }
+.acp-compaction[data-status="in_progress"] .acp-compaction-heading { color: var(--c-blue); }
+.acp-compaction[data-status="failed"] .acp-compaction-heading { color: var(--c-red); }
+.acp-compaction-more { text-decoration: underline; }
+
+/* agent 的即時通知。 */
+.acp-session-notices { flex-shrink: 0; max-height: 30%; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.acp-session-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 var(--acp-gutter) 4px;
+  padding: 2px 4px 2px 8px;
+  border-inline-start: 2px solid var(--c-idle);
+  background: var(--acp-surface);
+  font-size: .92em;
+  overflow-wrap: anywhere;
+}
+.acp-session-notice > div { flex: 1 1 auto; min-width: 0; }
+.acp-session-notice[data-tone="info"] { border-inline-start-color: var(--c-blue); }
+.acp-session-notice[data-tone="warning"] { border-inline-start-color: var(--c-yellow); }
+.acp-session-notice[data-tone="error"] { border-inline-start-color: var(--c-red); }
+.acp-session-notice-detail { color: var(--acp-dim); white-space: pre-wrap; }
+.acp-pane .acp-session-notice > button { flex: none; padding: 0 5px; border-color: transparent; background: transparent; color: var(--acp-dim); }
+
+/* 審批與提問的來源標示。 */
+.acp-request-from { color: var(--c-yellow); font-weight: 600; }
+
+@container (max-width: 460px) {
+  .acp-subagent-list .acp-subagent-activity { display: none; }
+}
+@container (max-height: 320px) {
+  .acp-subagent-bar { margin-bottom: 2px; }
+  .acp-subagent-list { max-height: 34cqh; }
+}

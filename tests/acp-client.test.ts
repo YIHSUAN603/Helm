@@ -45,6 +45,8 @@ check("initialize, new session and prompt round trip with capability restriction
   assert.equal(params.clientInfo.name, "helm");
   assert.deepEqual(params.clientCapabilities, {
     fs: { readTextFile: false, writeTextFile: false }, terminal: false,
+    session: { configOptions: { boolean: {} }, compaction: {}, notices: {} },
+    _meta: { terminal_output: true, terminal_output_delta: true },
   });
   reply({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
   assert.equal((await initializing).agentCapabilities.loadSession, true);
@@ -97,7 +99,7 @@ check("sets config and mode with ACP field names", async () => {
   const { client, sent, reply } = fake();
   const config = client.setConfigOption("s", "flag", true);
   assert.equal(sent[0].method, "session/set_config_option");
-  assert.deepEqual(sent[0].params, { sessionId: "s", configId: "flag", value: true });
+  assert.deepEqual(sent[0].params, { sessionId: "s", configId: "flag", type: "boolean", value: true });
   reply({ configOptions: [] });
   assert.deepEqual(await config, { configOptions: [] });
   const mode = client.setMode("s", "ask");
@@ -108,6 +110,10 @@ check("sets config and mode with ACP field names", async () => {
   const nullMode = client.setMode("s", "code");
   reply(null);
   assert.deepEqual(await nullMode, {});
+  const select = client.setConfigOption("s", "model", "m2");
+  assert.deepEqual(sent[3].params, { sessionId: "s", configId: "model", value: "m2" });
+  reply({ configOptions: [] });
+  await select;
 });
 
 check("rejects unknown methods, including fs, and reports invalid input", () => {
@@ -282,4 +288,15 @@ check("exposes only protocol-driven authentication methods and authenticates an 
   assert.deepEqual(sent[1].params, { methodId: "account" });
   reply({});
   assert.deepEqual(await authenticating, {});
+});
+
+check("initialize advertises prompt suggestions only when enabled", () => {
+  const base = { configOptions: { boolean: {} }, compaction: {}, notices: {} };
+  for (const [promptSuggestions, session] of [[true, { ...base, promptSuggestions: {} }], [false, base]] as const) {
+    const { client, sent } = fake();
+    void client.initialize({ promptSuggestions }).catch(() => {});
+    const params = sent[0].params as { clientCapabilities: { session?: object } };
+    assert.deepEqual(params.clientCapabilities.session, session);
+    client.dispose();
+  }
 });

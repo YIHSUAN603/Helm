@@ -68,11 +68,15 @@ interface UiState {
   /** Workspace whose startup-recipe dialog is open; null when closed.
    *  Modal, so at most one — same shape as the rename ids above. */
   recipeWorkspaceId: string | null;
+  /** 「在新的 git worktree 中開啟」對話框的目標 workspace；null = 關閉。 */
+  worktreeWorkspaceId: string | null;
   /** Session whose pane is showing the find bar; null when no pane is searching.
    *  Per-pane rather than global: the bar searches only its own terminal. */
   searchSessionId: string | null;
   /** 時間軸（跳到送過的訊息）要列出的 ACP session；null = 關閉。 */
   timelineSessionId: string | null;
+  /** 歷史對話清單的來源 ACP session（用它的連線列出對話）；null = 關閉。 */
+  historySessionId: string | null;
   /** 時間軸選中的訊息：AcpView 看到新的 seq 就捲過去並短暫高亮。 */
   acpJump: { sessionId: string; index: number; seq: number } | null;
   toggleFiles: () => void;
@@ -91,7 +95,9 @@ interface UiState {
   setSidebarPendingAction: (action: SidebarPendingAction | null) => void;
   setRecipeWorkspaceId: (id: string | null) => void;
   setSearchSessionId: (id: string | null) => void;
+  setWorktreeWorkspaceId: (id: string | null) => void;
   setTimelineSessionId: (id: string | null) => void;
+  setHistorySessionId: (id: string | null) => void;
   requestAcpJump: (sessionId: string, index: number) => void;
   openDiff: (target: DiffTarget) => void;
   closeDiff: () => void;
@@ -116,7 +122,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   sidebarPendingAction: null,
   recipeWorkspaceId: null,
   searchSessionId: null,
+  worktreeWorkspaceId: null,
   timelineSessionId: null,
+  historySessionId: null,
   acpJump: null,
   toggleFiles: () => set({ filesOpen: !get().filesOpen }),
   setFilesOpen: (v) => set({ filesOpen: v }),
@@ -135,7 +143,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   setSidebarPendingAction: (action) => set({ sidebarPendingAction: action }),
   setRecipeWorkspaceId: (id) => set({ recipeWorkspaceId: id }),
   setSearchSessionId: (id) => set({ searchSessionId: id }),
+  setWorktreeWorkspaceId: (id) => set({ worktreeWorkspaceId: id }),
   setTimelineSessionId: (id) => set({ timelineSessionId: id }),
+  setHistorySessionId: (id) => set({ historySessionId: id }),
   requestAcpJump: (sessionId, index) => set({ acpJump: { sessionId, index, seq: (get().acpJump?.seq ?? 0) + 1 } }),
   openDiff: (target) => set({ diffTarget: target }),
   closeDiff: () => set({ diffTarget: null }),

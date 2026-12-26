@@ -762,6 +762,213 @@ pub async fn git_push(base_dir: String, expected_branch: String) -> Result<(), S
     .map_err(|error| error.to_string())?
 }
 
+/// 大型 repo 的 checkout（含 LFS 之類的 filter）可能要好幾分鐘。
+const WORKTREE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// 絕對化並解析符號連結／短檔名：已存在的最近祖先做 canonicalize，其餘原樣接上。
+fn resolve_new_path(path: &Path) -> Option<PathBuf> {
+    let anchor = path.ancestors().find(|ancestor| ancestor.exists())?;
+    let base = anchor.canonicalize().ok()?;
+    let rest = path.strip_prefix(anchor).ok()?;
+    Some(crate::launch::strip_unc(if rest.as_os_str().is_empty() {
+        base
+    } else {
+        base.join(rest)
+    }))
+}
+
+/// 新 worktree 的目標路徑問題；None = 可用（不存在，或是空目錄）。
+fn worktree_path_problem(root: &Path, path: &str) -> Result<Option<&'static str>, String> {
+    let target = Path::new(path);
+    if !target.is_absolute()
+        || target
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Ok(Some("pathNotAbsolute"));
+    }
+    let common = checked_git(root, &["rev-parse", "--git-common-dir"])?;
+    let common = std::str::from_utf8(&common).map_err(|e| e.to_string())?;
+    let common = root.join(git_output_path(common));
+    let (Some(resolved), Some(common)) = (resolve_new_path(target), resolve_new_path(&common))
+    else {
+        return Ok(Some("pathNotAbsolute"));
+    };
+    let dot_git = resolved
+        .components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
+    if dot_git || resolved.starts_with(&common) {
+        return Ok(Some("pathInGitDir"));
+    }
+    Ok(match std::fs::symlink_metadata(target) {
+        Ok(meta) if meta.is_dir() => {
+            let empty = std::fs::read_dir(target)
+                .map_err(|e| e.to_string())?
+                .next()
+                .is_none();
+            (!empty).then_some("pathNotEmpty")
+        }
+        Ok(_) => Some("pathNotEmpty"),
+        // 某個上層是檔案時，目錄永遠建不出來。
+        Err(_) => target
+            .ancestors()
+            .skip(1)
+            .find(|ancestor| ancestor.exists())
+            .filter(|ancestor| !ancestor.is_dir())
+            .map(|_| "pathNotEmpty"),
+    })
+}
+
+fn new_branch_problem(root: &Path, branch: &str) -> Result<Option<&'static str>, String> {
+    // `-` 開頭會被當成選項；`--branch` 會把 `@{-1}` 展開，輸出不同即拒絕。
+    if branch.is_empty() || branch.starts_with('-') || branch == "HEAD" {
+        return Ok(Some("invalidBranch"));
+    }
+    let checked = git(root)
+        .args(["check-ref-format", "--branch", branch])
+        .output()
+        .map_err(|e| format!("git check-ref-format failed: {e}"))?;
+    if !checked.status.success()
+        || std::str::from_utf8(&checked.stdout).map(str::trim_end) != Ok(branch)
+    {
+        return Ok(Some("invalidBranch"));
+    }
+    // Windows／macOS 的 ref 檔案不分大小寫。
+    let fold = |name: &str| {
+        if cfg!(any(windows, target_os = "macos")) {
+            name.to_lowercase()
+        } else {
+            name.to_owned()
+        }
+    };
+    let wanted = fold(branch);
+    for existing in local_branches(root)?.iter().map(|name| fold(name)) {
+        if existing == wanted {
+            return Ok(Some("branchExists"));
+        }
+        // `feature` 與 `feature/x` 無法同時存在。
+        if existing.starts_with(&format!("{wanted}/"))
+            || wanted.starts_with(&format!("{existing}/"))
+        {
+            return Ok(Some("branchConflict"));
+        }
+    }
+    Ok(None)
+}
+
+/// 起點：None = 所選工作樹目前的 HEAD，否則必須是本機分支。
+fn start_ref(start: Option<&str>) -> String {
+    start.map_or_else(|| "HEAD".into(), |branch| format!("refs/heads/{branch}"))
+}
+
+fn worktree_problem(
+    root: &Path,
+    branch: &str,
+    path: &str,
+    start: Option<&str>,
+) -> Result<Option<&'static str>, String> {
+    if !rev_exists(root, &start_ref(start)) {
+        return Ok(Some("noStart"));
+    }
+    if let Some(problem) = new_branch_problem(root, branch)? {
+        return Ok(Some(problem));
+    }
+    worktree_path_problem(root, path)
+}
+
+// GitResult 是內部標記 enum，內容必須是 struct 才能序列化。
+#[derive(serde::Serialize)]
+pub struct WorktreeCheck {
+    problem: Option<&'static str>,
+}
+
+#[derive(serde::Serialize)]
+pub struct WorktreeAdded {
+    path: String,
+}
+
+/// 唯讀預檢，對話框即時提示衝突用；回傳問題代碼（前端翻譯）。
+#[tauri::command]
+pub async fn git_worktree_check(
+    base_dir: String,
+    branch: String,
+    path: String,
+    start: Option<String>,
+) -> Result<GitResult<WorktreeCheck>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        in_repo(&base_dir, |root| {
+            worktree_problem(Path::new(root), &branch, &path, start.as_deref())
+                .map(|problem| WorktreeCheck { problem })
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// `git worktree add -b <branch> -- <path> <start>`：只建立新分支與新工作樹，
+/// 不用 --force，失敗時也不刪除任何東西。回傳建立好的絕對路徑。
+///
+/// checkout 會執行 repo 的 post-checkout hook 與 smudge filter。這裡刻意不停用：
+/// 這是使用者明確按下的操作，等同自己在終端機執行 git，停用反而會讓 LFS 之類的
+/// 工作樹內容不完整。stdin 為 null，需要互動的 hook 會直接失敗。
+fn add_worktree(
+    base_dir: &str,
+    branch: &str,
+    path: &str,
+    start: Option<&str>,
+    timeout: Duration,
+) -> Result<GitResult<WorktreeAdded>, String> {
+    in_repo(base_dir, |root| {
+        let root = Path::new(root);
+        if let Some(problem) = worktree_problem(root, branch, path, start)? {
+            return Err(match problem {
+                "noStart" => "The start point has no commit",
+                "invalidBranch" => "Invalid branch name",
+                "branchExists" => "The branch already exists",
+                "branchConflict" => "The branch name conflicts with an existing branch",
+                "pathNotEmpty" => "The target path already exists and is not an empty directory",
+                "pathInGitDir" => "The target path must not be inside a .git directory",
+                _ => "The target path must be absolute",
+            }
+            .into());
+        }
+        let start = start_ref(start);
+        let args = ["worktree", "add", "-b", branch, "--", path, &start];
+        if let Err(error) = checked_git_timeout(root, &args, timeout) {
+            // 例如 post-checkout hook 失敗或逾時：工作樹可能已經建立，要講清楚在哪。
+            return Err(if Path::new(path).join(".git").exists() {
+                format!("{error}\nA worktree may have been left at {path}; Helm did not remove it.")
+            } else {
+                error
+            });
+        }
+        let created = resolve_new_path(Path::new(path)).ok_or("The new worktree is missing")?;
+        Ok(WorktreeAdded {
+            path: created.to_string_lossy().into_owned(),
+        })
+    })
+}
+
+#[tauri::command]
+pub async fn git_worktree_add(
+    base_dir: String,
+    branch: String,
+    path: String,
+    start: Option<String>,
+) -> Result<GitResult<WorktreeAdded>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        add_worktree(
+            &base_dir,
+            &branch,
+            &path,
+            start.as_deref(),
+            WORKTREE_TIMEOUT,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitDiff {
@@ -807,10 +1014,10 @@ fn expand_tilde(path: &str, home: Option<&str>) -> PathBuf {
 /// None when the file lies outside the repository.
 fn to_repo_relative(root: &Path, abs: &Path) -> Option<String> {
     let rel = abs.strip_prefix(root).ok()?;
-    let path = rel.to_string_lossy();
+    let path = rel.to_string_lossy().into_owned();
     #[cfg(windows)]
     let path = path.replace('\\', "/");
-    Some(path.into())
+    Some(path)
 }
 
 fn git_output_path(output: &str) -> &str {
@@ -1461,6 +1668,94 @@ mod tests {
     }
 
     #[test]
+    fn adds_a_worktree_only_for_a_new_branch_and_a_free_path() {
+        let Some(repo) = TestRepo::init("wt-add", "main") else {
+            return;
+        };
+        let dir = repo.0.join("專案 repo");
+        std::fs::create_dir(&dir).unwrap();
+        checked_git(&dir, &["init", "--quiet", "-b", "main"]).unwrap();
+        for (key, value) in [
+            ("user.name", "Helm Test"),
+            ("user.email", "test@example.invalid"),
+            ("commit.gpgSign", "false"),
+            ("core.hooksPath", "no-test-hooks"),
+            ("core.autocrlf", "false"),
+        ] {
+            checked_git(&dir, &["config", key, value]).unwrap();
+        }
+        let root = dir.to_str().unwrap();
+        let path = |name: &str| repo.0.join(name).to_str().unwrap().to_owned();
+        let add = |base: &str, branch: &str, target: &str, start: Option<&str>| {
+            add_worktree(base, branch, target, start, WORKTREE_TIMEOUT)
+        };
+        let problem =
+            |branch: &str, target: &str| worktree_problem(&dir, branch, target, None).unwrap();
+        // 尚無提交時沒有起點。
+        assert_eq!(problem("feature/a", &path("a")), Some("noStart"));
+        std::fs::write(dir.join("file.txt"), "base\n").unwrap();
+        checked_git(&dir, &["add", "file.txt"]).unwrap();
+        checked_git(&dir, &["commit", "--quiet", "-m", "initial"]).unwrap();
+
+        let target = path("專案 repo-功能 一");
+        let GitResult::Ok(added) = add(root, "feature/功能-一", &target, None).unwrap() else {
+            panic!()
+        };
+        // 序列化形狀是前端讀的契約。
+        let added = serde_json::to_value(GitResult::Ok(added)).unwrap();
+        assert_eq!(added["status"], "ok");
+        let created = added["path"].as_str().unwrap().to_owned();
+        assert!(Path::new(&created).join("file.txt").is_file());
+        assert_eq!(
+            current_branch(Path::new(&created)).as_deref(),
+            Some("feature/功能-一")
+        );
+
+        // 從 linked worktree 開啟，起點是它自己的 HEAD。
+        std::fs::write(Path::new(&created).join("linked.txt"), "linked\n").unwrap();
+        checked_git(Path::new(&created), &["add", "linked.txt"]).unwrap();
+        checked_git(Path::new(&created), &["commit", "--quiet", "-m", "linked"]).unwrap();
+        let empty = path("empty");
+        std::fs::create_dir(&empty).unwrap();
+        add(&created, "from-linked", &empty, None).unwrap();
+        assert!(Path::new(&empty).join("linked.txt").is_file());
+        add(&created, "from-main", &path("from-main"), Some("main")).unwrap();
+        assert!(!repo.0.join("from-main/linked.txt").exists());
+
+        assert_eq!(problem("main", &path("x")), Some("branchExists"));
+        assert_eq!(problem("feature", &path("x")), Some("branchConflict"));
+        assert_eq!(problem("main/x", &path("x")), Some("branchConflict"));
+        for bad in [
+            "", "-f", "--force", "a..b", "a b", "@{-1}", "HEAD", "x.lock", "a~1",
+        ] {
+            assert_eq!(problem(bad, &path("x")), Some("invalidBranch"), "{bad}");
+            assert!(add(root, bad, &path("x"), None).is_err(), "{bad}");
+        }
+        assert!(add(root, "ok", &path("x"), Some("--detach")).is_err());
+        assert_eq!(problem("ok", "relative"), Some("pathNotAbsolute"));
+        assert_eq!(problem("ok", "-f"), Some("pathNotAbsolute"));
+        for inside in [".git/x", ".git", "sub/.GIT/x"] {
+            let inside = dir.join(inside).to_str().unwrap().to_owned();
+            assert_eq!(problem("ok", &inside), Some("pathInGitDir"), "{inside}");
+        }
+        assert_eq!(problem("ok", root), Some("pathNotEmpty"));
+        let file = dir.join("file.txt").to_str().unwrap().to_owned();
+        assert_eq!(problem("ok", &file), Some("pathNotEmpty"));
+        let under_file = dir.join("file.txt").join("x");
+        assert_eq!(
+            problem("ok", under_file.to_str().unwrap()),
+            Some("pathNotEmpty")
+        );
+        // 失敗不留分支，也不動既有內容。
+        assert!(add(root, "ok", root, None).is_err());
+        assert!(!local_branches(&dir).unwrap().contains(&"ok".to_owned()));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("file.txt")).unwrap(),
+            "base\n"
+        );
+    }
+
+    #[test]
     fn unborn_branch_supports_literal_stage_unstage_and_recreated_deletion() {
         let Some(repo) = TestRepo::init("unborn", "topic") else {
             return;
@@ -1972,7 +2267,7 @@ mod tests {
 
     #[test]
     fn review_numstat_reads_binary_rows_and_honors_the_cap() {
-        let rows = b"1\t2\tsrc/a b.ts\0-\t-\timg.png\03\t0\tc\0";
+        let rows = b"1\t2\tsrc/a b.ts\0-\t-\timg.png\x003\t0\tc\0";
         let (files, more) = parse_numstat(rows, 10).unwrap();
         assert!(!more);
         assert_eq!(files[0].path, "src/a b.ts");

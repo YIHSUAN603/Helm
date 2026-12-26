@@ -80,6 +80,47 @@ export async function gitWorktreeStatus(baseDir: string): Promise<GitWorktreeSta
   }
 }
 
+/** 新 worktree 的預檢問題代碼（i18n key 是 worktree.problem.*）。 */
+export type GitWorktreeProblem =
+  | "noStart"
+  | "invalidBranch"
+  | "branchExists"
+  | "branchConflict"
+  | "pathNotAbsolute"
+  | "pathInGitDir"
+  | "pathNotEmpty";
+
+export interface GitWorktreeRequest {
+  baseDir: string;
+  branch: string;
+  path: string;
+  /** 起點本機分支；省略 = 目前 HEAD。 */
+  start?: string;
+}
+
+/** 唯讀預檢；無法檢查時回 undefined（建立時後端仍會再驗一次）。 */
+export async function gitWorktreeCheck(
+  request: GitWorktreeRequest,
+): Promise<GitWorktreeProblem | null | undefined> {
+  try {
+    const result = await invoke<{ status: "ok"; problem: GitWorktreeProblem | null } | GitReadFailure>(
+      "git_worktree_check", { ...request },
+    );
+    return result.status === "ok" ? result.problem : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 建立新分支與新 worktree，回傳建立好的路徑；失敗時 throw 後端訊息。 */
+export async function gitWorktreeAdd(request: GitWorktreeRequest): Promise<string> {
+  const result = await invoke<{ status: "ok"; path: string } | GitReadFailure>(
+    "git_worktree_add", { ...request },
+  );
+  if (result.status !== "ok") throw new Error("Not a Git worktree");
+  return result.path;
+}
+
 export function gitStageFile(baseDir: string, path: string, staged: boolean): Promise<void> {
   return invoke("git_stage_file", { baseDir, path, staged });
 }

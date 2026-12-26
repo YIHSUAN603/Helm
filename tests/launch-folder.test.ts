@@ -22,8 +22,8 @@ function check(name: string, cond: boolean) {
 
 function ws(id: string, folder?: string): Workspace {
   return folder === undefined
-    ? { id, name: id, collapsed: false }
-    : { id, name: id, collapsed: false, folder };
+    ? { id, name: id }
+    : { id, name: id, folder };
 }
 
 // --- normalizeFolderPath ---

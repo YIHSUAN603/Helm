@@ -150,7 +150,7 @@ pub struct ShellResult {
 /// 從共用額度取出最多 `want` 位元組，回傳實際取得的量。
 fn reserve(budget: &AtomicUsize, want: usize) -> usize {
     budget
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
             Some(left - left.min(want))
         })
         .map(|left| left.min(want))

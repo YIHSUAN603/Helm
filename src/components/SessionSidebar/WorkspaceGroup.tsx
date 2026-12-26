@@ -11,15 +11,10 @@ import { useSidebarDragContext, type ActiveDrag } from "./dragContext";
 
 interface WorkspaceGroupProps {
   workspace: Workspace;
-  /** 已依畫面順序排好（釘選區在前）且已套用篩選的區段（sessionListSections）。 */
+  /** 已依畫面順序排好（釘選區在前）的區段（sessionListSections）。 */
   sections: SessionListSection<SidebarSession>[];
   activeId: string | null;
   listRef: React.RefObject<HTMLDivElement | null>;
-  /**
-   * 能不能拖曳／鍵盤排序。篩選掉部分列時必須關掉：插入索引是對「畫面上的列」
-   * 算的，隱藏的列會讓它落在使用者沒指到的位置。
-   */
-  reorderable: boolean;
   /** Space 導覽被篩選隱藏時，由這裡的 tab stop 列擔任側欄的 region entry。 */
   regionEntry: boolean;
 }
@@ -37,7 +32,6 @@ export const WorkspaceGroup = memo(function WorkspaceGroup({
   sections,
   activeId,
   listRef,
-  reorderable,
   regionEntry,
 }: WorkspaceGroupProps) {
   const t = useT();
@@ -65,7 +59,7 @@ export const WorkspaceGroup = memo(function WorkspaceGroup({
   const clearDrag = useCallback(() => setDrop(undefined), []);
   const onDragOver = useCallback(
     (clientY: number, target: Element | null, active: ActiveDrag) => {
-      if (!reorderable || active.kind !== "session" || active.sourceWorkspaceId !== workspaceId) {
+      if (active.kind !== "session" || active.sourceWorkspaceId !== workspaceId) {
         clearDrag();
         return;
       }
@@ -86,13 +80,13 @@ export const WorkspaceGroup = memo(function WorkspaceGroup({
           },
       );
     },
-    [clearDrag, reorderable, workspaceId],
+    [clearDrag, workspaceId],
   );
 
   const onDrop = useCallback(
     (active: ActiveDrag) => {
       const at = dropRef.current;
-      if (!reorderable || active.kind !== "session" || active.sourceWorkspaceId !== workspaceId || at === undefined) {
+      if (active.kind !== "session" || active.sourceWorkspaceId !== workspaceId || at === undefined) {
         return;
       }
       // 區段尾端的插入索引指向下一個區段的第一列；那一列在全域陣列裡可能排在
@@ -101,11 +95,12 @@ export const WorkspaceGroup = memo(function WorkspaceGroup({
       const next = at === null ? undefined : rowsRef.current[at.index];
       reorderSession(active.id, workspaceId, next && next.section === at?.section ? next.id : null);
     },
-    [reorderSession, reorderable, workspaceId],
+    [reorderSession, workspaceId],
   );
 
   useEffect(
     () => registerGroup(workspaceId, {
+      accepts: "session",
       element: () => groupRef.current,
       over: onDragOver,
       drop: onDrop,
@@ -147,7 +142,7 @@ export const WorkspaceGroup = memo(function WorkspaceGroup({
                     tabStop={session.id === tabStopId}
                     regionEntry={regionEntry && session.id === tabStopId}
                     pinned={section.kind === "pinned"}
-                    reorderable={reorderable}
+                    reorderable
                     listRef={listRef}
                   />
                 </Fragment>

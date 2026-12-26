@@ -1,5 +1,6 @@
 import type { AgentLauncher, AcpLaunchSpec } from "../agents/types.ts";
 import { cleanAcpText, truncateDisplayText } from "./decode.ts";
+import { attachmentNames } from "./images.ts";
 import { MAX_ACP_FILES } from "./promptInput.ts";
 import type { Transcript, TranscriptEntry } from "./transcript.ts";
 import type { ContentBlock } from "./types.ts";
@@ -110,10 +111,11 @@ export function normalizeAcpConversation(value: unknown): AcpConversation | unde
 export function saveAcpHistory(entries: readonly TranscriptEntry[]): AcpHistoryEntry[] {
   return boundHistory(entries.flatMap((entry) => {
     if (entry.kind !== "user" && entry.kind !== "agent") return [];
-    // 封存項目只剩 fileNames；目前的項目另有 resource_link 附件，兩者合併（fileNames 是行範圍與 shell 結果的標籤）。
+    // 封存項目只剩 fileNames；目前的項目另有 resource_link 與圖片附件，兩者合併（fileNames 是行範圍與 shell 結果的標籤）。
+    // 圖片只存標籤，不存位元組。
     const fileNames = entry.kind === "user" && boundedFileNames([
       ...entry.fileNames ?? [],
-      ...entry.attachments.flatMap((block) => block.type === "resource_link" ? [block.name] : []),
+      ...attachmentNames(entry.attachments),
     ]);
     if (!entry.text && !fileNames) return [];
     return [{
@@ -181,12 +183,41 @@ export function archiveAcpEntries(entries: readonly TranscriptEntry[]): Transcri
 function replayMatches(entry: TranscriptEntry, saved: AcpHistoryEntry): boolean {
   if (entry.kind !== saved.kind) return false;
   if (!saved.text) {
-    const names = entry.attachments.flatMap((block) => block.type === "resource_link" ? [block.name] : []);
+    const names = attachmentNames(entry.attachments);
     return !entry.text && !!saved.fileNames?.length && saved.fileNames.length === names.length &&
       saved.fileNames.every((name, index) => name === names[index]);
   }
   const prefix = saved.text.replace(/… \[truncated\]$/, "");
   return entry.text === saved.text || (prefix !== saved.text && entry.text.startsWith(prefix));
+}
+
+/**
+ * 重播中與已存歷史重疊的部分不會再顯示（見 reconcileAcpReplay），但歷史沒有存子 agent。
+ * 依重播裡前一則訊息在歷史中的位置，把子 agent 卡片放回去。
+ */
+export function placeReplayedSubagents(
+  prior: readonly TranscriptEntry[],
+  replay: readonly TranscriptEntry[],
+): readonly TranscriptEntry[] {
+  if (!prior.length || !replay.some((entry) => entry.kind === "subagent")) return prior;
+  const cards = new Map<number, TranscriptEntry[]>();
+  let after = -1;
+  let anchored = false;
+  for (const entry of replay) {
+    if (entry.kind === "subagent") {
+      // 前面沒有對得上的訊息時不猜位置；新的回合會留在重播的尾段。
+      if (anchored && !prior.some((item) => item.kind === "subagent" && item.childId === entry.childId)) {
+        cards.set(after, [...cards.get(after) ?? [], { ...entry, archived: true }]);
+      }
+      continue;
+    }
+    if (entry.kind !== "user" && entry.kind !== "agent") continue;
+    const index = prior.findIndex((item, i) => i > after && (item.kind === "user" || item.kind === "agent") &&
+      replayMatches(entry, { kind: item.kind, text: item.text, fileNames: item.fileNames && [...item.fileNames], revision: 0 }));
+    anchored = index >= 0;
+    if (anchored) after = index;
+  }
+  return cards.size ? prior.flatMap((entry, index) => [entry, ...cards.get(index) ?? []]) : prior;
 }
 
 /** Recover only the replay tail whose predecessor we can identify in this peer's saved history. */

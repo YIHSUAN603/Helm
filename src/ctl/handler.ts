@@ -212,6 +212,12 @@ async function runNew(req: Extract<CtlRequest, { cmd: "new" }>, callerId: string
     // 不像還原流程那樣退回 $HOME：腳本應該明確失敗，而不是讓 agent 在錯的 repo 啟動。
     return fail({ code: "bad_request", message: `Directory does not exist: ${req.cwd}` });
   }
+  // 上面的 await 期間目標 Space 可能已被刪除：拒絕，而不是開到別的地方。
+  // 只比對 id：findWorkspace 也比對名稱，同名的另一個 Space 會讓它誤放行。
+  if (workspaceId !== undefined &&
+      !useWorkspaceStore.getState().workspaces.some((w) => w.id === workspaceId)) {
+    return fail({ code: "not_found", message: `No workspace matches ${workspaceId}` });
+  }
   // preflight 查過一次，但上面的 await 期間可能有另一個請求拿走了同一個名稱。
   // 從這裡到 recordSpawn 之間沒有 await，所以不會再被搶。
   if (req.name !== undefined && currentNames().has(req.name)) {
@@ -271,7 +277,7 @@ async function runSend(
   // 被標成已使用，行為和真的打字一致。
   if (target.kind === "acp") {
     if (target.agentState === "waiting") {
-      return fail({ code: "invalid_state", message: "The ACP agent is waiting for a permission decision" });
+      return fail({ code: "invalid_state", message: "The ACP agent is waiting for a decision or an answer in Helm" });
     }
     const result = sendAcpPrompt(target.id, req.text);
     if (!result.ok) {
@@ -280,6 +286,8 @@ async function runSend(
         busy: "The ACP agent is already handling a prompt",
         exited: "The ACP agent has exited",
         handoff_changed: "The ACP handoff changed before sending",
+        image_unsupported: "The ACP agent does not accept images",
+        too_large: "The ACP prompt is too large",
       };
       return fail({ code: "invalid_state", message: messages[result.reason] });
     }

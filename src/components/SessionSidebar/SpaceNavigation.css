@@ -1,24 +1,35 @@
+/* 高度與內容無關：新增 Space 或等待列出現、消失時，分隔線與下方的終端清單都不動，
+   放不下就在清單內捲動。使用者拖過分隔線時由行內樣式蓋掉；空間不夠時才縮
+   （見 SpaceDivider.css 的終端清單下限）。 */
 .space-navigation {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  box-sizing: border-box;
+  height: min(40%, 220px);
   min-width: 0;
-  max-height: 40%;
   overflow-y: auto;
   overflow-anchor: none;
-  padding: 0 8px 8px;
-  border-bottom: 1px solid var(--border);
+  padding: 1px 8px 8px;
 }
 
-.space-navigation-heading {
-  margin: 8px 0 2px;
-  padding: 0 7px;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 18px;
+/* 一個 Space 加上它的等待列。等待中的區塊以色條與底色標示，不靠標題。 */
+.space-block {
+  border-radius: 5px;
 }
 
-.space-navigation-heading:first-child {
-  margin-top: 0;
+.space-block[data-waiting] {
+  margin-block: 2px;
+  background: color-mix(in srgb, var(--c-peach) 10%, transparent);
+  box-shadow: inset 2px 0 0 var(--c-peach);
+}
+
+/* 沒有瀏覽器畫的拖曳影像，被拖的 Space 原地調淡。 */
+.space-block[data-dragging="true"] {
+  opacity: 0.4;
+}
+
+/* 避免 WebView2 把拖曳當成捲動而送出 pointercancel。 */
+.space-navigation-space {
+  touch-action: none;
 }
 
 .space-navigation-button {
@@ -62,13 +73,6 @@
   white-space: nowrap;
 }
 
-.space-navigation-idle {
-  margin-top: 4px;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-}
-
 .space-navigation-session {
   padding-inline-start: 19px;
 }
@@ -79,10 +83,25 @@
   font-size: 11px;
 }
 
-.space-navigation-alerts {
-  display: flex;
-  flex-basis: 100%;
-  gap: 6px;
+/* 狀態徽章：固定順序、只佔一行，狀態改變時列高不變。 */
+.space-navigation-space {
+  flex-wrap: nowrap;
+}
+
+.space-navigation-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 執行中的脈動只留給 session 列，Space 清單不跟著閃。多一層選擇器是為了蓋過
+   較晚載入的 SessionSidebar.css 裡的 .status-dot.agent-thinking。 */
+.space-navigation .space-navigation-badge .status-dot {
+  animation: none;
 }
 
 .space-navigation-status {
@@ -95,14 +114,14 @@
   color: var(--c-peach);
 }
 
-.space-navigation-status.error {
+.space-navigation-badge.error {
   color: var(--c-red);
 }
 
-.space-navigation-status.done {
+.space-navigation-badge.done {
   color: var(--c-green);
 }
 
-.space-navigation-status.busy {
+.space-navigation-badge.busy {
   color: var(--c-blue);
 }

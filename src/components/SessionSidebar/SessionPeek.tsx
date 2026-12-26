@@ -5,7 +5,7 @@
 // 塞進投影會讓每次任務更新都重繪整列。這裡只訂閱「目前指著的那一個」session。
 //
 // 取代了列上原本的原生 title tooltip（完整標題 + 改名提示）：兩者同時出現
-// 會疊在一起，所以那兩行也搬進卡片裡。
+// 會疊在一起，所以完整標題搬進卡片裡。
 //
 // 鍵盤：列以鍵盤取得焦點（:focus-visible）時也顯示，用 j/k 掃過側欄就能
 // 逐一看到每個 session 的摘要。
@@ -13,7 +13,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSessionStore } from "../../store/sessions";
 import { statusDotClass } from "../../store/fleet";
 import { currentTask, taskProgress } from "../../store/sessionBrief";
+import { displayFolderPath } from "../../store/launchFolder";
+import { projectSidebarSessions } from "../../store/sidebarProjection";
 import { peekTop } from "./peekPosition";
+import { useElapsedLabel } from "./SessionElapsed";
+import { stateLabelKey } from "../../store/stateElapsed";
 import { useT } from "../../i18n";
 
 /** 滑鼠停多久才顯示（掃過側欄時不該一路閃）。 */
@@ -106,6 +110,9 @@ export function SessionPeek({ listRef }: { listRef: React.RefObject<HTMLDivEleme
 function PeekCard({ target }: { target: PeekTarget }) {
   const t = useT();
   const session = useSessionStore((s) => s.sessions.find((x) => x.id === target.id));
+  const since = useSessionStore((s) =>
+    projectSidebarSessions(s.sessions).find((x) => x.id === target.id)?.since);
+  const elapsed = useElapsedLabel(since);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
@@ -122,7 +129,7 @@ function PeekCard({ target }: { target: PeekTarget }) {
   }, [target, session]);
 
   if (!session) return null;
-  const stateKey = session.agentState ?? session.status;
+  const stateLabel = t(stateLabelKey(session));
   const dotClass = statusDotClass(session);
   const waiting = session.pendingApproval ?? session.pendingPrompt?.text;
   const progress = taskProgress(session.tasks);
@@ -141,8 +148,9 @@ function PeekCard({ target }: { target: PeekTarget }) {
       </div>
       <div className="session-peek-meta">
         {session.agentLabel ? `${session.agentLabel} · ` : ""}
-        {t(`sidebar.state.${stateKey}`)}
+        {elapsed ? t("sidebar.stateElapsed", { state: stateLabel, time: elapsed }) : stateLabel}
       </div>
+      {session.worktreeBranch && <div className="session-peek-line">⑂ {session.worktreeBranch}</div>}
       {waiting && <div className="session-peek-line session-peek-waiting">⏳ {waiting}</div>}
       {session.goal && <div className="session-peek-line session-peek-clamp">🎯 {session.goal.text}</div>}
       {progress.total > 0 && (
@@ -152,7 +160,10 @@ function PeekCard({ target }: { target: PeekTarget }) {
         </div>
       )}
       {session.note && <div className="session-peek-line session-peek-clamp">📝 {session.note}</div>}
-      <div className="session-peek-hint">{t("sidebar.renameSession")}</div>
+      {session.lastReply?.text && (
+        <div className="session-peek-line session-peek-clamp">💬 {session.lastReply.text}</div>
+      )}
+      {session.cwd && <div className="session-peek-line">📁 {displayFolderPath(session.cwd, 40)}</div>}
     </div>
   );
 }
