@@ -3,16 +3,16 @@
 // 為什麼獨立成一支檔案：這裡每一個決定都直接等於「重開機之後畫面對不對」，
 // 必須能在 node 下直接測（無 React / Zustand / Tauri），所以輸入一律用結構
 // 型別描述，不 import store —— 同 sessionTitle.ts 的作法。
-// 唯一的相依是同樣純粹的 layoutTree / workspaceGroups：不變量修復本來就該用
-// layoutTree 既有的 removeLeafBySession / collectSessionIds，另寫一份等於多一
-// 份會走鐘的規則。
+// 相依的純函式來自 layoutTree / workspaceGroups / sessionBrief / acp / ctl/lineage。
+// 不變量修復本來就該用 layoutTree 既有的 removeLeafBySession / collectSessionIds，
+// 另寫一份等於多一份會走鐘的規則。
 //
 // 快照裡「有什麼」比「沒什麼」好懂，所以把界線寫在這裡：
 //   存 —— 身分（id / title / createdAt）、歸屬（workspaceId / cwd）、
 //         agent 身分（agentId / agentLabel / agentSessionIds / transcriptPath）、
 //         提醒卡的目標 / 進度 / 備註 / 釘選（goal / tasks / note / briefPinned）、
 //         側欄釘選（pinned）、ACP 終端機抽屜的開關與高度（acpDrawer），
-//         以及已封存的 session（root 的 archived）。
+//         已封存的 session（archived）與建立關係（spawnedBy）。
 //   丟 —— cost / tokensIn / tokensOut / contextLeftPercent / changedFiles /
 //         agentState / pendingApproval / pendingPrompt。
 // 丟掉的那排是「本次執行」的觀測值（sessions.ts 裡同一條分界註解）。結果是
@@ -28,6 +28,7 @@ import {
   // .ts 副檔名：讓 node 測試（strip-types 模式）能直接載入這條相依鏈。
 } from "./layoutTree.ts";
 import { DEFAULT_WORKSPACE_ID } from "./workspaceGroups.ts";
+import { pruneSpawnedBy } from "../ctl/lineage.ts";
 import { TASKS_CAP } from "./sessionBrief.ts";
 import type { BriefTask } from "../agents/hookEvents.ts";
 import { normalizeAcpLaunch } from "../acp/launch.ts";
@@ -138,6 +139,8 @@ export interface SessionSnapshot {
    * 「沒有封存」，舊版程式讀到新檔則忽略這個未知欄位，session 本身照常還原。
    */
   archived?: SnapshotArchivedSession[];
+  /** 子 session id → 直接建立者 id，可能包含已關閉的中間節點。 */
+  spawnedBy?: Record<string, string>;
 }
 
 /** projectSnapshot 讀得到的欄位（結構型別，store 的 Session 可直接餵進來）。 */
@@ -188,6 +191,7 @@ export interface ProjectSnapshotInput {
   zoomedId?: string | null;
   /** 已封存的 session；本來就是快照形狀，原樣寫出。 */
   archived?: readonly SnapshotArchivedSession[];
+  spawnedBy?: ReadonlyMap<string, string>;
 }
 
 /** 把 LayoutNode 剝成不含 node id 的 SnapshotNode（逐欄重建，不夾帶多餘欄位）。 */
@@ -302,6 +306,10 @@ export function projectSnapshot(input: ProjectSnapshotInput): SessionSnapshot {
   };
   if (input.appVersion !== undefined) snap.appVersion = input.appVersion;
   if (input.archived && input.archived.length > 0) snap.archived = [...input.archived];
+  if (input.spawnedBy?.size) {
+    const kept = pruneSpawnedBy(input.spawnedBy, new Set(sessions.map((s) => s.id)));
+    if (kept.size) snap.spawnedBy = Object.fromEntries(kept);
+  }
   return snap;
 }
 
@@ -473,7 +481,7 @@ function normalizeNode(raw: unknown, depth: number): SnapshotNode | null {
 export function normalizeSnapshot(raw: unknown): SessionSnapshot | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const {
-    version, savedAt, appVersion, activeId, sessions, groups, emptyWorkspaceId, sidebarHidden, zoomedId, archived,
+    version, savedAt, appVersion, activeId, sessions, groups, emptyWorkspaceId, sidebarHidden, zoomedId, archived, spawnedBy,
   } = raw as Record<string, unknown>;
   if (version !== SNAPSHOT_VERSION) return null;
   if (!Array.isArray(sessions)) return null;
@@ -510,6 +518,12 @@ export function normalizeSnapshot(raw: unknown): SessionSnapshot | null {
   if (typeof appVersion === "string") snap.appVersion = appVersion;
   const outArchived = normalizeArchivedList(archived, seen);
   if (outArchived.length > 0) snap.archived = outArchived;
+  if (spawnedBy && typeof spawnedBy === "object" && !Array.isArray(spawnedBy)) {
+    const entries = Object.entries(spawnedBy).filter(([child, parent]) =>
+      child.trim() !== "" && typeof parent === "string" && parent.trim() !== "" && child !== parent,
+    );
+    if (entries.length) snap.spawnedBy = Object.fromEntries(entries);
+  }
   return snap;
 }
 
@@ -525,6 +539,7 @@ export interface ReconciledSnapshot {
   zoomedId: string | null;
   /** 已封存的 session（新到舊），workspace 不在了就改歸預設 workspace。 */
   archived: SnapshotArchivedSession[];
+  spawnedBy: ReadonlyMap<string, string>;
 }
 
 /**
@@ -652,6 +667,7 @@ export function reconcileSnapshot(
     sessions, activeId, groups, repairs, emptyWorkspaceId, zoomedId,
     sidebarHidden: snap.sidebarHidden ?? false,
     archived,
+    spawnedBy: pruneSpawnedBy(new Map(Object.entries(snap.spawnedBy ?? {})), seen),
   };
 }
 

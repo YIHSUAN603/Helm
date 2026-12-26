@@ -2,7 +2,7 @@
 // 執行：node --experimental-strip-types tests/ctl-names.test.ts
 import assert from "node:assert";
 import { NAME_MAX, nameIndex, validateName } from "../src/ctl/names.ts";
-import { childrenOf, moveToEnd, treeLeafFirst } from "../src/ctl/lineage.ts";
+import { childrenOf, moveToEnd, pruneSpawnedBy, treeLeafFirst } from "../src/ctl/lineage.ts";
 import { isReadyForFirstMessage, launcherForCommand } from "../src/ctl/firstMessage.ts";
 
 let passed = 0;
@@ -65,6 +65,16 @@ check("沒有子 session 時只有 root", JSON.stringify(treeLeafFirst(tree, ali
 check("root 已關閉時只回傳存活的子孫", JSON.stringify(treeLeafFirst(tree, ["g2"], "k2")) === '["g2"]');
 const cyclic = new Map([["x", "y"], ["y", "x"]]);
 check("成環不會無窮迴圈", treeLeafFirst(cyclic, ["x", "y"], "x").length === 2);
+check("只有自己存活的環沒有祖先", pruneSpawnedBy(cyclic, new Set(["x"])).size === 0);
+check("存活節點成環時切斷回邊", pruneSpawnedBy(cyclic, new Set(["x", "y"])).size === 1);
+const saved = pruneSpawnedBy(tree, new Set(["g2", "root", "k1", "other"]));
+check("保留已關閉的中間節點", saved.get("g2") === "k2" && saved.get("k2") === "root");
+check("另一條路徑仍能接到走訪過的根", saved.get("k1") === "root");
+check("丟掉已關閉的分支與沒有存活祖先的關係", saved.size === 3 && !saved.has("other") && !saved.has("g1"));
+const shared = new Map([["b", "a"], ["c1", "b"], ["c2", "b"], ["c3", "b"]]);
+const pruned = pruneSpawnedBy(shared, new Set(["c1", "c2", "a", "c3"]));
+check("三個存活子節點共用已關閉的中間節點時保留全部四筆關係",
+  pruned.size === 4 && [...shared].every(([child, parent]) => pruned.get(child) === parent));
 check("呼叫者移到最後", JSON.stringify(moveToEnd(["g1", "k1", "root"], "k1")) === '["g1","root","k1"]');
 check("呼叫者不在其中時不變", JSON.stringify(moveToEnd(["a", "b"], "z")) === '["a","b"]');
 

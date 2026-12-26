@@ -9,6 +9,7 @@
 // 純粹的部分（格式、驗證、不變量修復）全在 sessionSnapshotSchema.ts，本檔只
 // 負責 I/O、store 讀寫與寫檔時機。
 import { useSessionStore, type Session } from "./sessions";
+import { currentSpawnedBy, restoreSpawnedBy } from "../ctl/runtime";
 import { useLayoutStore } from "./layout";
 import { useSettingsStore } from "./settings";
 import { useWorkspaceStore } from "./workspaces";
@@ -71,6 +72,8 @@ async function writeSnapshotNow(): Promise<void> {
   const { trees, zoomedId } = useLayoutStore.getState();
   const snap = projectSnapshot({
     sessions,
+    // new／split 建立 session 後同步呼叫 recordSpawn，排程寫檔時才取值就能一起存。
+    spawnedBy: currentSpawnedBy(),
     archived,
     trees,
     activeId,
@@ -186,7 +189,7 @@ export async function restoreFromSnapshot(): Promise<boolean> {
   if (!snap) return false;
 
   const workspaceIds = useWorkspaceStore.getState().workspaces.map((w) => w.id);
-  const { sessions, activeId, emptyWorkspaceId, groups, zoomedId, sidebarHidden, repairs, archived } =
+  const { sessions, activeId, emptyWorkspaceId, groups, zoomedId, sidebarHidden, repairs, archived, spawnedBy } =
     reconcileSnapshot(snap, workspaceIds);
   // 封存清單不受「還原 session」設定與「有沒有 pane 可還原」影響：它是使用者
   // 明確留下來的資料，這裡不載入，下一次寫檔就會把它從檔案裡蓋掉。
@@ -206,6 +209,7 @@ export async function restoreFromSnapshot(): Promise<boolean> {
   // 先擺好版面再放 session：反過來會有一個 frame 是「pane 都在但幾何還沒到」。
   useUiStore.getState().setSidebarHidden(sidebarHidden);
   useLayoutStore.getState().restoreTrees(groups, zoomedId);
+  restoreSpawnedBy(spawnedBy);
   useSessionStore.getState().restoreSessions({ sessions: restored, activeId, emptyWorkspaceId });
 
   // 上次的資料夾可能已經不在（磁碟未掛載、專案搬走）。fire-and-forget，只驅動

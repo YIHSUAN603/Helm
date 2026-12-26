@@ -1055,4 +1055,37 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
   check("worktreeBranch 改變 → 欄位不等", !snapshotFieldsEqual(s, sess("w")));
 }
 
+// ---- helm-ctl 建立關係 ----
+{
+  const base = {
+    sessions: [sess("a"), sess("c"), sess("d")],
+    trees: {},
+    activeId: "a",
+    savedAt: 1,
+  };
+  const legacy = projectSnapshot(base);
+  check("沒有建立關係時省略欄位", !("spawnedBy" in legacy));
+  check("舊快照可還原", reconcileSnapshot(roundTrip(legacy)!, ["default"]).spawnedBy.size === 0);
+  const snap = projectSnapshot({
+    ...base,
+    spawnedBy: new Map([["c", "b"], ["b", "a"], ["a", "gone"], ["d", "a"], ["closed", "a"]]),
+  });
+  const expected = { c: "b", b: "a", d: "a" };
+  check("快照保留中間節點，裁掉已關閉的根與葉", deep(snap.spawnedBy, expected));
+  const back = reconcileSnapshot(roundTrip(snap)!, ["default"]);
+  check("建立關係寫入再讀回", deep(Object.fromEntries(back.spawnedBy), expected));
+  const dirty = normalizeSnapshot({
+    ...snap,
+    sessions: [...snap.sessions, { id: "broken" }],
+    spawnedBy: { ...expected, broken: "a", "": "a", a: "a", x: 42, y: "", z: null, ["__proto__"]: "a" },
+  })!;
+  check("只丟壞掉的關係", dirty.sessions.length === 3 &&
+    deep(dirty.spawnedBy, { ...expected, broken: "a", ["__proto__"]: "a" }));
+  check("依實際還原的 session 再裁切", deep(Object.fromEntries(reconcileSnapshot(dirty, ["default"]).spawnedBy), expected));
+  for (const spawnedBy of [null, 3, "bad", ["a"]]) {
+    const read = normalizeSnapshot({ ...snap, spawnedBy });
+    check("建立關係格式錯誤仍保留 session", read?.sessions.length === 3 && read.spawnedBy === undefined);
+  }
+}
+
 console.log(`\nsession-snapshot: ${passed} checks passed`);
