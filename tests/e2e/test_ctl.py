@@ -32,7 +32,9 @@ export async function ptyWrite(id, data, isUserInput = true) {
   window.__ptyWrites.push({ id, data, isUserInput });
 }
 export async function ptyKill(id) { outputs.delete(id); window.__ptyKilled = (window.__ptyKilled ?? []).concat(id); }
-export async function onPtyExit() { return () => {}; }
+const exits = new Map();
+window.__ptyExit = (id, code) => exits.get(id)(code);
+export async function onPtyExit(id, callback) { exits.set(id, callback); return () => {}; }
 """
 
 CTL = """
@@ -411,6 +413,20 @@ def main():
           s.getState().closeSession(id);
           return s.getState().emptyWorkspaceId === 'ghost';
         """), False)
+
+        # 16. 跑完自動關閉：結束碼 0 才關，等待中的 wait 照樣成立。
+        exists = "return s.getState().sessions.some(x => x.id === arg)"
+        for exit_code, kept in ((0, False), (1, True), (None, True)):
+            worker = call("new", {"command": "claude -p hi ; exit"})["result"]["id"]
+            page.wait_for_function("id => window.__ptySpawned.includes(id)", arg=worker)
+            waiting = send("wait", {"target": worker, "until": "finished", "pollMs": 4000})
+            store("s.getState().setAgentState(arg, 'tool')", worker)
+            page.evaluate("([id, code]) => window.__ptyExit(id, code)", [worker, exit_code])
+            r.eq(f"worker exit {exit_code} -> session kept: {kept}", store(exists, worker), kept)
+            r.eq(f"wait --until finished matches on exit {exit_code}", reply(waiting)["result"]["matched"], True)
+            r.eq(f"interrupted alert on exit {exit_code}: {kept}", page.evaluate(
+                "async (id) => (await import('/src/store/notifications.ts')).useNotificationsStore.getState()"
+                ".items.some(n => n.kind === 'interrupted' && n.sessionId === id)", worker), kept)
 
         browser.close()
     return r.report("helm-ctl frontend wiring")

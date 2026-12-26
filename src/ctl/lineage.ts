@@ -49,6 +49,20 @@ export function childrenOf(
 }
 
 /**
+ * PTY 結束後要不要自動關掉 session：helm-ctl 開出來跑一條指令的 worker（例如
+ * `claude -p … ; exit`）正常結束就關。失敗或結束碼不明時保留，才看得到錯誤訊息；
+ * 使用者自己開的終端也保留。
+ * shortcut: PowerShell 的 `cmd ; exit` 一律回 0，失敗也會關；要區分時由腳本改用 `exit $LASTEXITCODE`。
+ */
+export function closesOnExit(
+  spawnedBy: string | null,
+  launchCommand: string | undefined,
+  code: number | null,
+): boolean {
+  return spawnedBy !== null && !!launchCommand && code === 0;
+}
+
+/**
  * `close --tree` 的關閉順序：root 的所有子孫由葉往根（後序），root 最後。
  * 走訪會穿過已關閉的中間節點，但只回傳還活著的 session。同層依 `alive` 的順序。
  * 有 visited 保護：spawnedBy 理論上不會成環（子 session 一定比父 session 晚建立），
