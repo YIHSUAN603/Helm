@@ -39,8 +39,8 @@ if (tag !== `v${version}`) {
 // tauri-action emits (bare key = the default bundle for that OS/arch).
 const BUNDLES: Record<string, string[]> = {
   [`${name}_${version}_x64-setup.exe`]: ["windows-x86_64", "windows-x86_64-nsis"],
-  [`${name}_x64.app.tar.gz`]: ["darwin-x86_64", "darwin-x86_64-app"],
-  [`${name}_aarch64.app.tar.gz`]: ["darwin-aarch64", "darwin-aarch64-app"],
+  [`${name}_${version}_x64.app.tar.gz`]: ["darwin-x86_64", "darwin-x86_64-app"],
+  [`${name}_${version}_aarch64.app.tar.gz`]: ["darwin-aarch64", "darwin-aarch64-app"],
   [`${name}_${version}_amd64.AppImage`]: ["linux-x86_64", "linux-x86_64-appimage"],
   [`${name}_${version}_amd64.deb`]: ["linux-x86_64-deb"],
   [`${name}-${version}-1.x86_64.rpm`]: ["linux-x86_64-rpm"],

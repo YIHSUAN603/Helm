@@ -83,7 +83,7 @@ jobs:
           # The matrix jobs would each read-modify-write latest.json in
           # parallel and drop each other's platforms; the updater-json job
           # below writes it once instead.
-          includeUpdaterJson: false
+          uploadUpdaterJson: false
           args: ${{ matrix.args }}
 
   updater-json:
