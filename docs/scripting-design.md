@@ -440,7 +440,7 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
 - `--prompt <文字>`／`--prompt-file <檔案>`：Helm 等 agent 就緒後才送出第一句。在 PTY 中用 bracketed paste 貼上再按 Enter。在 ACP 中，等 adapter 完成 `session/new` 且窗格可接收輸入後送出 `session/prompt`。兩種路徑都支援 `wait --until prompted`。
 - **`new` 請求不等 agent 就緒**（2026-12-18 決定）：Rust 給一般指令的回覆期限只有 5 秒（§11.2），agent 啟動常常更久；改成讓請求長時間占著等待名額也不划算。所以 `new` 立刻回傳，前端另外掛一個「送第一句」的工作，狀態放在 `PublicSession.firstMessage`（`pending` → `sent` 或 `expired`）。CLI 接著用 `wait <id> --until prompted` 長輪詢，最後輸出 `{ id, name, firstMessageSent }`。
 - 在 PTY 中，就緒訊號是 OSC 7501 的 `state=idle`（`firstMessage.ts` 的 `isReadyForFirstMessage`）。例如 Claude Code 的「trust this folder」回報為 `blocked`，會等使用者處理後再送。Codex 的 PTY 模式若未回報 OSC 7501 會逾時，Codex ACP 則可以透過 `session/new` 就緒。
-- 在 `--timeout`（缺省 120 秒，上限 30 分鐘）內沒等到就緒，或 session 先結束時為 `expired`，`firstMessageSent: false`。exit code 仍是 0（session 確實開好了），沒有 `--json` 時另在 stderr 印出提醒，由腳本決定要不要通知使用者。
+- 在 `--timeout`（缺省 120 秒，上限 30 分鐘）內沒等到就緒，或 session 先結束時為 `expired`，`firstMessageSent: false`。exit code 仍是 0（session 確實開好了），沒有 `--json` 時另在 stderr 印出提醒，由腳本決定要不要通知使用者。session 若在 CLI 查到結果前就關閉，第一句即使已送出也會回報 `false`，所以腳本不能只憑 `false` 就重送。
 - `send` 的稽核規則同樣適用：只記長度，不記內容。
 
 **③ 父子關係**
@@ -457,6 +457,9 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
 - `close <target> --tree`：連同子孫一起關閉，由葉往根關，呼叫者若在其中則最後關。走訪會穿過已關閉的中間節點。例如 A 開 B、B 開 C、B 先關掉，同一次執行期間仍能從 A 經由 B 找到 C。重啟後，A、C 都有還原才能沿這條路徑找到 C。回傳 `{ closed: string[] }`。
 
 - **跑完自動關閉**：`new`／`split` 開出、帶啟動指令的 PTY session，在 PTY 以結束碼 0 結束時自動關閉（`lineage.ts` 的 `closesOnExit`），例如 `new --command "claude -p … ; exit"`。結束碼非 0 或不明時保留窗格，讓使用者看得到錯誤；使用者自己開的終端不受影響。指令沒有接 `; exit` 時 shell 還在，不會關閉。PowerShell 的 `cmd ; exit` 一律回 0，要保留失敗的窗格得寫 `exit $LASTEXITCODE`。等待中的 `wait --until finished`／`exit` 照樣成立。
+  - 重啟後還原的終端一律不自動關閉：它的啟動指令是 Helm 自己的接續指令，不是 worker 的指令。
+  - 限制：worker 自動關閉後，`close <它> --tree` 會回 `not_found`，它開出的子終端要逐一 `close`。
+  - 限制：Windows 上以結束碼 259（`STILL_ACTIVE`）結束的程式，可能永遠不會被判定為已結束。
 
 ### 12.4 P1：取代開發環境（選做）
 

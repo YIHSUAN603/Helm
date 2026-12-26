@@ -82,6 +82,7 @@ check("呼叫者不在其中時不變", JSON.stringify(moveToEnd(["a", "b"], "z"
 check("worker 正常結束就關閉", closesOnExit("root", "claude -p hi ; exit", 0));
 check("失敗或結束碼不明時保留", !closesOnExit("root", "claude -p hi ; exit", 1) && !closesOnExit("root", "claude -p hi ; exit", null));
 check("使用者自己開的、或沒有啟動指令的保留", !closesOnExit(null, "claude", 0) && !closesOnExit("root", undefined, 0));
+check("還原的終端保留（啟動指令是接續指令）", !closesOnExit("root", "claude --resume abc", 0, true));
 
 // new --command / --prompt
 const l = launcherForCommand("  claude --model opus ");
