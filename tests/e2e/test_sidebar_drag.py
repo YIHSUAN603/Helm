@@ -284,6 +284,26 @@ def check_scrolled_sessions(r, page):
          sidebar_order(page), before)
 
 
+def check_mixed_group_order(r, page):
+    """群組成員分屬不同 agent 分類：插在非首位成員之前，等於插在整個群組之前。"""
+    order = page.evaluate("""async () => {
+      const { useSessionStore } = await import('/src/store/sessions.ts');
+      const { splitPane } = await import('/src/commands/actions.ts');
+      const store = () => useSessionStore.getState();
+      const g1 = store().sessions[0].id;
+      const b = store().createSession();
+      const g2 = splitPane(g1, 'row');
+      const w = store().createSession();
+      const names = { [g1]: 'g1', [b]: 'b', [g2]: 'g2', [w]: 'w' };
+      const { workspaceId } = store().sessions[0];
+      const read = () => store().sessions.map((s) => names[s.id]).join(' ');
+      const before = read();
+      store().reorderSession(b, workspaceId, g2);
+      return [before, read()];
+    }""")
+    r.eq("reorderSession resolves a non-first group member to the group's start", order, ["g1 b g2 w", "b g1 g2 w"])
+
+
 def check_tree(r, page):
     """巢狀的 worker 列：只在同層之間排序，上層帶著整棵子樹移動。"""
     names = page.evaluate("""async () => {
@@ -488,6 +508,11 @@ def main():
             ctx, page = fresh_page(b)
             boot(page)
             check_tree(r, page)
+            ctx.close()
+
+            ctx, page = fresh_page(b)
+            boot(page)
+            check_mixed_group_order(r, page)
             ctx.close()
             b.close()
     return r.report("sidebar-drag")
