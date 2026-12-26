@@ -2,7 +2,7 @@
 // 執行：node --experimental-strip-types tests/ctl-names.test.ts
 import assert from "node:assert";
 import { NAME_MAX, nameIndex, validateName } from "../src/ctl/names.ts";
-import { childrenOf, moveToEnd, pruneSpawnedBy, treeLeafFirst } from "../src/ctl/lineage.ts";
+import { childrenOf, closesOnExit, moveToEnd, pruneSpawnedBy, treeLeafFirst } from "../src/ctl/lineage.ts";
 import { isReadyForFirstMessage, launcherForCommand } from "../src/ctl/firstMessage.ts";
 
 let passed = 0;
@@ -77,6 +77,12 @@ check("三個存活子節點共用已關閉的中間節點時保留全部四筆�
   pruned.size === 4 && [...shared].every(([child, parent]) => pruned.get(child) === parent));
 check("呼叫者移到最後", JSON.stringify(moveToEnd(["g1", "k1", "root"], "k1")) === '["g1","root","k1"]');
 check("呼叫者不在其中時不變", JSON.stringify(moveToEnd(["a", "b"], "z")) === '["a","b"]');
+
+// 跑完自動關閉
+check("worker 正常結束就關閉", closesOnExit("root", "claude -p hi ; exit", 0));
+check("失敗或結束碼不明時保留", !closesOnExit("root", "claude -p hi ; exit", 1) && !closesOnExit("root", "claude -p hi ; exit", null));
+check("使用者自己開的、或沒有啟動指令的保留", !closesOnExit(null, "claude", 0) && !closesOnExit("root", undefined, 0));
+check("還原的終端保留（啟動指令是接續指令）", !closesOnExit("root", "claude --resume abc", 0, true));
 
 // new --command / --prompt
 const l = launcherForCommand("  claude --model opus ");

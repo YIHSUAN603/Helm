@@ -99,17 +99,31 @@ impl<S> Registry<S> {
         self.sessions.remove(id).map(|(_, s)| s)
     }
 
-    /// 第 `generation` 代的讀取執行緒結束。
+    /// 第 `generation` 代的讀取執行緒結束，且送出 exit 前不必再等待。
     pub(crate) fn on_reader_exit(&mut self, id: &str, generation: u64) -> ReaderExit<S> {
-        let reap = match self.sessions.get(id) {
+        ReaderExit {
+            reap: self.take_generation(id, generation),
+            emit_exit: self.finish_latest(id, generation),
+        }
+    }
+
+    /// 只把屬於這一代、仍在表裡的 session 取出回收；latest 不動。
+    fn take_generation(&mut self, id: &str, generation: u64) -> Option<S> {
+        match self.sessions.get(id) {
             Some((g, _)) if *g == generation => self.sessions.remove(id).map(|(_, s)| s),
             _ => None,
-        };
-        let emit_exit = self.latest.get(id) == Some(&generation);
-        if emit_exit {
+        }
+    }
+
+    /// 這一代是否仍是該 id 最新的一代（該不該 emit exit）；是的話順便移除 latest。
+    /// 送出前要等待（例如等結束碼）的呼叫端必須等完才呼叫，否則等待期間重新 spawn
+    /// 又結束的下一代會讓舊的一代誤送。
+    fn finish_latest(&mut self, id: &str, generation: u64) -> bool {
+        let latest = self.latest.get(id) == Some(&generation);
+        if latest {
             self.latest.remove(id);
         }
-        ReaderExit { reap, emit_exit }
+        latest
     }
 }
 
@@ -129,6 +143,18 @@ fn lock_sessions(sessions: &Mutex<Registry<PtySession>>) -> MutexGuard<'_, Regis
 fn reap(mut session: PtySession) {
     let _ = session.child.kill();
     let _ = session.child.wait();
+}
+
+/// 讀到 EOF 之後取得子行程自己的結束碼。EOF 常比行程真正結束早一點點，所以最多等
+/// 500ms；還沒結束（例如讀取錯誤、前端斷線）回 None，由呼叫端 kill。
+fn natural_exit_code(child: &mut (dyn portable_pty::Child + Send + Sync)) -> Option<u32> {
+    for _ in 0..50 {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status.exit_code());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    None
 }
 
 #[derive(Deserialize)]
@@ -506,7 +532,7 @@ pub fn pty_spawn(
     let id = options.id.clone();
     let exit_status = Arc::new(Mutex::new(None::<u32>));
     #[cfg(windows)]
-    if utility {
+    {
         let app = app.clone();
         let id = id.clone();
         let exit_status = Arc::clone(&exit_status);
@@ -557,16 +583,11 @@ pub fn pty_spawn(
         // 只動屬於自己這一代的那筆：pty_kill 先移除、或同一個 id 已重新 spawn 時
         // 這裡拿到 None（見 Registry）。
         let manager = app.state::<PtyManager>();
-        let exit = lock_sessions(&manager.sessions).on_reader_exit(&id, generation);
+        let taken = lock_sessions(&manager.sessions).take_generation(&id, generation);
         let mut code = *exit_status.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(mut session) = exit.reap {
-            if utility {
-                code = session
-                    .child
-                    .try_wait()
-                    .ok()
-                    .flatten()
-                    .map(|s| s.exit_code());
+        if let Some(mut session) = taken {
+            if code.is_none() {
+                code = natural_exit_code(session.child.as_mut());
             }
             if code.is_none() {
                 reap(session);
@@ -581,7 +602,10 @@ pub fn pty_spawn(
             hook_tokens.unregister_if(&id, token);
         }
         // 已被同一個 id 的新 PTY 取代時不 emit：前端聽的是新 PTY 的 exit。
-        if exit.emit_exit {
+        // 等結束碼最多花 500ms，這期間可能重新 spawn，所以現在才判斷；持鎖送出，
+        // 判斷和 emit 之間就插不進新的 spawn。
+        let mut sessions = lock_sessions(&manager.sessions);
+        if sessions.finish_latest(&id, generation) {
             let _ = app.emit(&exit_event, code);
         }
     });
@@ -671,6 +695,54 @@ pub(crate) fn dirs_home() -> Option<String> {
 mod tests {
     use super::*;
     use portable_pty::{native_pty_system, PtySize};
+
+    // 第 1 代在等結束碼時，第 2 代 spawn 又結束：第 1 代不能再 emit，否則前端會
+    // 拿它的結束碼 0 關掉執行失敗的窗格。
+    #[test]
+    fn registry_waiting_generation_stays_silent_after_newer_one_ended() {
+        let mut r = Registry::default();
+        let (g1, _) = r.insert("a", "pty-1");
+        assert_eq!(r.take_generation("a", g1), Some("pty-1"));
+        let (g2, replaced) = r.insert("a", "pty-2");
+        assert_eq!(replaced, None);
+        assert_eq!(r.take_generation("a", g2), Some("pty-2"));
+        assert!(r.finish_latest("a", g2));
+        assert!(!r.finish_latest("a", g1));
+        assert!(r.latest.is_empty());
+    }
+
+    // 前端靠結束碼決定要不要自動關閉 worker：互動 shell 跑完 `cmd ; exit` 後，
+    // 讀到 EOF 就必須拿得到最後一個指令的結束碼。
+    #[cfg(unix)]
+    #[test]
+    fn shell_exit_code_is_available_after_eof() {
+        use std::io::{Read, Write};
+        for (command, expected) in [("true ; exit\n", 0), ("(exit 7) ; exit\n", 7)] {
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .expect("openpty should succeed");
+            let mut child = pair
+                .slave
+                .spawn_command(CommandBuilder::new("/bin/sh"))
+                .expect("shell should spawn");
+            drop(pair.slave);
+            let mut reader = pair.master.try_clone_reader().expect("reader");
+            let mut writer = pair.master.take_writer().expect("writer");
+            writer.write_all(command.as_bytes()).expect("write");
+            let mut buf = [0u8; 4096];
+            while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+            assert_eq!(
+                natural_exit_code(child.as_mut()),
+                Some(expected),
+                "{command}"
+            );
+        }
+    }
 
     // 平台預設 shell 必須真的能在 PTY 裡啟動（Windows 上驗證 ConPTY + PowerShell）。
     #[test]
