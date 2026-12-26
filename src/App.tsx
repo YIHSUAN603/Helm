@@ -127,6 +127,8 @@ import {
 } from "./agents/hookEvents";
 import { listenAgentHook } from "./ipc/hooks";
 import { startCtlBridge } from "./ctl/handler";
+import { closesOnExit } from "./ctl/lineage";
+import { spawnedByOf } from "./ctl/runtime";
 import { extractFilesFromText, extractFromLine, extractUsageFromText } from "./agents/extract";
 import { useT } from "./i18n";
 import "./App.css";
@@ -744,8 +746,13 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
         onProgramStatus={(status) => handleProgramStatus(s.id, status)}
         onBusy={() => useSessionStore.getState().setStatus(s.id, "busy")}
         onIdle={() => useSessionStore.getState().setStatus(s.id, "idle")}
-        onExit={() => {
+        onExit={(code) => {
           completeFolderSession(s.id, false);
+          // 在 markInterrupted 之前返回：正常跑完的 worker 不該噴中斷通知。
+          if (closesOnExit(spawnedByOf(s.id), s.launchCommand, code)) {
+            useSessionStore.getState().closeSession(s.id);
+            return;
+          }
           // PTY 真的死了。若 agent 當時還在工作，這是使用者唯一會收到的訊號 ——
           // 沒有「完成」邊緣可偵測，所以以前這條路徑完全靜默（等一個永遠不會來
           // 的通知）。必須在 clearApproval 之前，它需要讀死前的 agentState。

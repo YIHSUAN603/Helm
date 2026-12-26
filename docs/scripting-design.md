@@ -456,6 +456,8 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
 - `list --children`：只列呼叫者的子 session。
 - `close <target> --tree`：連同子孫一起關閉，由葉往根關，呼叫者若在其中則最後關。走訪會穿過已關閉的中間節點。例如 A 開 B、B 開 C、B 先關掉，同一次執行期間仍能從 A 經由 B 找到 C。重啟後，A、C 都有還原才能沿這條路徑找到 C。回傳 `{ closed: string[] }`。
 
+- **跑完自動關閉**：`new`／`split` 開出、帶啟動指令的 PTY session，在 PTY 以結束碼 0 結束時自動關閉（`lineage.ts` 的 `closesOnExit`），例如 `new --command "claude -p … ; exit"`。結束碼非 0 或不明時保留窗格，讓使用者看得到錯誤；使用者自己開的終端不受影響。指令沒有接 `; exit` 時 shell 還在，不會關閉。PowerShell 的 `cmd ; exit` 一律回 0，要保留失敗的窗格得寫 `exit $LASTEXITCODE`。等待中的 `wait --until finished`／`exit` 照樣成立。
+
 ### 12.4 P1：取代開發環境（選做）
 
 **④ `wait --output <regex>`**

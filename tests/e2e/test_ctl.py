@@ -32,7 +32,9 @@ export async function ptyWrite(id, data, isUserInput = true) {
   window.__ptyWrites.push({ id, data, isUserInput });
 }
 export async function ptyKill(id) { outputs.delete(id); window.__ptyKilled = (window.__ptyKilled ?? []).concat(id); }
-export async function onPtyExit() { return () => {}; }
+const exits = new Map();
+window.__ptyExit = (id, code) => exits.get(id)(code);
+export async function onPtyExit(id, callback) { exits.set(id, callback); return () => {}; }
 """
 
 CTL = """
@@ -435,7 +437,21 @@ def main():
           return s.getState().emptyWorkspaceId === 'ghost';
         """), False)
 
-        # 16. 側欄：ctl 開出的終端緊接在開啟者下方；開啟者關閉後仍留在清單上。
+        # 16. 跑完自動關閉：結束碼 0 才關，等待中的 wait 照樣成立。
+        exists = "return s.getState().sessions.some(x => x.id === arg)"
+        for exit_code, kept in ((0, False), (1, True), (None, True)):
+            worker = call("new", {"command": "claude -p hi ; exit"})["result"]["id"]
+            page.wait_for_function("id => window.__ptySpawned.includes(id)", arg=worker)
+            waiting = send("wait", {"target": worker, "until": "finished", "pollMs": 4000})
+            store("s.getState().setAgentState(arg, 'tool')", worker)
+            page.evaluate("([id, code]) => window.__ptyExit(id, code)", [worker, exit_code])
+            r.eq(f"worker exit {exit_code} -> session kept: {kept}", store(exists, worker), kept)
+            r.eq(f"wait --until finished matches on exit {exit_code}", reply(waiting)["result"]["matched"], True)
+            r.eq(f"interrupted alert on exit {exit_code}: {kept}", page.evaluate(
+                "async (id) => (await import('/src/store/notifications.ts')).useNotificationsStore.getState()"
+                ".items.some(n => n.kind === 'interrupted' && n.sessionId === id)", worker), kept)
+
+        # 17. 側欄：ctl 開出的終端緊接在開啟者下方；開啟者關閉後仍留在清單上。
         def row(target: str):
             return page.locator(f'.session-item[data-session-id="{target}"]')
 
@@ -472,7 +488,7 @@ def main():
              [row(kid).count(), row(kid).get_attribute("data-depth")], [1, None])
         ctx.close()
 
-        # 17. 重啟：快照的 spawnedBy 還原成巢狀，之後寫出的快照仍保留它。
+        # 18. 重啟：快照的 spawnedBy 還原成巢狀，之後寫出的快照仍保留它。
         ctx, page = fresh_page(browser)
         page.add_init_script("localStorage.setItem('helm.restoreSessions', 'true')")
         page.route("**/src/ipc/pty.ts", lambda route: route.fulfill(body=PTY, content_type="text/javascript"))
