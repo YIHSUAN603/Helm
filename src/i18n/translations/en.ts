@@ -571,6 +571,7 @@ export const en: Record<string, string> = {
   "sidebar.state.idle": "Idle",
   "sidebar.state.exited": "Exited",
   "sidebar.pinnedSection": "Pinned",
+  "sidebar.openedBy": "Opened by {title}",
   "sidebar.pin": "Pin to top (p)",
   "sidebar.unpin": "Unpin (p)",
   "sidebar.archive": "Archive (e) — ends this terminal; resume it later from Archived",

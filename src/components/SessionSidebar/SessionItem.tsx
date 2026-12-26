@@ -5,7 +5,7 @@
 // Memoized: projected session refs (sidebarProjection) are stable for
 // untouched sessions and cluster info arrives as primitives, so one session's
 // state tick re-renders only its own row.
-import { memo, useCallback, useSyncExternalStore } from "react";
+import { memo, useCallback, useId, useSyncExternalStore } from "react";
 import { getAcpView, subscribeAcp } from "../../acp/runtime";
 import { useSessionStore } from "../../store/sessions";
 import { useUiStore } from "../../store/ui";
@@ -30,6 +30,11 @@ import { stateLabelKey } from "../../store/stateElapsed";
 import { resolveSidebarShortcut } from "./sidebarKeymap";
 
 const SESSION_ROW_SELECTOR = ".session-item";
+
+/** 縮排只畫到第三層：再深就不再縮，窄側欄才留得住標題。 */
+export function indentStyle(depth: number): React.CSSProperties | undefined {
+  return depth > 0 ? { marginInlineStart: Math.min(depth, 3) * 8 } : undefined;
+}
 
 function PinIcon() {
   return (
@@ -56,6 +61,12 @@ interface SessionItemProps {
   spaceName?: string;
   /** 待處理清單為 false（順序依狀態排，不是使用者排的）：拖曳與 Shift+↑/↓ 排序都停用。 */
   reorderable: boolean;
+  /** 巢狀深度，0 = 最上層。 */
+  depth?: number;
+  /** 巢狀列才有：開啟它的終端的標題。 */
+  openerTitle?: string;
+  /** 巢狀列的 agent 和開啟者不同：它不在自己的 agent 分類下，由圖示標明。 */
+  showAgent?: boolean;
   listRef: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -69,9 +80,13 @@ export const SessionItem = memo(function SessionItem({
   pinned,
   spaceName,
   reorderable,
+  depth = 0,
+  openerTitle,
+  showAgent = false,
   listRef,
 }: SessionItemProps) {
   const t = useT();
+  const openerNoteId = useId();
   const isAcp = s.acpAgentId !== undefined;
   const subscribePhase = useCallback((listener: () => void) =>
     isAcp ? subscribeAcp(s.id, listener) : () => {}, [isAcp, s.id]);
@@ -211,6 +226,9 @@ export const SessionItem = memo(function SessionItem({
       tabIndex={tabStop ? 0 : -1}
       data-region-entry={regionEntry ? "true" : undefined}
       data-pinned={pinned || undefined}
+      data-depth={depth || undefined}
+      style={indentStyle(depth)}
+      aria-describedby={openerTitle === undefined ? undefined : openerNoteId}
       data-detail={spaceName !== undefined || undefined}
       data-session-id={s.id}
       data-cluster-pos={clusterPos}
@@ -287,7 +305,7 @@ export const SessionItem = memo(function SessionItem({
         <>
           {/* 操作按鈕疊在這一塊上面，樣式以遮罩讓右側淡出，標題寬度不變。 */}
           <span className="session-label">
-            {isAcp && <AgentMark agentId={s.acpAgentId} />}
+            {(isAcp || showAgent) && <AgentMark agentId={isAcp ? s.acpAgentId : s.activeAgentId} />}
             <span className="session-name">{s.title}</span>
             {isAcp && (
               <span
@@ -351,6 +369,9 @@ export const SessionItem = memo(function SessionItem({
             ×
           </button>
         </span>
+      )}
+      {openerTitle !== undefined && (
+        <span id={openerNoteId} hidden>{t("sidebar.openedBy", { title: openerTitle })}</span>
       )}
       {spaceName !== undefined && (
         <span className="session-detail">

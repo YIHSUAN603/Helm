@@ -20,11 +20,12 @@ const SECTION_LABEL = {
 interface AttentionListProps {
   groups: readonly WorkspaceGroup<SidebarSession>[];
   groupIdOf: (sessionId: string) => string | null;
+  spawnedBy: ReadonlyMap<string, string>;
   activeId: string | null;
   listRef: React.RefObject<HTMLDivElement | null>;
 }
 
-export function AttentionList({ groups, groupIdOf, activeId, listRef }: AttentionListProps) {
+export function AttentionList({ groups, groupIdOf, spawnedBy, activeId, listRef }: AttentionListProps) {
   const t = useT();
   const root = useRef<HTMLDivElement>(null);
   const setFilter = useSettingsStore((s) => s.setSessionFilter);
@@ -34,7 +35,10 @@ export function AttentionList({ groups, groupIdOf, activeId, listRef }: Attentio
     s.sidebarPendingAction?.kind === "close-session" ? s.sidebarPendingAction.id : null);
   const setPendingAction = useUiStore((s) => s.setSidebarPendingAction);
 
-  const current = useMemo(() => attentionSections(groups, groupIdOf), [groups, groupIdOf]);
+  const current = useMemo(
+    () => attentionSections(groups, groupIdOf, undefined, spawnedBy),
+    [groups, groupIdOf, spawnedBy],
+  );
   const stateIn = (id: string) =>
     current.find((section) => section.rows.some(({ session }) => session.id === id))?.state;
 
@@ -61,8 +65,8 @@ export function AttentionList({ groups, groupIdOf, activeId, listRef }: Attentio
     const kept = new Map<string, AttentionState>();
     if (viewed && viewedId !== null) kept.set(viewedId, "done");
     if (engaged?.state) kept.set(engaged.id, engaged.state);
-    return kept.size > 0 ? attentionSections(groups, groupIdOf, kept) : current;
-  }, [viewed, viewedId, engaged, groups, groupIdOf, current]);
+    return kept.size > 0 ? attentionSections(groups, groupIdOf, kept, spawnedBy) : current;
+  }, [viewed, viewedId, engaged, groups, groupIdOf, spawnedBy, current]);
 
   // 命名輸入框不在這份清單上（Space 的在標題列，終端的在它自己的列）：切回
   // 「全部」，否則改名狀態會卡著，等那一列哪天出現才突然搶走焦點。

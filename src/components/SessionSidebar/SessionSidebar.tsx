@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useRef, type KeyboardEvent } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
+import { currentSpawnedBy, onCtlRuntimeChange } from "../../ctl/runtime";
 import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
 import { projectSidebarSessions } from "../../store/sidebarProjection";
 import { useWorkspaceStore } from "../../store/workspaces";
@@ -75,15 +76,17 @@ function SessionSidebarBody() {
   }, [workspaces, sessions]);
   const selected = groups.find((group) => group.workspace.id === selectedId) ?? groups[0];
   const groupIdOf = useCallback((id: string) => findTreeBySession(trees, id), [trees]);
+  const spawnedBy = useSyncExternalStore(onCtlRuntimeChange, currentSpawnedBy);
   // 排序與切換順序一律以這份完整的區段為準，不受篩選影響
   // （sessionIdsInSidebarOrder 走同一個 sessionListSections）。
   const sections = useMemo(() => {
     if (!selected) return [];
-    return sessionListSections(selected.sessions, groupIdOf);
-  }, [selected, groupIdOf]);
+    return sessionListSections(selected.sessions, groupIdOf, spawnedBy);
+  }, [selected, groupIdOf, spawnedBy]);
   const attentionCount = useMemo(
-    () => attentionSections(groups, groupIdOf).reduce((n, section) => n + section.rows.length, 0),
-    [groups, groupIdOf],
+    () => attentionSections(groups, groupIdOf, undefined, spawnedBy)
+      .reduce((n, section) => n + section.rows.length, 0),
+    [groups, groupIdOf, spawnedBy],
   );
   // 「待處理」是跨 Space 的單一清單，取代 Space 導覽與目前 Space 的標題、清單。
   const showAttention = filter === "attention";
@@ -220,7 +223,13 @@ function SessionSidebarBody() {
         )}
         <div className="session-list" ref={listRef}>
           {showAttention && (
-            <AttentionList groups={groups} groupIdOf={groupIdOf} activeId={activeId} listRef={listRef} />
+            <AttentionList
+              groups={groups}
+              groupIdOf={groupIdOf}
+              spawnedBy={spawnedBy}
+              activeId={activeId}
+              listRef={listRef}
+            />
           )}
           {selected && !showAttention && (
             <WorkspaceGroup
