@@ -60,6 +60,7 @@
 }
 
 .workspace-group {
+  container: session-rows / inline-size;
   border-radius: 6px;
   margin-bottom: 2px;
 }
@@ -455,6 +456,31 @@
 
 .session-actions .icon-btn.close {
   font-size: 14px;
+}
+
+/* 側欄窄於 200px（清單左右內距共 16px）：縮排後的「等待核准」列放不下三個按鈕，
+   先收起釘選（p 鍵仍可用）；較長的狀態文字以刪節號縮短，不被按鈕蓋住。 */
+@container session-rows (max-width: 183px) {
+  .session-item[data-depth]:has(.sidebar-mode[data-alert]) .icon-btn.session-pin {
+    display: none;
+  }
+
+  .session-item[data-depth]:is(:hover, :focus, :focus-within) .session-label:has(.sidebar-mode[data-alert]) {
+    padding-inline-end: 50px;
+  }
+
+  .session-item:is(:hover, :focus, :focus-within) .sidebar-mode[data-alert] {
+    flex: 0 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* 空間先給狀態文字，剩下的才給標題。 */
+  .session-item:is(:hover, :focus, :focus-within) .session-label:has(.sidebar-mode[data-alert]) .session-name {
+    flex-basis: 0;
+  }
 }
 
 .session-item[data-pinned] .icon-btn.session-pin {
