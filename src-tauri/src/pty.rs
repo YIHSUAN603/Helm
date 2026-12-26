@@ -99,22 +99,31 @@ impl<S> Registry<S> {
         self.sessions.remove(id).map(|(_, s)| s)
     }
 
-    /// 第 `generation` 代的讀取執行緒結束。
+    /// 第 `generation` 代的讀取執行緒結束，且送出 exit 前不必再等待。
     pub(crate) fn on_reader_exit(&mut self, id: &str, generation: u64) -> ReaderExit<S> {
-        let reap = match self.sessions.get(id) {
-            Some((g, _)) if *g == generation => self.sessions.remove(id).map(|(_, s)| s),
-            _ => None,
-        };
-        let emit_exit = self.latest.get(id) == Some(&generation);
-        if emit_exit {
-            self.latest.remove(id);
+        ReaderExit {
+            reap: self.take_generation(id, generation),
+            emit_exit: self.finish_latest(id, generation),
         }
-        ReaderExit { reap, emit_exit }
     }
 
-    /// `on_reader_exit` 之後（latest 已移除）同一個 id 是否又 spawn 了新的一代。
-    pub(crate) fn respawned(&self, id: &str) -> bool {
-        self.latest.contains_key(id)
+    /// 只把屬於這一代、仍在表裡的 session 取出回收；latest 不動。
+    fn take_generation(&mut self, id: &str, generation: u64) -> Option<S> {
+        match self.sessions.get(id) {
+            Some((g, _)) if *g == generation => self.sessions.remove(id).map(|(_, s)| s),
+            _ => None,
+        }
+    }
+
+    /// 這一代是否仍是該 id 最新的一代（該不該 emit exit）；是的話順便移除 latest。
+    /// 送出前要等待（例如等結束碼）的呼叫端必須等完才呼叫，否則等待期間重新 spawn
+    /// 又結束的下一代會讓舊的一代誤送。
+    fn finish_latest(&mut self, id: &str, generation: u64) -> bool {
+        let latest = self.latest.get(id) == Some(&generation);
+        if latest {
+            self.latest.remove(id);
+        }
+        latest
     }
 }
 
@@ -574,9 +583,9 @@ pub fn pty_spawn(
         // 只動屬於自己這一代的那筆：pty_kill 先移除、或同一個 id 已重新 spawn 時
         // 這裡拿到 None（見 Registry）。
         let manager = app.state::<PtyManager>();
-        let exit = lock_sessions(&manager.sessions).on_reader_exit(&id, generation);
+        let taken = lock_sessions(&manager.sessions).take_generation(&id, generation);
         let mut code = *exit_status.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(mut session) = exit.reap {
+        if let Some(mut session) = taken {
             if code.is_none() {
                 code = natural_exit_code(session.child.as_mut());
             }
@@ -593,8 +602,10 @@ pub fn pty_spawn(
             hook_tokens.unregister_if(&id, token);
         }
         // 已被同一個 id 的新 PTY 取代時不 emit：前端聽的是新 PTY 的 exit。
-        // 等結束碼最多花 500ms，這期間也可能重新 spawn，所以送出前再確認一次。
-        if exit.emit_exit && !lock_sessions(&manager.sessions).respawned(&id) {
+        // 等結束碼最多花 500ms，這期間可能重新 spawn，所以現在才判斷；持鎖送出，
+        // 判斷和 emit 之間就插不進新的 spawn。
+        let mut sessions = lock_sessions(&manager.sessions);
+        if sessions.finish_latest(&id, generation) {
             let _ = app.emit(&exit_event, code);
         }
     });
@@ -685,14 +696,19 @@ mod tests {
     use super::*;
     use portable_pty::{native_pty_system, PtySize};
 
+    // 第 1 代在等結束碼時，第 2 代 spawn 又結束：第 1 代不能再 emit，否則前端會
+    // 拿它的結束碼 0 關掉執行失敗的窗格。
     #[test]
-    fn registry_detects_respawn_while_waiting_for_exit_code() {
+    fn registry_waiting_generation_stays_silent_after_newer_one_ended() {
         let mut r = Registry::default();
-        let (old, _) = r.insert("a", 1);
-        assert!(r.on_reader_exit("a", old).emit_exit);
-        assert!(!r.respawned("a"));
-        r.insert("a", 2);
-        assert!(r.respawned("a"));
+        let (g1, _) = r.insert("a", "pty-1");
+        assert_eq!(r.take_generation("a", g1), Some("pty-1"));
+        let (g2, replaced) = r.insert("a", "pty-2");
+        assert_eq!(replaced, None);
+        assert_eq!(r.take_generation("a", g2), Some("pty-2"));
+        assert!(r.finish_latest("a", g2));
+        assert!(!r.finish_latest("a", g1));
+        assert!(r.latest.is_empty());
     }
 
     // 前端靠結束碼決定要不要自動關閉 worker：互動 shell 跑完 `cmd ; exit` 後，

@@ -749,7 +749,7 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
         onExit={(code) => {
           completeFolderSession(s.id, false);
           // 在 markInterrupted 之前返回：正常跑完的 worker 不該噴中斷通知。
-          if (closesOnExit(spawnedByOf(s.id), s.launchCommand, code)) {
+          if (closesOnExit(spawnedByOf(s.id), s.launchCommand, code, s.restored)) {
             useSessionStore.getState().closeSession(s.id);
             return;
           }

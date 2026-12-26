@@ -51,15 +51,17 @@ export function childrenOf(
 /**
  * PTY 結束後要不要自動關掉 session：helm-ctl 開出來跑一條指令的 worker（例如
  * `claude -p … ; exit`）正常結束就關。失敗或結束碼不明時保留，才看得到錯誤訊息；
- * 使用者自己開的終端也保留。
+ * 使用者自己開的終端也保留。還原的 session（`restored`）一律保留：它的啟動指令是
+ * Helm 自己組的接續指令，不是 worker 的指令。
  * shortcut: PowerShell 的 `cmd ; exit` 一律回 0，失敗也會關；要區分時由腳本改用 `exit $LASTEXITCODE`。
  */
 export function closesOnExit(
   spawnedBy: string | null,
   launchCommand: string | undefined,
   code: number | null,
+  restored?: boolean,
 ): boolean {
-  return spawnedBy !== null && !!launchCommand && code === 0;
+  return !restored && spawnedBy !== null && !!launchCommand && code === 0;
 }
 
 /**
