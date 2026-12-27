@@ -182,7 +182,10 @@ fullscreen.
 - **Approval panel** — pops up automatically whenever an agent in your
   current workspace is waiting on you. Shows the agent, the session, and
   its actual question, with Approve/Reject per session and Approve
-  All/Reject All when more than one is waiting. If the same prompt keeps
+  All/Reject All when more than one is waiting. When Helm cannot read the
+  whole command (for example, the agent folded a long one), the buttons are
+  replaced by a link to the terminal, and the approve shortcuts take you
+  there instead of approving. If the same prompt keeps
   reappearing after you respond, Helm will tell you the automated
   keystrokes may not match that agent — reply directly in the terminal
   instead.

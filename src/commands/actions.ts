@@ -36,6 +36,7 @@ import {
 import { computeLayout, findTreeBySession, type LayoutNode, type SplitDir } from "../store/layoutTree";
 import { fleetStateOfSession, nextIdInState, type FleetState } from "../store/fleet";
 import { currentSpawnedBy } from "../ctl/runtime";
+import { readsApprovalDialog } from "../agents/engine";
 import { getProfile } from "../agents/registry";
 import { ptyWrite } from "../ipc/pty";
 import { sendPrefixLiteralToDrawer } from "./acpDrawer";
@@ -418,12 +419,21 @@ export function respondApproval(
   return true;
 }
 
+/**
+ * 快捷鍵與命令面板的回應，規則同 ApprovalPanel：看不到完整內容就不核准。
+ * 回傳 false 代表沒有送出，需要使用者到終端機處理。
+ */
+function respondFromCommand(s: Session, approve: boolean): boolean {
+  if (approve && !s.approvalDetails && readsApprovalDialog(s.agentId)) return false;
+  return respondApproval(s.id, s.agentId, approve, approve ? s.approvalDetails : undefined);
+}
+
 /** Respond to every pending approval in the focused workspace only. */
 export function respondAllApprovals(approve: boolean): void {
   const state = useSessionStore.getState();
-  for (const s of pendingApprovalsInWorkspace(state.sessions, focusedWorkspaceId(state))) {
-    respondApproval(s.id, s.agentId, approve);
-  }
+  const skipped = pendingApprovalsInWorkspace(state.sessions, focusedWorkspaceId(state))
+    .filter((s) => !respondFromCommand(s, approve));
+  if (skipped.length > 0) activateSession(skipped[0].id);
 }
 
 /** Jump to the first waiting session (approval / question / plan) in a workspace. */
@@ -443,7 +453,7 @@ export function respondActiveApproval(approve: boolean): void {
   const { sessions, activeId } = useSessionStore.getState();
   const active = sessions.find((s) => s.id === activeId);
   if (active?.pendingApproval) {
-    respondApproval(active.id, active.agentId, approve);
+    if (!respondFromCommand(active, approve)) activateSession(active.id);
   }
 }
 
