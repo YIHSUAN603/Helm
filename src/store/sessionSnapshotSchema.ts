@@ -46,6 +46,9 @@ export const SNAPSHOT_VERSION = 1;
 /** 樹的深度上限：手改壞（或惡意）的檔案不該讓遞迴驗證炸掉整個啟動流程。 */
 const MAX_NODE_DEPTH = 64;
 
+/** 手機可對這個 session 做什麼；沒有值就是關閉（docs/mobile-chat-design.md §1.2）。 */
+export type PhoneAccess = "notify" | "operate";
+
 /** 對映 sessions.ts 的 SessionStatus。刻意不 import，讓本模組零 store 相依；
  *  真的走鐘時 sessionSnapshot.ts 的組裝處會被 tsc 擋下來。 */
 export type SnapshotSessionStatus = "idle" | "busy" | "exited";
@@ -96,6 +99,11 @@ export interface SnapshotSession {
   briefPinned?: boolean;
   /** 側欄釘選：固定排在所屬 workspace 的最上面（分割群組任一成員釘選即整塊釘選）。 */
   pinned?: boolean;
+  /**
+   * 手機通知。型別上只有 "notify"："operate" 寫入與讀取時都降級，所以改
+   * sessions.json 拿不到操作權限，重啟後也要由使用者重新開啟。
+   */
+  phoneAccess?: "notify";
   /**
    * ACP 窗格底部終端機抽屜的開關與高度（只有 kind = "acp" 才有）。選填、不 bump
    * version。只記這兩項、不記 scrollback：還原時抽屜原本是開的就開一條全新的 shell。
@@ -168,6 +176,7 @@ export interface ProjectableSession {
   note?: string;
   briefPinned?: boolean;
   pinned?: boolean;
+  phoneAccess?: PhoneAccess;
   acpDrawer?: AcpDrawerState;
   /** 這個 pane 是還原出來的 —— 決定 lastLaunchCommand 取 carried 還是現值。 */
   restored?: boolean;
@@ -251,6 +260,7 @@ export function projectSession(s: ProjectableSession, carried?: string): Snapsho
   if (s.note) out.note = s.note;
   if (s.briefPinned) out.briefPinned = true;
   if (s.pinned) out.pinned = true;
+  if (s.phoneAccess) out.phoneAccess = "notify";
   if (s.kind === "acp" && s.acpDrawer) out.acpDrawer = { open: s.acpDrawer.open, height: s.acpDrawer.height };
   // restored 刻意不寫進快照：那會讓資料格式等於宣告「還原＝行程已死」，
   // 未來由 daemon 接回活著的 PTY 時就得改格式。
@@ -260,7 +270,7 @@ export function projectSession(s: ProjectableSession, carried?: string): Snapsho
 /**
  * 執行期 session → 封存紀錄。沿用 projectSession，所以 lastLaunchCommand 的
  * carried 規則與快照完全一致（還原出來的 session 不會把合成的接續指令當成原始
- * 啟動指令封存起來）。釘選、agentRunning 與抽屜狀態不留：接續後回到 workspace
+ * 啟動指令封存起來）。釘選、手機權限、agentRunning 與抽屜狀態不留：接續後回到 workspace
  * 最後面、以新的 PTY 重新開始，這些都不再成立。
  */
 export function toArchivedSession(
@@ -268,7 +278,7 @@ export function toArchivedSession(
   carried: string | undefined,
   archivedAt: number,
 ): SnapshotArchivedSession {
-  const { pinned: _pinned, agentRunning: _running, acpDrawer: _drawer, ...rest } = projectSession(s, carried);
+  const { pinned: _pinned, phoneAccess: _phone, agentRunning: _running, acpDrawer: _drawer, ...rest } = projectSession(s, carried);
   return { ...rest, status: "idle", archivedAt };
 }
 
@@ -376,6 +386,7 @@ function normalizeSession(item: unknown): SnapshotSession | null {
     note,
     briefPinned,
     pinned,
+    phoneAccess,
     acpDrawer,
     worktreeBranch,
   } = item as Record<string, unknown>;
@@ -428,6 +439,7 @@ function normalizeSession(item: unknown): SnapshotSession | null {
   if (typeof worktreeBranch === "string" && worktreeBranch !== "") out.worktreeBranch = worktreeBranch;
   if (briefPinned === true) out.briefPinned = true;
   if (pinned === true) out.pinned = true;
+  if (phoneAccess === "notify" || phoneAccess === "operate") out.phoneAccess = "notify";
   const cleanDrawer = kind === "acp" ? normalizeDrawerState(acpDrawer) : undefined;
   if (cleanDrawer) out.acpDrawer = cleanDrawer;
   return out;
@@ -447,8 +459,8 @@ function normalizeArchivedList(raw: unknown, liveIds: ReadonlySet<string>): Snap
     const { archivedAt } = item as Record<string, unknown>;
     if (typeof archivedAt !== "number" || !Number.isFinite(archivedAt)) continue;
     seen.add(base.id);
-    // 封存項目不帶釘選、agentRunning 與抽屜狀態（見 toArchivedSession）。
-    const { pinned: _pinned, agentRunning: _running, acpDrawer: _drawer, ...rest } = base;
+    // 封存項目不帶釘選、手機權限、agentRunning 與抽屜狀態（見 toArchivedSession）。
+    const { pinned: _pinned, phoneAccess: _phone, agentRunning: _running, acpDrawer: _drawer, ...rest } = base;
     out.push({ ...rest, archivedAt });
   }
   return capArchived(out);
@@ -730,6 +742,7 @@ export function snapshotFieldsEqual(a: ProjectableSession, b: ProjectableSession
     a.worktreeBranch === b.worktreeBranch &&
     Boolean(a.briefPinned) === Boolean(b.briefPinned) &&
     Boolean(a.pinned) === Boolean(b.pinned) &&
+    Boolean(a.phoneAccess) === Boolean(b.phoneAccess) &&
     sameDrawerState(a.acpDrawer, b.acpDrawer) &&
     sameStringArray(a.agentSessionIds, b.agentSessionIds)
   );

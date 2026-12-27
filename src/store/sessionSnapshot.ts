@@ -155,6 +155,7 @@ function toSession(s: SnapshotSession, launchCommand: string | undefined): Sessi
     worktreeBranch: s.worktreeBranch,
     briefPinned: s.briefPinned,
     pinned: s.pinned,
+    phoneAccess: s.phoneAccess,
     // 只還原開關與高度：抽屜原本是開的，掛載時就開一條全新的 shell。
     acpDrawer: s.acpDrawer,
     launchCommand,

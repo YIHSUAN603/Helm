@@ -49,6 +49,7 @@ const KNOWN_KINDS: Record<NotifyKind, true> = {
   interrupted: true,
   stalled: true,
   script: true,
+  phone: true,
 };
 
 function isKnownKind(kind: string): kind is NotifyKind {

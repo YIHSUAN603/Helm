@@ -24,6 +24,7 @@ const KIND_ICONS: Record<NotifyKind, string> = {
   interrupted: "⏻",
   stalled: "⏳",
   script: "›",
+  phone: "▯",
 };
 
 function fmtTime(ms: number): string {

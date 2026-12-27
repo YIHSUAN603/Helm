@@ -990,6 +990,26 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
   check("釘選改變 → 欄位不等（會排寫檔）", !snapshotFieldsEqual(sess("s1"), sess("s1", { pinned: true })));
 }
 
+// ---- 手機權限：重啟後最多只剩「只通知」，封存與接續不帶權限 ----
+{
+  const operate = sess("op", { phoneAccess: "operate" });
+  const projected = projectSnapshot({
+    sessions: [operate, sess("no", { phoneAccess: "notify" }), sess("off")], trees: {}, activeId: "op", savedAt: 1,
+  });
+  check("手機權限：operate 寫入時降為 notify",
+    deep(projected.sessions.map((x) => x.phoneAccess), ["notify", "notify", undefined]));
+  const edited = JSON.parse(JSON.stringify(projected));
+  edited.sessions[0].phoneAccess = "operate";
+  edited.sessions[1].phoneAccess = "admin";
+  check("手機權限：手改檔案拿不到 operate，未知值視為關閉",
+    deep(normalizeSnapshot(edited)?.sessions.map((x) => x.phoneAccess), ["notify", undefined, undefined]));
+  const archived = toArchivedSession(operate, undefined, 1);
+  check("手機權限：封存不保留", archived.phoneAccess === undefined);
+  const raw = { version: 1, activeId: null, sessions: [], groups: [], archived: [{ ...archived, phoneAccess: "notify" }] };
+  check("手機權限：讀取封存時也丟掉", normalizeSnapshot(raw)?.archived?.[0].phoneAccess === undefined);
+  check("手機權限：開啟或關閉會排寫檔", !snapshotFieldsEqual(sess("s1"), sess("s1", { phoneAccess: "notify" })));
+}
+
 // ---- ACP 終端機抽屜：只記開關與高度，向後相容（不 bump version）----
 {
   const acpBase = {

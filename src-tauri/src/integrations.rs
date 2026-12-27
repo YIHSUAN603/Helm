@@ -292,6 +292,8 @@ fn statusline_state(settings: &Value) -> &'static str {
 #[serde(rename_all = "camelCase")]
 pub struct IntegrationStatus {
     claude_hooks: bool,
+    /// PermissionRequest 是否已裝；只有手機「可操作」需要，不算進 claude_hooks。
+    claude_permission_hook: bool,
     claude_statusline: &'static str,
     codex_hooks: bool,
     codex_hooks_disabled: bool,
@@ -309,19 +311,21 @@ pub fn integration_status() -> IntegrationStatus {
     // 永遠停在舊的三個事件。用 has_helm_marker 而非 MARKER：Windows 安裝寫的是
     // helm-hook.ps1 指令，裡面根本不含 HELM_EVENT_PORT。
     // 缺 token 的舊 inline 指令不算：它的事件會被 server 丟棄。
-    let claude_hooks = CLAUDE_HOOK_EVENTS.iter().all(|event| {
+    let installed = |event: &str| {
         settings
             .get("hooks")
             .and_then(|h| h.get(event))
             .map(|e| is_current_helm_entry(&e.to_string()))
             .unwrap_or(false)
-    });
+    };
+    let claude_hooks = CLAUDE_HOOK_EVENTS.iter().all(|event| installed(event));
     let claude_statusline = statusline_state(&settings);
     // 只讀不寫；讀不到檔或解析失敗都視為未設定（UI 會給可複製的片段）。
     let codex_table = codex_config_path().ok().and_then(|p| read_codex_config(&p));
     let codex_hooks_json = codex_hooks_path().ok().and_then(|p| read_json(&p).ok());
     IntegrationStatus {
         claude_hooks,
+        claude_permission_hook: installed("PermissionRequest"),
         claude_statusline,
         codex_hooks: codex_missing_hook_events(codex_hooks_json.as_ref(), codex_table.as_ref())
             .is_empty(),
