@@ -174,13 +174,16 @@ export function operationMatchesDialog(operation: PendingOperation, dialog: Appr
   return consume(dialog.description ?? [], note) === note.length && showsCommand(dialog.rows, undefined, command);
 }
 
+/** 空白也全部去掉再比：\uFEFF、\t 等字元同時算空白，夾在單字中間時不能變成空格。 */
+const COMPACT_TITLE_START = new RegExp(CODEX_TITLE_START.source.replace(/ /g, ""));
+
 /**
  * 操作內容裡有 Codex 對話框標題的開頭。真正的標題被捲走時，折行會讓它剛好獨占一列，
  * 畫面就像另一個指令，所以不論在哪個位置、怎麼換行都算。終端機不顯示的字元先去掉。
  */
 function imitatesTitle({ agentId, input }: PendingOperation): boolean {
-  return agentId === "codex" && stringsIn(input).some((text) => CODEX_TITLE_START.test(
-    text.replace(/(?!\s)[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/\s+/g, " ")));
+  return agentId === "codex" && stringsIn(input).some((text) => COMPACT_TITLE_START.test(
+    text.replace(/[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")));
 }
 
 /** 畫面上正在問的那一次呼叫；沒有、不只一個，或記錄不完整時為 undefined。 */

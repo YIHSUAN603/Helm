@@ -145,6 +145,8 @@ check("畫面分不出兩個操作時不選", matched(codex, codexScreen(["npm t
     ["標題中間有換行", wrapped.join(" ").replace("like to", "like\n   to")],
     ["標題接在長字串後面", wrapped.join("")],
     ["標題夾帶不顯示的字元", wrapped.join(" ").replace("you", "y\u200bou")],
+    ...["\ufeff", "\r", "\t", "\v", "\f"].map((char): [string, string] =>
+      [`標題的單字中間夾帶 ${JSON.stringify(char)}`, wrapped.join(" ").replace("you", `y${char}ou`)]),
     ["網路權限的標題", "echo Do you want to approve network access to example.com? $ npm test"],
   ]) check(name, matched(codex, scrolled, [{ command }, inner]) === undefined);
   check("標題在其他欄位", matched(codex, scrolled, [{ command: "ls", description: `a ${title}` }, inner]) === undefined);
