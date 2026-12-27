@@ -40,6 +40,7 @@ import {
 } from "./transcript";
 import { pushSessionNotice, type SessionNotice } from "./notices";
 import { resolveToolPaths, SubagentTracker, subagentTitle, withSubagentTools, type SubagentTree } from "./subagents";
+import { acpOffer, type AcpOffer } from "../phone/acpOffer";
 import type { WaitingTool } from "./workers";
 import type {
   AgentAuthMethod, ConfigOption, ContentBlock, PermissionOption, PermissionOutcome, PermissionRequest, PromptSuggestion, SessionUpdate,
@@ -60,6 +61,8 @@ interface PermissionView {
   title: string;
   summary: string;
   details: string;
+  /** details 就是請求本身帶來的完整 rawInput：沒有缺少、清掉字元或截斷。 */
+  complete: boolean;
   locations: readonly string[];
   options: readonly PermissionOption[];
 }
@@ -138,6 +141,9 @@ interface PendingPermission {
   rpcId: PermissionContext["id"];
   sessionId: string;
   tool: WaitingTool;
+  rawInput: unknown;
+  /** 手機能不能回答，以及能選哪些選項。 */
+  offer: AcpOffer;
   view: PermissionView;
   finish: (outcome: PermissionOutcome) => void;
 }
@@ -205,6 +211,7 @@ const STARTUP_TIMEOUT_MS = 30_000;
 const REGISTRY_STARTUP_TIMEOUT_MS = 120_000;
 const AUTHENTICATION_TIMEOUT_MS = 5 * 60_000;
 const MAX_PENDING_PERMISSIONS = 64;
+const PERMISSION_DETAILS_MAX = 16_000;
 
 export function getAcpView(id: string): AcpViewState {
   return controllers.get(id)?.view ?? blank;
@@ -408,6 +415,8 @@ function requestPermission(
   { id, signal }: PermissionContext,
 ): Promise<PermissionOutcome> {
   const { subagents } = controller;
+  // 子 agent 的紀錄補上的 rawInput 可能是舊的，只有請求自己帶的才算完整內容。
+  const ownInput = request.toolCall.rawInput;
   const from = subagentLabel(controller, request.sessionId);
   // 主 session 在回合外的請求只有在有子 agent 時才收：背景子 agent 回報後，它會在回合外接著處理。
   const accepted = from !== undefined ||
@@ -415,9 +424,10 @@ function requestPermission(
   if (signal.aborted || controller.view.phase !== "ready" || !accepted || controller.permissions.length >= MAX_PENDING_PERMISSIONS) {
     return Promise.resolve(CANCELLED);
   }
+  const known = from !== undefined ? subagents.tool(request.sessionId, request.toolCall.toolCallId)
+    : findTool(controller.view.transcript, request.toolCall.toolCallId);
   if (from !== undefined) {
     // 請求可以只帶 toolCallId，其餘內容在這個子 agent 自己的紀錄裡；路徑以它的工作目錄為準。
-    const known = subagents.tool(request.sessionId, request.toolCall.toolCallId);
     const toolCall = resolveToolPaths({ ...known, ...request.toolCall }, subagents.cwd(request.sessionId, controller.view.cwd));
     request = { ...request, toolCall };
   }
@@ -425,7 +435,9 @@ function requestPermission(
   beatAcp(controller);
   const title = cleanAcpText(request.toolCall.title ?? "") || request.toolCall.toolCallId;
   const rawInput = request.toolCall.rawInput;
-  const input = cleanAcpText(typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput) ?? "");
+  const source = typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput) ?? "";
+  const input = cleanAcpText(source);
+  const complete = ownInput !== undefined && ownInput !== null && input === source && input.length <= PERMISSION_DETAILS_MAX;
   const locations = (request.toolCall.locations ?? []).slice(0, 16).map(({ path, line }) =>
     truncateDisplayText(cleanAcpText(line === undefined ? path : `${path}:${line}`), 1_000),
   );
@@ -449,7 +461,9 @@ function requestPermission(
       rpcId: id,
       sessionId: request.sessionId,
       tool: request.toolCall,
-      view: { toolCallId: request.toolCall.toolCallId, ...(from && { childId: request.sessionId, from }), title, summary, details: truncateDisplayText(input, 16_000), locations, options: request.options },
+      rawInput: ownInput,
+      offer: acpOffer({ tool: request.toolCall, known, complete, options: request.options }),
+      view: { toolCallId: request.toolCall.toolCallId, ...(from && { childId: request.sessionId, from }), title, summary, details: truncateDisplayText(input, PERMISSION_DETAILS_MAX), complete, locations, options: request.options },
       finish(outcome) {
         signal.removeEventListener("abort", abort);
         const wasFirst = controller.permissions[0] === pending;
@@ -1334,10 +1348,12 @@ export function selectAcpPermission(id: string, permission: PermissionView, opti
   return true;
 }
 
-export function respondAcpPermission(id: string, action: "approve" | "reject"): boolean {
+/** `promptId`：只回答這一個請求；目前等待的已經換了就不送出。`optionId`：只選這個選項。 */
+export function respondAcpPermission(id: string, action: "approve" | "reject", promptId?: string, optionId?: string): boolean {
+  if (promptId !== undefined && controllers.get(id)?.permissions[0]?.promptId !== promptId) return false;
   const permission = controllers.get(id)?.view.permission;
   const kind = action === "approve" ? "allow_once" : "reject_once";
-  const option = permission?.options.find((item) => item.kind === kind);
+  const option = permission?.options.find((item) => item.kind === kind && (optionId === undefined || item.optionId === optionId));
   return !!permission && !!option && selectAcpPermission(id, permission, option.optionId);
 }
 
@@ -1355,6 +1371,14 @@ export function acpPermissionButtons(id: string) {
     body: pending.view.summary,
     buttons: labels.length ? { promptId: pending.promptId, labels } : undefined,
   };
+}
+
+/** 手機審批用：目前等待的請求與它未經截短的輸入。 */
+export function acpPermissionRequest(id: string) {
+  const pending = controllers.get(id)?.permissions[0];
+  if (!pending) return undefined;
+  const { title, from, complete } = pending.view;
+  return { promptId: pending.promptId, title, from, complete, rawInput: pending.rawInput, offer: pending.offer };
 }
 
 export function chooseAcpPermission({ sessionId, promptId, index }: PromptSelection): boolean {

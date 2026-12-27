@@ -265,6 +265,21 @@ function summarizePermission(toolName: string, toolInput: unknown): string {
   return (detail ? `${toolName}: ${detail}` : toolName).slice(0, PROMPT_MAX);
 }
 
+/** 未截短的操作內容。只在記憶體裡給手機審批使用，不放進 AgentEvent 或 Session。 */
+export interface HookOperation {
+  tool: string;
+  input: unknown;
+  /** 工具呼叫識別碼；不是每個事件都有。 */
+  id?: string;
+}
+
+/** PermissionRequest／PostToolUse 的完整 tool_name 與 tool_input；沒有工具名就無法辨識。 */
+export function hookOperation(payload: unknown): HookOperation | undefined {
+  if (!isRecord(payload)) return undefined;
+  const tool = str(payload.tool_name);
+  return tool === undefined ? undefined : { tool, input: payload.tool_input, id: str(payload.tool_use_id) };
+}
+
 // 會改動檔案的工具 → ChangedFilesPanel 的 op 標籤（沿用 regex 擷取的字彙）。
 const FILE_TOOL_OPS: Record<string, string> = {
   Edit: "Edit",

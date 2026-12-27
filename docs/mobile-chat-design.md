@@ -1,6 +1,6 @@
 # Helm 手機操作設計稿（Telegram）
 
-> 狀態：第一階段整合中，待真機驗收 · 最後更新 2026-12-27
+> 狀態：第一階段已實作，待真機驗收 · 最後更新 2026-12-27
 
 離開電腦時，用手機上的 Telegram 接收**指定 session** 的通知，並回應工具審批。不開發手機 App、不架伺服器，也不開放對外連接埠。
 
@@ -162,7 +162,21 @@ npm test -- --runInBand
 
 PTY session 要設為「可操作」，必須先安裝 `PermissionRequest` hook。Codex 與 Claude Code 的整合都包含這項。舊版 Claude Code 整合可從「Agent 整合」補裝。沒有 hook 時只能選「只通知」。
 
-第一階段的 PTY 按鈕限於能和審批畫面唯一比對的 shell 指令。檔案編輯、MCP、無法驗證的摺疊內容或多個相符操作都只發通知。ACP 依完整的原始輸入與一次性選項提供按鈕。
+第一階段的 PTY 按鈕限於能和審批畫面唯一比對的 shell 指令。檔案編輯、MCP、無法驗證的摺疊內容或多個相符操作都只發通知。ACP 必須全部符合才有按鈕（`src/phone/acpOffer.ts`）：
+
+- 類型是 `execute`，或帶有完整修改內容的 `edit`。
+- 剛好一個 `allow_once`，而且名稱沒有提到整個回合、工作階段或權限。執行時只選當初提供的那個選項。
+- 不是權限或網路授權。
+- 請求附帶的 diff 與文字都包含在原始輸入中。
+
+計畫確認以 `plan` 訊息通知。Codex 的檔案變更沒有附原始輸入，所以只通知。Claude 覆寫既有檔案時，原始輸入不含被覆寫的內容，也只通知。
+
+以下情況只通知，要回電腦處理：
+
+- 等待期間在電腦上按過任何鍵（包括方向鍵）。
+- 平行或接連的工具呼叫執行相同指令，分不出畫面是哪一次。平行呼叫的第二個審批也可能沒有按鈕。
+- 指令含有零寬字元或 `\r`；Codex 的指令在任何位置含有對話框標題，或另有以 `$ ` 開頭的行。
+- Claude Code 沒有框線的舊版面，或 Codex 摺疊標記的文字與實測不同。
 
 信任資料夾的對話框預設選項是結束程式，目前已由 profile 的 `states.ignore` 排除，手機沿用這項規則，不提供按鈕。
 
@@ -180,8 +194,8 @@ PTY session 要設為「可操作」，必須先安裝 `PermissionRequest` hook�
 
 | 種類 | 「同一個審批」的判斷 | 執行 |
 |---|---|---|
-| PTY | `promptSeqOf` 相同、hook 內容相同，且即時審批畫面相符 | `respondApproval` 寫入前再驗證權限和審批內容 |
-| ACP | permission 的 `promptId` 相同 | 依 `allow_once`／`reject_once` 選擇，不用陣列索引 |
+| PTY | `promptSeqOf`、hook 內容與 `tool_use_id` 都相同，且即時審批畫面相符 | `respondApproval` 寫入前再驗證權限和審批內容 |
+| ACP | permission 的 `promptId` 相同 | 送出提供按鈕當時的 `optionId`，不用陣列索引 |
 
 內容和序號都要比對：只比內容，舊按鈕可能核准後來的相同指令；只比序號，可能漏掉畫面細節的改變。
 
@@ -241,7 +255,7 @@ PTY session 要設為「可操作」，必須先安裝 `PermissionRequest` hook�
 | `src/ipc/telegram.ts`（新增） | 指令與事件包裝 |
 | `src/phone/message.ts`（新增） | 組成訊息、判斷能否給按鈕（純函式） |
 | `src/phone/authorize.ts`（新增） | §4.2 的檢查（純函式） |
-| `src/phone/operations.ts`、`outbox.ts` | 比對原始操作與畫面、管理待送與編輯中的訊息 |
+| `src/phone/operations.ts`、`acpOffer.ts`、`outbox.ts` | 比對原始操作與畫面、判斷 ACP 能否給按鈕、管理待送與編輯中的訊息 |
 | `src/phone/access.ts`、`status.ts` | 權限條件、配對帳號變更與連線狀態 |
 | `src/phone/bridge.ts`（新增） | 接收事件、送出訊息、執行操作 |
 | `src/store/sessions.ts`、`sessionSnapshotSchema.ts` | `phoneAccess` 與降級規則 |
