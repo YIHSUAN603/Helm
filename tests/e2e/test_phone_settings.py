@@ -3,6 +3,7 @@
 設定環境變數 HELM_E2E_SHOTS=<目錄> 會另存深淺主題的截圖。
 """
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -108,6 +109,131 @@ def access(page):
     return page.evaluate(f"async () => ({SESSIONS}).getState().sessions.map(s => s.phoneAccess ?? 'off')")
 
 
+def chat(r, browser):
+    """「對話」權限，以及它與自動核准的互斥。"""
+    ctx, page = fresh_page(browser)
+    page.add_init_script(FAKE + """
+      __tg.emit({ phase: 'online', paired: { id: 42, name: 'Aries', username: 'aries' } });
+    """)
+    boot(page)
+    row = page.locator(".session-item").first
+    dialog = page.get_by_role("dialog", name="手機權限")
+    radio = lambda name: dialog.get_by_role("radio", name=name, exact=True)
+    switch = page.locator(".acp-auto-toggle")
+    yes = dialog.get_by_role("button", name="是我，允許操作")
+
+    def open_dialog():
+        row.click(button="right")
+        expect(dialog).to_be_visible()
+
+    def auto(on):
+        page.evaluate(f"""async () => {{
+          const id = ({SESSIONS}).getState().sessions[0].id;
+          (await import('/src/store/acpAutoApprove.ts')).useAcpAutoApprove.getState().set(id, {str(on).lower()});
+        }}""")
+
+    def set_access(value):
+        page.evaluate(f"""async () => {{
+          const s = ({SESSIONS}).getState();
+          s.setPhoneAccess(s.sessions[0].id, {value});
+        }}""")
+
+    open_dialog()
+    expect(radio("對話")).to_be_disabled()
+    expect(radio("對話")).to_have_accessible_description(re.compile("只有 ACP 終端可以對話"))
+    expect(radio("可操作")).not_to_have_accessible_description(re.compile("對話。"))
+    page.keyboard.press("Escape")
+
+    page.evaluate(f"""async () => {{
+      const s = {SESSIONS};
+      s.setState({{ sessions: s.getState().sessions.map(x => ({{ ...x, kind: 'acp', restored: true }})) }});
+    }}""")
+    auto(True)
+    open_dialog()
+    expect(radio("對話")).to_be_disabled()
+    expect(dialog.get_by_text("關閉後才能選「對話」")).to_be_visible()
+    expect(radio("可操作")).to_be_enabled()
+    shots(page, "access-chat-blocked")
+    auto(False)
+    expect(radio("對話")).to_be_enabled()
+    expect(dialog.get_by_text("關閉後才能選「對話」")).to_have_count(0)
+
+    # 首次（滑鼠）：兩段隱私說明；取消保留原值。
+    radio("對話").click()
+    expect(dialog.get_by_text("經過 Telegram")).to_be_visible()
+    expect(dialog.get_by_text("已解鎖手機")).to_be_visible()
+    expect(dialog.get_by_text("@aries")).to_be_visible()
+    shots(page, "access-chat-confirm")
+    dialog.get_by_role("button", name="取消", exact=True).click()
+    r.eq("chat cancel keeps the old value", access(page), ["off"])
+
+    # 確認等待中自動核准被開啟，或配對換人：都不套用。
+    for label, abort, restore in (
+        ("auto-approve", lambda: auto(True), lambda: auto(False)),
+        ("paired change", lambda: page.evaluate("__tg.emit({ paired: { id: 7, name: 'Other', username: null } })"),
+         lambda: None),
+    ):
+        page.evaluate("__tg.hold = true; __tg.emit({ operatorConfirmed: false })")
+        radio("對話").click()
+        yes.click()
+        abort()
+        page.evaluate("__tg.release()")
+        expect(radio("對話")).to_be_visible()
+        r.eq(f"chat not applied after {label}", access(page), ["off"])
+        restore()
+    page.evaluate("__tg.hold = false")
+
+    # 可操作的「說明過」不代表對話的也說明過；鍵盤路徑。
+    page.evaluate("localStorage.setItem('helm.phoneOperateExplained', '1'); __tg.emit({ operatorConfirmed: true })")
+    radio("關閉").focus()
+    page.keyboard.press("End")
+    expect(radio("對話")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(dialog.get_by_text("已解鎖手機")).to_be_visible()
+    yes.click()
+    expect(dialog).to_have_count(0)
+    r.eq("chat applied by keyboard", access(page), ["chat"])
+    expect(row.get_by_role("img", name="手機：對話")).to_be_visible()
+    shots(page, "access-chat-icon")
+
+    # 對話中不能開啟自動核准：開關與命令面板都一樣。
+    expect(switch).to_have_attribute("aria-disabled", "true")
+    expect(switch).to_have_accessible_description("手機權限是「對話」時不能開啟自動核准。")
+    switch.click(force=True)
+    expect(switch).to_have_attribute("aria-checked", "false")
+    search = page.get_by_role("textbox", name="搜尋命令")
+    command = page.get_by_role("option", name="切換這個終端的自動核准")
+
+    def search_command():
+        page.keyboard.press("Control+Shift+P")
+        expect(search).to_be_focused()  # 命令面板是延遲載入的
+        search.fill("auto approve")
+
+    search_command()
+    expect(command).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(search).to_have_count(0)
+
+    # 已說明過：直接套用。關閉對話後開關恢復可用。
+    set_access("undefined")
+    expect(switch).not_to_have_attribute("aria-disabled", "true")
+    # 離開對話後，同樣的搜尋找得到並能執行。
+    search_command()
+    expect(command).to_have_count(1)
+    page.keyboard.press("Enter")
+    expect(switch).to_have_attribute("aria-checked", "true")
+    switch.click()
+    expect(switch).to_have_attribute("aria-checked", "false")
+    open_dialog()
+    radio("對話").click()
+    expect(dialog).to_have_count(0)
+    r.eq("chat applies directly once explained", access(page), ["chat"])
+    set_access("'notify'")
+    switch.click()
+    expect(switch).to_have_attribute("aria-checked", "true")
+    ctx.close()
+
+
 def main():
     r = Results()
     with dev_server(), sync_playwright() as p:
@@ -157,7 +283,7 @@ def main():
         rows = page.locator(".session-item")
         row = rows.first
         dialog = page.get_by_role("dialog", name="手機權限")
-        radio = lambda name: dialog.get_by_role("radio", name=name)
+        radio = lambda name: dialog.get_by_role("radio", name=name, exact=True)
 
         def open_from_row():
             row.click(button="right")
@@ -170,6 +296,9 @@ def main():
         shots(page, "access-unpaired")
         expect(radio("可操作")).to_be_disabled()
         expect(radio("只通知")).to_be_disabled()
+        expect(dialog.get_by_text("只有 ACP 終端可以對話")).to_be_visible()
+        expect(radio("對話")).to_have_accessible_description(re.compile("只有 ACP 終端可以對話"))
+        expect(dialog.get_by_text("尚未偵測到 agent")).to_have_count(0)
         dialog.get_by_role("button", name="開啟手機設定").click()
         settings = page.get_by_role("dialog", name="設定")
         panel = settings.get_by_role("tabpanel")
@@ -464,6 +593,7 @@ def main():
         panel.get_by_role("button", name="解除配對", exact=True).click()
         expect(token).to_be_visible()
         r.eq("unpair turns every session off", access(page), ["off", "off"])
+        chat(r, browser)
         browser.close()
     return r.report("phone settings")
 

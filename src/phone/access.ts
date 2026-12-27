@@ -39,6 +39,11 @@ export function chatBlock(session: Pick<Session, "kind">, autoApprove: boolean):
   return autoApprove ? "chatAutoApprove" : null;
 }
 
+/** 不能開啟自動核准的原因；null = 可以。與 chatBlock 是同一條互斥規則的另一面，關閉一律允許。 */
+export function autoApproveBlock(session: Pick<Session, "phoneAccess"> | undefined): "autoApproveChat" | null {
+  return session?.phoneAccess === "chat" ? "autoApproveChat" : null;
+}
+
 /** 缺 hook 的原因可以到「Agent 整合」處理。 */
 export function needsIntegration(block: OperateBlock | null): boolean {
   return block === "claudeHook" || block === "codexHook" || block === "codexDisabled";
