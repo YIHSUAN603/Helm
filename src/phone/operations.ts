@@ -199,9 +199,10 @@ export function matchOperation(
 
 /**
  * 完整且固定格式的操作內容；不是物件或沒有任何欄位時為 undefined。command 放最後並
- * 保留原本的換行，其他欄位以單行 JSON 表示，指令內容就無法偽裝成另一個欄位。
+ * 保留原本的換行，其他欄位以單行 JSON 表示，指令內容就無法偽裝成另一個欄位。`note` 是
+ * agent 在對話框裡對這個操作的提醒，核准前也要看得到。
  */
-export function renderOperation({ tool, input }: HookOperation): string | undefined {
+export function renderOperation({ tool, input }: HookOperation, note?: string): string | undefined {
   if (/[\r\n]/.test(tool)) return;
   if (typeof input === "string") return input.trim() ? `${tool}\n\n${input}` : undefined;
   if (!isRecord(input)) return;
@@ -210,5 +211,5 @@ export function renderOperation({ tool, input }: HookOperation): string | undefi
   const fields = Object.entries(raw === undefined ? input : rest)
     .map(([key, value]) => `${/^\w+$/.test(key) ? key : JSON.stringify(key)}: ${JSON.stringify(value)}`);
   if (raw === undefined && fields.length === 0) return;
-  return [tool, ...fields, ...(raw === undefined ? [] : ["", raw])].join("\n");
+  return [tool, ...fields, ...(note ? [`❗ ${note}`] : []), ...(raw === undefined ? [] : ["", raw])].join("\n");
 }

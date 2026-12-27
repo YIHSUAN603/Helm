@@ -5,6 +5,7 @@ node 測試涵蓋了比對、訊息內容、按鈕檢查與佇列這些純函式
 這裡以假的 __TAURI_INTERNALS__ 代替 Rust 的 telegram_* 指令與事件，PTY 與 ACP 用替身。
 """
 import base64
+import json
 import sys
 from pathlib import Path
 
@@ -602,6 +603,26 @@ def main():
             r.check(f"Claude Code hover {selected}: movement is reported", any("\x1b[<35;" in w for w in writes(sid)))
             r.eq(f"Claude Code hover {selected}: phone press", press(count + 1, message["buttons"][0]["data"]), answer)
             r.eq(f"Claude Code hover {selected}: Enter", "\r" in writes(sid), selected == 0)
+
+        # 15b-3. 實際擷取的 Claude Code 2.1.358 畫面：每一種都要能從手機核准，並附上 Claude 的提醒。
+        fixtures = Path(__file__).parents[1] / "fixtures" / "claude-2.1.358-approvals.json"
+        page.set_viewport_size({"width": 1700, "height": 1000})
+        for sample in json.loads(fixtures.read_text(encoding="utf-8")):
+            name, screen = sample["name"], sample["screen"]
+            sid = new_codex()
+            page.evaluate("id => window.activate(id)", sid)
+            page.wait_for_timeout(300)
+            count = len(messages())
+            emit(sid, "\x1b]7501;state=blocked:app=claude-code:kind=permission\x1b\\")
+            page.evaluate("e => window.emitTauri('agent://hook', e)", {
+                "sessionId": sid, "source": "claude-code",
+                "payload": {"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": sample["input"]},
+            })
+            emit(sid, CLEAR + screen.replace("\n", "\r\n"))
+            message = wait_message(count + 1, 2)
+            r.eq(f"real screen, {name}: warning is shown", "❗" in message["text"], "can't be checked" in screen)
+            r.eq(f"real screen, {name}: approve", press(count + 1, message["buttons"][0]["data"]), "已送出核准")
+            r.eq(f"real screen, {name}: Enter", writes(sid)[-1], "\r")
 
         # 15c. 離線取得完整指令後在電腦上回答：重連只更新結果，不補送指令。
         sid = new_codex()

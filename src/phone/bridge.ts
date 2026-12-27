@@ -161,7 +161,7 @@ function readPrompt(s: Session): PromptView | undefined {
     ...view,
     screenKey,
     identity: { ...base, dialogKey: dialog?.key, operationKey: operation?.key, invocation: operation?.invocation },
-    content: operation && renderOperation(operation),
+    content: operation && renderOperation(operation, dialog?.note),
     approve: operable,
     reject: operable,
   };

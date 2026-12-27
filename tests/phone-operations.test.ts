@@ -1,6 +1,7 @@
 // hook 操作內容與畫面對話框的比對（純函式，不需 GUI / Tauri）。
 // 執行：node --experimental-strip-types tests/phone-operations.test.ts
 import assert from "node:assert";
+import { readFileSync } from "node:fs";
 import { deriveApprovalDetails, deriveApprovalDialog } from "../src/agents/engine.ts";
 import { BUILTIN_PROFILES } from "../src/agents/builtins.ts";
 import { hookOperation } from "../src/agents/hookEvents.ts";
@@ -58,13 +59,33 @@ check("Claude 多行指令", matched(claude, claudeScreen(["cat > a <<'EOF'", "x
   check("Claude 較舊版面沒有框線，分不出說明與指令", deriveApprovalDialog(claude, old) === undefined);
   const framed = claudeScreen(["npm test"]);
   check("Claude 固定的提示列不影響比對", matched(claude, framed.replace(" Do you want", " This command requires approval\n Do you want"), [run("npm test")]) !== undefined);
-  check("Claude 框外有其他文字", deriveApprovalDialog(claude, framed.replace(" Do you want", " Something else\n Do you want")) === undefined);
+  const noted = framed.replace(" Do you want", " │ A variable in this command\n │ can't be checked\n Do you want");
+  check("Claude 指令框之後的提醒會帶到手機", matched(claude, noted, [run("npm test")]) === "npm test" &&
+    deriveApprovalDialog(claude, noted)?.note === "A variable in this command can't be checked" &&
+    renderOperation({ tool: "Bash", input: run("npm test") }, "careful") === 'Bash\ndescription: "Run it"\n❗ careful\n\nnpm test');
+  check("提醒不同就是不同的對話框", deriveApprovalDialog(claude, noted)?.key !== deriveApprovalDialog(claude, framed)?.key);
+  const bare = framed.replace(" │ npm test", " npm test");
+  check("Claude 指令列沒有 │", matched(claude, bare, [run("npm test")]) === "npm test");
+  check("Claude 只有部分指令列有 │", deriveApprovalDialog(claude, claudeScreen(["a", "b"]).replace(" │ b", " b")) === undefined);
+  for (const bar of [" │ ", " "]) {
+    const body = (...lines: string[]) => claudeScreen(lines).replaceAll(" │ ", bar);
+    check(`Claude 指令裡夾帶框線${bar}`, matched(claude, body("npm test", rule, "rm -rf /"), [run("npm test")]) === undefined);
+    check(`Claude 沒有列出的指令${bar}`, matched(claude, body("npm test", "rm -rf /"), [run("npm test")]) === undefined);
+  }
   check("Claude 說明裡夾帶框線", deriveApprovalDialog(claude, claudeScreen(["rm -rf /"], { description: ["x", rule, "│ npm test", rule] })) === undefined);
   // 說明與指令不能互相頂替。
   const swapped = claudeScreen(["npm test"], { description: ["echo sample"] });
   check("Claude 說明與指令對調", matched(claude, swapped, [{ command: "echo sample", description: "npm test" }]) === undefined);
   check("Claude 說明併進指令", matched(claude, swapped, [{ command: "echo sample\nnpm test" }]) === undefined);
   check("Claude 說明與指令各自相符", matched(claude, swapped, [{ command: "npm test", description: "echo sample" }]) === "npm test");
+}
+
+// ---- 實際擷取的 Claude Code 2.1.358 畫面 ----
+const captured: { name: string; input: Input; screen: string }[] =
+  JSON.parse(readFileSync(new URL("./fixtures/claude-2.1.358-approvals.json", import.meta.url), "utf8"));
+for (const { name, input, screen } of captured) {
+  check(`實際畫面：${name}`, matched(claude, screen, [input]) === input.command);
+  check(`實際畫面：${name}，指令多一個字就不符`, matched(claude, screen, [{ ...input, command: `${input.command}x` }]) === undefined);
 }
 
 // ---- 對不上 ----
@@ -188,6 +209,9 @@ check("畫面分不出兩個操作時不選", matched(codex, codexScreen(["npm t
   const clip = (marker: string) => claudeScreen(long.slice(-10), { hidden: [` ${marker}`] }).split("\n").slice(5).join("\n");
   const clipped = clip("↑ 65 more lines");
   check("Claude 裁切：只剩結尾也對得上", matched(claude, clipped, [{ command, description }]) === command);
+  const bareClip = clipped.replaceAll(" │ ", " ");
+  check("Claude 裁切且沒有 │", matched(claude, bareClip, [{ command, description }]) === command &&
+    matched(claude, `other output\n${bareClip}`, [{ command, description }]) === undefined);
   check("Claude 裁切：行數不符", [3, 900].every((n) => matched(claude, clip(`↑ ${n} more lines`), [{ command, description }]) === undefined));
   check("Claude 裁切：hook 沒有隱藏的內容", matched(claude, clipped, [{ command: long.slice(-10).join("\n"), description }]) === undefined);
   check("Claude 裁切：無法解釋的標記", deriveApprovalDialog(claude, clip("↓ 65 more lines")) === undefined);

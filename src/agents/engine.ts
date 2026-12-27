@@ -495,6 +495,8 @@ export interface ApprovalDialog {
   heading?: string;
   /** Claude 指令框之前的說明；被裁掉或 Codex 時沒有。 */
   description?: string[];
+  /** Claude 在指令框之後對這個指令的說明（例如無法事先檢查的原因）。 */
+  note?: string;
   /** 去掉行首尾空白的內容。Claude 只有指令框內的列，Codex 還包含指令前的說明列。 */
   rows: string[];
   marker?: TruncationMarker;
@@ -507,29 +509,35 @@ const REJECT_LABEL = /^No(?:,|$)/i;
 const MARKER = /^(?:\[(…)\s*\+?(\d+) lines?\](?:\s+⌃a view all)?|(↑)\s*(\d+) more lines?)$/;
 
 /**
- * Claude 2.1.358 的版面：標題、說明、框線、以 │ 開頭的指令、框線。較舊的版面沒有框線，
- * 分不出哪一列是說明、哪一列是指令，所以不支援。
+ * Claude 2.1.358 的版面（實際擷取的樣本在 tests/fixtures）：標題、說明、框線、指令、框線、
+ * 選擇性的說明。指令列有時全部以 │ 開頭，有時全部沒有。較舊的版面沒有框線，分不出哪一列
+ * 是說明、哪一列是指令，所以不支援。內容裡夾帶框線時，框線一定會多出一條，就不採用。
  */
 function claudeShellBody(rawLines: string[], from: number, to: number, clipped: boolean, markerRow: number) {
   const description: string[] = [];
-  const rows: string[] = [];
+  const command: string[] = [];
+  const note: string[] = [];
   let part: "description" | "command" | "after" = clipped ? "command" : "description";
   for (let i = from; i < to; i++) {
     const line = rawLines[i].trim();
     if (!line || i === markerRow) continue;
     if (/^╌{3,}$/.test(line)) {
-      if (part === "after" || (part === "command" && rows.length === 0)) return;
+      if (part === "after" || (part === "command" && command.length === 0)) return;
       part = part === "description" ? "command" : "after";
     } else if (part === "description") {
       if (line.startsWith("│")) return;
       description.push(line);
     } else if (part === "command") {
-      if (!line.startsWith("│")) return;
-      const row = line.slice(1).trim();
-      if (row) rows.push(row);
-    } else if (line !== "This command requires approval") return;
+      command.push(line);
+    } else if (line !== "This command requires approval") note.push(line.replace(/^│\s*/, ""));
   }
-  return part === "after" ? { rows, description: clipped ? undefined : description } : undefined;
+  const barred = command.filter((line) => line.startsWith("│")).length;
+  if (part !== "after" || (barred !== 0 && barred !== command.length)) return;
+  return {
+    rows: barred ? command.map((line) => line.slice(1).trim()).filter(Boolean) : command,
+    description: clipped ? undefined : description,
+    note: note.join(" ") || undefined,
+  };
 }
 
 /**
