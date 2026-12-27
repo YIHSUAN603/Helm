@@ -453,6 +453,31 @@ def main():
             page.wait_for_timeout(500)
             ask(sid, f"deploy {name}")
 
+        # 12b. agent 開啟滑鼠回報（Claude Code 會）：滑鼠滑過終端機不是回答，點擊才算。
+        sid = new_codex()
+        page.evaluate("id => window.activate(id)", sid)
+        emit(sid, "\x1b[?1003h\x1b[?1006h")
+        box = page.locator('.pane[data-active="true"] .xterm-screen').bounding_box()
+        page.mouse.move(box["x"] + 40, box["y"] + 40)
+        message = ask(sid, "touch hover.txt")
+        at = len(messages())
+        page.mouse.move(box["x"] + 200, box["y"] + 120, steps=5)
+        page.wait_for_timeout(300)
+        r.check("hover: the terminal reports mouse movement", any(w.startswith("\x1b[<35;") for w in writes(sid)))
+        r.eq("hover keeps the buttons", len(messages()[-1]["buttons"]), 2)
+        r.eq("hover: approve from the phone", press(at, message["buttons"][0]["data"]), "已送出核准")
+        r.eq("hover: approval is written", writes(sid)[-1], "y")
+        sid = new_codex()
+        page.evaluate("id => window.activate(id)", sid)
+        emit(sid, "\x1b[?1003h\x1b[?1006h")
+        message = ask(sid, "touch click.txt")
+        at = len(messages())
+        page.mouse.click(box["x"] + 200, box["y"] + 120)
+        wait_message(at, 0)
+        r.check("click is reported", any(w.startswith("\x1b[<0;") for w in writes(sid)))
+        r.eq("click on the computer: press is refused", press(at, message["buttons"][0]["data"]), stale)
+        r.check("click: nothing is approved", "y" not in writes(sid))
+
         # 13. agent 結束、畫面還沒重繪：按鈕失效。
         sid = new_codex()
         emit(sid, "\x1b]7501;state=idle:app=codex\x1b\\")
@@ -548,6 +573,35 @@ def main():
         r.check("late hook upgrades the generic prompt", message["text"].endswith("\n\nnpm test"), message["text"])
         r.eq("Claude Code approve", press(count + 1, message["buttons"][0]["data"]), "已送出核准")
         r.eq("Claude Code approve writes Enter", writes(sid), ["\r"])
+
+        # 15b-2. Claude Code 以 Enter 核准，會選中反白的選項：滑過之後仍可核准，反白移走就不行。
+        def claude_dialog(selected: int) -> str:
+            options = ["1. Yes", "2. Yes, and don't ask again", "3. No"]
+            return CLEAR + "\r\n".join([
+                "─" * 40, " Bash command", " Run tests", rule, " │ npm test", rule, " Do you want to proceed?",
+                *[(" ❯ " if i == selected else "   ") + o for i, o in enumerate(options)],
+                "", " tab to amend · esc to cancel",
+            ])
+
+        for selected, answer in [(0, "已送出核准"), (1, stale)]:
+            sid = new_codex()
+            count = len(messages())
+            page.evaluate("id => window.activate(id)", sid)
+            emit(sid, "\x1b[?1003h\x1b[?1006h\x1b]7501;state=blocked:app=claude-code:kind=permission\x1b\\")
+            page.evaluate("e => window.emitTauri('agent://hook', e)", {
+                "sessionId": sid, "source": "claude-code",
+                "payload": {"hook_event_name": "PermissionRequest", "tool_name": "Bash",
+                            "tool_input": {"command": "npm test", "description": "Run tests"}},
+            })
+            emit(sid, claude_dialog(0))
+            message = wait_message(count + 1, 2)
+            page.mouse.move(box["x"] + 60, box["y"] + 60 + selected * 40, steps=3)
+            if selected:
+                emit(sid, claude_dialog(selected))
+                wait_message(count + 1, 0)
+            r.check(f"Claude Code hover {selected}: movement is reported", any("\x1b[<35;" in w for w in writes(sid)))
+            r.eq(f"Claude Code hover {selected}: phone press", press(count + 1, message["buttons"][0]["data"]), answer)
+            r.eq(f"Claude Code hover {selected}: Enter", "\r" in writes(sid), selected == 0)
 
         # 15c. 離線取得完整指令後在電腦上回答：重連只更新結果，不補送指令。
         sid = new_codex()

@@ -91,10 +91,11 @@ check("只有序號相同不算同一個審批", !sameApproval({ promptSeq: 1 },
 check("同一個終端換了 agent", refusePress(press({ current: () => ({ ...pty, agentId: "codex" }) })) === "changed");
 
 // ---- 本機輸入 ----
-for (const reply of ["\x1b[I", "\x1b[O", "\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[12;5R", "\x1b[0n", "\x1b[?2004;1$y", "\x1b]7501;?\x1b\\", "\x1b]11;rgb:0000/0000/0000\x07", "\x1b[12;5R\x1b[O"]) {
+for (const reply of ["\x1b[I", "\x1b[O", "\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[12;5R", "\x1b[0n", "\x1b[?2004;1$y", "\x1b]7501;?\x1b\\", "\x1b]11;rgb:0000/0000/0000\x07", "\x1b[12;5R\x1b[O",
+  "\x1b[<35;8;38M", "\x1b[<39;8;38M", "\x1b[<35;8;38M\x1b[<35;9;38M"]) {
   check(`終端機自動回覆不算輸入 ${JSON.stringify(reply)}`, isTerminalReply(reply));
 }
-for (const input of ["y", "\r", "\x1b", "\x1b[A", "\x1b[B\r", "\x1bOB", "\x1b[200~x\x1b[201~", "\x1b[<0;3;4M", "\x1b[Oy", ""]) {
+for (const input of ["y", "\r", "\x1b", "\x1b[A", "\x1b[B\r", "\x1bOB", "\x1b[200~x\x1b[201~", "\x1b[<0;3;4M", "\x1b[<0;3;4m", "\x1b[<32;3;4M", "\x1b[<64;3;4M", "\x1b[<65;3;4M", "\x1b[<35;8;38M\r", "\x1b[Oy", ""]) {
   check(`視為本機輸入 ${JSON.stringify(input)}`, !isTerminalReply(input));
 }
 

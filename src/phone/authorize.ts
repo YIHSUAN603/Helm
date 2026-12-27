@@ -94,10 +94,11 @@ export function continuesPrompt(previous: PromptTrace, next: PromptTrace): boole
 }
 
 /**
- * xterm 自動送出的回覆（裝置屬性、游標位置、模式、顏色）與焦點回報，不是有人在操作。
- * 其他寫入 PTY 的資料一律當成本機輸入。
+ * xterm 自動送出的回覆（裝置屬性、游標位置、模式、顏色）、焦點回報，以及沒按按鍵的滑鼠
+ * 移動，都不是在回答。Claude Code 會開啟滑鼠回報，滑鼠只是經過終端機就會寫入 PTY；2.1.358
+ * 實測滑過選項不會改變選取。點擊、拖曳、滾輪與其他寫入 PTY 的資料一律當成本機輸入。
  */
-const TERMINAL_REPLY = /^(?:\x1b\[(?:[?>=]?[\d;]*(?:[cnRt]|\$y)|[IO])|\x1b[P\]][^\x07\x1b]*(?:\x07|\x1b\\))+$/;
+const TERMINAL_REPLY = /^(?:\x1b\[(?:[?>=]?[\d;]*(?:[cnRt]|\$y)|[IO]|<(?:35|39|43|47|51|55|59|63);\d+;\d+M)|\x1b[P\]][^\x07\x1b]*(?:\x07|\x1b\\))+$/;
 
 export function isTerminalReply(data: string): boolean {
   return TERMINAL_REPLY.test(data);
