@@ -134,6 +134,8 @@ export interface SessionSnapshot {
   version: number;
   savedAt: number;
   appVersion?: string;
+  /** 所有手機通知共用同一個 Telegram 配對對象。沒有授權時不記錄帳號。 */
+  phoneAccessOwnerId?: number;
   activeId: string | null;
   sessions: SnapshotSession[];
   /** 分割群組，陣列且不含 node id / group id（見 SnapshotNode）。 */
@@ -184,6 +186,7 @@ export interface ProjectableSession {
 
 export interface ProjectSnapshotInput {
   sessions: readonly ProjectableSession[];
+  pairedUserId?: number;
   /** layout store 的 trees；node id 會在投影時剝掉。 */
   trees: Readonly<Record<string, LayoutNode>>;
   activeId: string | null;
@@ -260,7 +263,7 @@ export function projectSession(s: ProjectableSession, carried?: string): Snapsho
   if (s.note) out.note = s.note;
   if (s.briefPinned) out.briefPinned = true;
   if (s.pinned) out.pinned = true;
-  if (s.phoneAccess) out.phoneAccess = "notify";
+  if (s.phoneAccess === "notify" || s.phoneAccess === "operate") out.phoneAccess = "notify";
   if (s.kind === "acp" && s.acpDrawer) out.acpDrawer = { open: s.acpDrawer.open, height: s.acpDrawer.height };
   // restored 刻意不寫進快照：那會讓資料格式等於宣告「還原＝行程已死」，
   // 未來由 daemon 接回活著的 PTY 時就得改格式。
@@ -298,6 +301,20 @@ export function capArchived(list: readonly SnapshotArchivedSession[]): SnapshotA
   return sorted.length > ARCHIVE_CAP ? sorted.slice(0, ARCHIVE_CAP) : sorted;
 }
 
+function isUserId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** 只處理剛投影或驗證過的新物件。舊檔缺少擁有者時，保留 pane、移除授權。 */
+function bindPhoneAccess(snap: SessionSnapshot, ownerId: unknown): void {
+  if (!snap.sessions.some((s) => s.phoneAccess)) return;
+  if (isUserId(ownerId)) {
+    snap.phoneAccessOwnerId = ownerId;
+  } else {
+    for (const s of snap.sessions) delete s.phoneAccess;
+  }
+}
+
 /**
  * 執行期狀態 → 快照。逐欄挑選（而非 spread）就是那條「丟棄非持久化欄位」的
  * 界線：新增執行期欄位時預設不會被帶進檔案裡。
@@ -314,6 +331,7 @@ export function projectSnapshot(input: ProjectSnapshotInput): SessionSnapshot {
     sidebarHidden: input.sidebarHidden ?? false,
     zoomedId: input.zoomedId ?? null,
   };
+  bindPhoneAccess(snap, input.pairedUserId);
   if (input.appVersion !== undefined) snap.appVersion = input.appVersion;
   if (input.archived && input.archived.length > 0) snap.archived = [...input.archived];
   if (input.spawnedBy?.size) {
@@ -494,6 +512,7 @@ export function normalizeSnapshot(raw: unknown): SessionSnapshot | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const {
     version, savedAt, appVersion, activeId, sessions, groups, emptyWorkspaceId, sidebarHidden, zoomedId, archived, spawnedBy,
+    phoneAccessOwnerId,
   } = raw as Record<string, unknown>;
   if (version !== SNAPSHOT_VERSION) return null;
   if (!Array.isArray(sessions)) return null;
@@ -522,6 +541,7 @@ export function normalizeSnapshot(raw: unknown): SessionSnapshot | null {
     sessions: outSessions,
     groups: outGroups,
   };
+  bindPhoneAccess(snap, phoneAccessOwnerId);
   if (emptyWorkspaceId === null || (typeof emptyWorkspaceId === "string" && emptyWorkspaceId !== "")) {
     snap.emptyWorkspaceId = emptyWorkspaceId;
   }
@@ -570,6 +590,7 @@ export interface ReconciledSnapshot {
 export function reconcileSnapshot(
   snap: SessionSnapshot,
   knownWorkspaceIds: readonly string[],
+  pairedUserId?: number,
 ): ReconciledSnapshot {
   const repairs: string[] = [];
   const known = new Set(knownWorkspaceIds);
@@ -577,6 +598,8 @@ export function reconcileSnapshot(
   const fallbackWorkspaceId = knownWorkspaceIds[0] ?? DEFAULT_WORKSPACE_ID;
 
   // (1) session 本身
+  // 配對檔可能已換人，但 sessions.json 還沒寫回。兩邊的帳號相符才能還原通知。
+  const sameOwner = isUserId(pairedUserId) && pairedUserId === snap.phoneAccessOwnerId;
   const sessions: SnapshotSession[] = [];
   const seen = new Set<string>();
   for (const s of snap.sessions) {
@@ -586,6 +609,7 @@ export function reconcileSnapshot(
     }
     seen.add(s.id);
     const next: SnapshotSession = { ...s };
+    if (!sameOwner || next.phoneAccess !== "notify") delete next.phoneAccess;
     if (!known.has(next.workspaceId)) {
       repairs.push(
         `session ${s.id}: workspace ${s.workspaceId} is gone -> ${fallbackWorkspaceId}`,
