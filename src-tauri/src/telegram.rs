@@ -803,7 +803,12 @@ impl Connection {
         }
     }
 
-    async fn outgoing(self: &Arc<Self>, method: &str, mut body: Value) -> Result<Value> {
+    async fn outgoing(
+        self: &Arc<Self>,
+        method: &str,
+        mut body: Value,
+        expected_user_id: i64,
+    ) -> Result<Value> {
         let queued = method != "answerCallbackQuery";
         let (token, delivery) = {
             let inner = self.lock();
@@ -812,6 +817,10 @@ impl Connection {
             }
             let saved = inner.saved.as_ref().ok_or("network")?;
             let peer = saved.paired.as_ref().ok_or("not_paired")?;
+            // 前端還沒收到換人事件時，不能把前一位使用者的內容送到新的聊天。
+            if peer.user.id != expected_user_id {
+                return Err("pairing_mismatch");
+            }
             if queued {
                 body["chat_id"] = json!(peer.chat_id);
             }
@@ -970,11 +979,15 @@ pub async fn telegram_disconnect(state: State<'_, TelegramState>) -> Result<Tele
 #[tauri::command]
 pub async fn telegram_send(
     state: State<'_, TelegramState>,
+    expected_user_id: i64,
     text: String,
     buttons: Vec<TelegramButton>,
 ) -> Result<i64> {
     let body = message_body(text, buttons, None)?;
-    state.connection()?.outgoing("sendMessage", body).await?["message_id"]
+    state
+        .connection()?
+        .outgoing("sendMessage", body, expected_user_id)
+        .await?["message_id"]
         .as_i64()
         .ok_or("rejected")
 }
@@ -982,6 +995,7 @@ pub async fn telegram_send(
 #[tauri::command]
 pub async fn telegram_edit(
     state: State<'_, TelegramState>,
+    expected_user_id: i64,
     message_id: i64,
     text: String,
     buttons: Vec<TelegramButton>,
@@ -989,7 +1003,7 @@ pub async fn telegram_edit(
     let body = message_body(text, buttons, Some(message_id))?;
     state
         .connection()?
-        .outgoing("editMessageText", body)
+        .outgoing("editMessageText", body, expected_user_id)
         .await?;
     Ok(())
 }
@@ -997,6 +1011,7 @@ pub async fn telegram_edit(
 #[tauri::command]
 pub async fn telegram_answer(
     state: State<'_, TelegramState>,
+    expected_user_id: i64,
     callback_id: String,
     text: String,
 ) -> Result<()> {
@@ -1005,6 +1020,7 @@ pub async fn telegram_answer(
         .outgoing(
             "answerCallbackQuery",
             json!({"callback_query_id":callback_id,"text":text}),
+            expected_user_id,
         )
         .await?;
     Ok(())
@@ -1122,7 +1138,7 @@ mod tests {
 
         fn outgoing(&self, method: &'static str) -> async_runtime::JoinHandle<Result<Value>> {
             let c = self.connection.clone();
-            spawn(async move { c.outgoing(method, json!({"text":"ok"})).await })
+            spawn(async move { c.outgoing(method, json!({"text":"ok"}), 7).await })
         }
     }
 
@@ -1543,6 +1559,18 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(c.lock().phase, "error");
+    }
+
+    #[test]
+    fn stale_recipient_is_rejected_before_queueing() {
+        let fake = Fake::new();
+        fake.online();
+        for method in ["sendMessage", "editMessageText", "answerCallbackQuery"] {
+            assert_eq!(
+                block_on(fake.connection.outgoing(method, json!({}), 8)).err(),
+                Some("pairing_mismatch")
+            );
+        }
     }
 
     #[test]

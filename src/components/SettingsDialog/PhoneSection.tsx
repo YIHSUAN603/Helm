@@ -28,6 +28,7 @@ function remaining(ms: number): string {
 
 export function PhoneSection() {
   const t = useT();
+  const hasAccess = useSessionStore((s) => s.sessions.some((session) => session.phoneAccess));
   const status = usePhoneStatus((s) => s.status);
   const setStatus = usePhoneStatus((s) => s.setStatus);
   const [token, setToken] = useState("");
@@ -190,8 +191,13 @@ export function PhoneSection() {
 
       {candidate ? (
         <>
-          <p className="settings-hint" role="status">{t("phone.settings.candidate")}</p>
-          <PhoneUser user={candidate} />
+          <div role="status">
+            <p className="settings-hint">{t("phone.settings.candidate")}</p>
+            <PhoneUser user={candidate} />
+            {hasAccess && candidate.id !== status.paired?.id && (
+              <p className="settings-hint">{t("phone.settings.changeAccount")}</p>
+            )}
+          </div>
           <div className="settings-row settings-row-actions">
             {button("phone.settings.reject", () => void run(async () => {
               await update(telegramRejectPairing());

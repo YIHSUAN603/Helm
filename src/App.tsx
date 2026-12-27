@@ -126,6 +126,7 @@ import {
   profileIdForSource,
 } from "./agents/hookEvents";
 import { listenAgentHook } from "./ipc/hooks";
+import { startPhoneStatus } from "./phone/status";
 import { startCtlBridge } from "./ctl/handler";
 import { closesOnExit } from "./ctl/lineage";
 import { spawnedByOf } from "./ctl/runtime";
@@ -940,6 +941,8 @@ function App() {
       );
       // helm-ctl：執行期記帳 + 監聽 ctl://request（內部已 try/catch，不會擋 bootstrap）。
       startCtlBridge();
+      // 先訂閱配對狀態，避免在還原快照期間漏掉帳號變更。
+      void startPhoneStatus();
       // 點擊桌面通知（Rust 端送出）→ 聚焦視窗並切到觸發的 session。
       const openNotificationSession = (id: string) => {
         if (isTauri()) {

@@ -1208,6 +1208,7 @@ export const zhTW: Record<string, string> = {
   "phone.settings.remaining": "剩餘 {time}",
   "phone.settings.back": "返回",
   "phone.settings.candidate": "這個帳號要求配對。是你的帳號才按確認。",
+  "phone.settings.changeAccount": "確認更換帳號後，所有終端的手機權限都會關閉。",
   "phone.settings.confirm": "確認",
   "phone.settings.reject": "拒絕",
   "phone.settings.disconnect": "解除配對並中斷連線",

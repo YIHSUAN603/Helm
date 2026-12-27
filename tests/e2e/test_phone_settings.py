@@ -57,6 +57,10 @@ FAKE = """
     convertFileSrc: (path) => path,
     async invoke(cmd, args) {
       if (cmd === 'plugin:event|listen') { (listeners[args.event] ||= []).push(args.handler); return args.handler; }
+      if (cmd === 'plugin:event|unlisten') {
+        listeners[args.event] = (listeners[args.event] || []).filter(id => id !== args.eventId);
+        return;
+      }
       if (!handlers[cmd]) throw 'not available: ' + cmd;
       if (cmd.startsWith('telegram_')) tg.calls.push({ cmd, args });
       if (tg.fail[cmd]) throw tg.fail[cmd];
@@ -108,6 +112,45 @@ def main():
     r = Results()
     with dev_server(), sync_playwright() as p:
         browser = p.chromium.launch()
+        # 讀回舊帳號快照時，手機狀態可能先到，也可能晚於快照。
+        for peer, delay, scenario, expected in (
+            (42, 0, "online", "notify"), (42, 250, "online", "notify"),
+            (99, 0, "online", "off"), (99, 250, "online", "off"),
+            (42, 0, "offline", "notify"), (42, 0, "rejected", "off"),
+            (42, 0, "changed", "off"),
+        ):
+            ctx, restored = fresh_page(browser)
+            restored.add_init_script(FAKE + f"""
+              localStorage.setItem('helm.restoreSessions', 'true');
+              const scenario = '{scenario}';
+              __tg.emit({{ phase: 'online', paired: {{ id: {peer}, name: 'Me' }} }});
+              if (scenario === 'offline') __tg.emit({{ phase: 'offline', error: 'network' }});
+              const invoke = window.__TAURI_INTERNALS__.invoke;
+              let snapshotRead = false;
+              window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {{
+                if (cmd === 'telegram_status') {{
+                  const status = __tg.status;
+                  if (snapshotRead && scenario === 'rejected') throw 'network';
+                  if (snapshotRead && scenario === 'changed')
+                    __tg.emit({{ paired: {{ id: 99, name: 'Other' }} }});
+                  await new Promise(resolve => setTimeout(resolve, {delay}));
+                  return status;
+                }}
+                if (cmd === 'read_app_file' && args.name === 'sessions.json') {{
+                  await new Promise(resolve => setTimeout(resolve, {250 - delay}));
+                  snapshotRead = true;
+                  return JSON.stringify({{ version: 1, savedAt: Date.now(), activeId: 'restored',
+                    phoneAccessOwnerId: 42, groups: [], sessions: [{{ id: 'restored', title: 'Saved', agentId: null,
+                      status: 'idle', workspaceId: 'default', createdAt: Date.now(), phoneAccess: 'operate' }}] }});
+                }}
+                return invoke(cmd, args);
+              }};
+            """)
+            boot(restored)
+            expect(restored.locator(".session-item")).to_contain_text("Saved")
+            r.eq(f"restore {scenario}, peer {peer}, status delay {delay}", access(restored), [expected])
+            ctx.close()
+
         _, page = fresh_page(browser)
         page.add_init_script(FAKE)
         boot(page)
@@ -187,8 +230,14 @@ def main():
         page.evaluate("__tg.emit({ candidate: { id: 42, name: 'Aries', username: 'aries' } })")
         contrast(r, page, "candidate", panel)
         shots(page, "settings-candidate")
+        # 啟動時失去配對，快照卻還帶著原帳號的通知權限。
+        page.evaluate(f"""async () => {{
+          const s = ({SESSIONS}).getState();
+          s.setPhoneAccess(s.sessions[0].id, 'notify');
+        }}""")
         panel.get_by_role("button", name="確認", exact=True).click()
         expect(panel.get_by_text("已配對的使用者")).to_be_visible()
+        r.eq("fresh pairing drops restored access", access(page), ["off"])
         r.eq("confirmed id", page.evaluate(
             "__tg.calls.filter(c => c.cmd === 'telegram_confirm_pairing').at(-1).args.userId"), 42)
         contrast(r, page, "paired", panel)
@@ -284,7 +333,8 @@ def main():
             yes.click()
             abort()
             page.evaluate("async () => { __tg.release(); await new Promise(r => setTimeout(r, 50)); }")
-            r.eq(f"late reply after {label} is ignored", access(page), ["notify", "off"])
+            expected = ["off", "off"] if label == "paired change" else ["notify", "off"]
+            r.eq(f"late reply after {label} is ignored", access(page), expected)
             stored = page.evaluate("""async () => {
               const s = (await import('/src/phone/status.ts')).usePhoneStatus.getState().status;
               return [s.paired.id, s.operatorConfirmed];
@@ -368,6 +418,7 @@ def main():
         late = panel.get_by_text("Late")
         page.evaluate("__tg.emit({ candidate: { id: 9, name: 'Late', username: null } })")
         expect(late).to_be_visible()
+        expect(panel.get_by_text("確認更換帳號後，所有終端的手機權限都會關閉。")).to_be_visible()
         page.evaluate("__tg.status = { ...__tg.status, candidate: null }")
         switch_tabs()
         expect(late).to_have_count(0)
@@ -386,6 +437,29 @@ def main():
         page.keyboard.press("Escape")
         expect(unpair).to_be_visible()
         r.eq("cancel keeps access", access(page), ["operate", "off"])
+        page.evaluate(f"""async () => {{
+          const s = ({SESSIONS}).getState();
+          s.setPhoneAccess(s.sessions[1].id, 'notify');
+          __tg.emit({{ paired: {{ ...__tg.status.paired }} }});
+        }}""")
+        r.eq("same account keeps access", access(page), ["operate", "notify"])
+        page.evaluate(f"""async () => {{
+          const sessions = {SESSIONS};
+          const store = (await import('/src/phone/status.ts')).usePhoneStatus;
+          const stop = store.subscribe(({{status}}) => {{
+            if (status.paired?.id === 99)
+              window.accessAtSwitch = sessions.getState().sessions.map(s => s.phoneAccess ?? 'off');
+          }});
+          __tg.emit({{ paired: {{ id: 99, name: 'New', username: null }}, operatorConfirmed: true }});
+          stop();
+        }}""")
+        r.eq("access is cleared before publishing the new account",
+             page.evaluate("window.accessAtSwitch"), ["off", "off"])
+        r.eq("new account inherits no access", access(page), ["off", "off"])
+        page.evaluate(f"""async () => {{
+          const s = ({SESSIONS}).getState();
+          s.setPhoneAccess(s.sessions[0].id, 'operate');
+        }}""")
         unpair.click()
         panel.get_by_role("button", name="解除配對", exact=True).click()
         expect(token).to_be_visible()

@@ -1,5 +1,6 @@
 // Telegram 連線狀態（設定頁、session 選單與 bridge 共用）。只反映 Rust 的狀態，不持久化。
 import { create } from "zustand";
+import { useSessionStore } from "../store/sessions";
 import { listenTelegramStatus, telegramStatus, type TelegramStatus } from "../ipc/telegram";
 
 export const TELEGRAM_OFF: TelegramStatus = {
@@ -11,9 +12,19 @@ interface PhoneStatusState {
   setStatus: (status: TelegramStatus) => void;
 }
 
-export const usePhoneStatus = create<PhoneStatusState>((set) => ({
+export const usePhoneStatus = create<PhoneStatusState>((set, get) => ({
   status: TELEGRAM_OFF,
-  setStatus: (status) => set({ status }),
+  setStatus: (status) => {
+    const previous = get().status;
+    // 先一次撤掉所有權限，避免 bridge 在換人時把其他終端的待辦送給新帳號。
+    // 啟動時第一次讀到已儲存的配對，則保留快照還原的「只通知」。
+    if (previous !== TELEGRAM_OFF && previous.paired?.id !== status.paired?.id) {
+      useSessionStore.setState(({ sessions }) => ({
+        sessions: sessions.map((s) => s.phoneAccess ? { ...s, phoneAccess: undefined } : s),
+      }));
+    }
+    set({ status });
+  },
 }));
 
 let started = false;

@@ -1216,6 +1216,7 @@ export const en: Record<string, string> = {
   "phone.settings.remaining": "Expires in {time}",
   "phone.settings.back": "Back",
   "phone.settings.candidate": "This account wants to pair. Confirm only if it is yours.",
+  "phone.settings.changeAccount": "Confirming a different account turns off phone access for all sessions.",
   "phone.settings.confirm": "Confirm",
   "phone.settings.reject": "Reject",
   "phone.settings.disconnect": "Unpair and disconnect",

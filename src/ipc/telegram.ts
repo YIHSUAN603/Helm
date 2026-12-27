@@ -89,17 +89,17 @@ export function telegramDisconnect(): Promise<TelegramStatus> {
 }
 
 /** 回傳 message ID。依序排隊並遵守傳送頻率；離線時立即失敗，不在 Rust 端保留。 */
-export function telegramSend(text: string, buttons: TelegramButton[] = []): Promise<number> {
-  return invoke("telegram_send", { text, buttons });
+export function telegramSend(expectedUserId: number, text: string, buttons: TelegramButton[] = []): Promise<number> {
+  return invoke("telegram_send", { expectedUserId, text, buttons });
 }
 
 /** buttons 為空陣列時移除按鈕。 */
-export function telegramEdit(messageId: number, text: string, buttons: TelegramButton[] = []): Promise<void> {
-  return invoke("telegram_edit", { messageId, text, buttons });
+export function telegramEdit(expectedUserId: number, messageId: number, text: string, buttons: TelegramButton[] = []): Promise<void> {
+  return invoke("telegram_edit", { expectedUserId, messageId, text, buttons });
 }
 
-export function telegramAnswer(callbackId: string, text: string): Promise<void> {
-  return invoke("telegram_answer", { callbackId, text });
+export function telegramAnswer(expectedUserId: number, callbackId: string, text: string): Promise<void> {
+  return invoke("telegram_answer", { expectedUserId, callbackId, text });
 }
 
 export function listenTelegramUpdate(callback: (update: TelegramUpdate) => void): Promise<UnlistenFn> {
