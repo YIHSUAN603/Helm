@@ -993,16 +993,49 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
 // ---- 手機權限：重啟後最多只剩「只通知」，封存與接續不帶權限 ----
 {
   const operate = sess("op", { phoneAccess: "operate" });
-  const projected = projectSnapshot({
-    sessions: [operate, sess("no", { phoneAccess: "notify" }), sess("off")], trees: {}, activeId: "op", savedAt: 1,
-  });
+  const owner = 5_000_000_001;
+  const input = {
+    sessions: [operate, sess("no", { phoneAccess: "notify" }), sess("off")],
+    trees: { g: treeOf(["op", "no"]) }, activeId: "op", savedAt: 1, pairedUserId: owner,
+  };
+  const projected = projectSnapshot(input);
   check("手機權限：operate 寫入時降為 notify",
     deep(projected.sessions.map((x) => x.phoneAccess), ["notify", "notify", undefined]));
+  const saved = roundTrip(projected)!;
+  check("手機權限：快照只記錄配對者的數字 ID", saved.phoneAccessOwnerId === owner && !("pairedUserId" in saved));
+  const restored = reconcileSnapshot(saved, ["default"], owner);
+  check("手機權限：同帳號只還原通知",
+    deep(restored.sessions.map((s) => s.phoneAccess), ["notify", "notify", undefined]));
+  const switched = reconcileSnapshot(saved, ["default"], owner + 1);
+  check("手機權限：配對換人後當機，舊快照的授權不轉給新帳號",
+    switched.sessions.every((s) => !s.phoneAccess));
+  check("手機權限：捨棄授權不影響終端、分割與選取",
+    deep(switched.sessions.map((s) => s.id), ["op", "no", "off"]) &&
+    switched.activeId === "op" && deep(collectSessionIds(switched.groups[0]), ["op", "no"]));
+  check("手機權限：未配對或查詢失敗時不還原授權",
+    reconcileSnapshot(saved, ["default"]).sessions.every((s) => !s.phoneAccess));
+  const unbound = (snap: SessionSnapshot) =>
+    !("phoneAccessOwnerId" in snap) && snap.sessions.every((s) => !("phoneAccess" in s));
+  check("手機權限：沒有授權時不記錄帳號",
+    unbound(projectSnapshot({ ...input, sessions: [sess("off")], trees: {}, activeId: "off" })));
+  for (const invalid of [undefined, null, String(owner), 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    const legacy = normalizeSnapshot({ ...projected, phoneAccessOwnerId: invalid })!;
+    check(`手機權限：缺少或無效的擁有者 ${invalid} 只丟授權`,
+      legacy.sessions.length === 3 && unbound(legacy) &&
+      reconcileSnapshot(legacy, ["default"], owner).sessions.every((s) => !s.phoneAccess));
+  }
+  for (const pairedUserId of [undefined, 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    check(`手機權限：無效的配對 ID ${pairedUserId} 不保存或還原授權`,
+      unbound(projectSnapshot({ ...input, pairedUserId })) &&
+      reconcileSnapshot({ ...saved, phoneAccessOwnerId: pairedUserId }, ["default"], pairedUserId)
+        .sessions.every((s) => !s.phoneAccess));
+  }
   const edited = JSON.parse(JSON.stringify(projected));
   edited.sessions[0].phoneAccess = "operate";
   edited.sessions[1].phoneAccess = "admin";
   check("手機權限：手改檔案拿不到 operate，未知值視為關閉",
-    deep(normalizeSnapshot(edited)?.sessions.map((x) => x.phoneAccess), ["notify", undefined, undefined]));
+    deep(reconcileSnapshot(normalizeSnapshot(edited)!, ["default"], owner).sessions.map((x) => x.phoneAccess),
+      ["notify", undefined, undefined]));
   const archived = toArchivedSession(operate, undefined, 1);
   check("手機權限：封存不保留", archived.phoneAccess === undefined);
   const raw = { version: 1, activeId: null, sessions: [], groups: [], archived: [{ ...archived, phoneAccess: "notify" }] };

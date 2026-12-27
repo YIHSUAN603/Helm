@@ -25,6 +25,8 @@ import {
   type SnapshotSession,
 } from "./sessionSnapshotSchema";
 import { readAppFile, writeAppFile, SNAPSHOT_FILE } from "../ipc/appStore";
+import { telegramStatus } from "../ipc/telegram";
+import { TELEGRAM_OFF, usePhoneStatus } from "../phone/status";
 import { getProfile, listLaunchers } from "../agents/registry";
 import { EMPTY_CONVERSATION, matchesAcpLauncher } from "../acp/conversation";
 import { recoverAcpRecipeEnv } from "../acp/launch";
@@ -72,6 +74,7 @@ async function writeSnapshotNow(): Promise<void> {
   const { trees, zoomedId } = useLayoutStore.getState();
   const snap = projectSnapshot({
     sessions,
+    pairedUserId: usePhoneStatus.getState().status.paired?.id,
     // new／split 建立 session 後同步呼叫 recordSpawn，排程寫檔時才取值就能一起存。
     spawnedBy: currentSpawnedBy(),
     archived,
@@ -189,9 +192,26 @@ export async function restoreFromSnapshot(): Promise<boolean> {
   const snap = normalizeSnapshot(raw);
   if (!snap) return false;
 
+  let pairedUserId: number | undefined;
+  if (snap.phoneAccessOwnerId !== undefined && useSettingsStore.getState().restoreSessions) {
+    // 啟動時 startPhoneStatus 可能還沒讀完。直接向 Rust 核對，只有初始狀態才補上
+    // 查詢結果，讓下方的自癒寫檔也能取得帳號，且不覆蓋查詢期間收到的事件。
+    try {
+      const status = await telegramStatus();
+      // 離線時仍有本機配對資料，連線錯誤不代表已解除配對。
+      if (status.paired?.id === snap.phoneAccessOwnerId) {
+        const phone = usePhoneStatus.getState();
+        if (phone.status === TELEGRAM_OFF) phone.setStatus(status);
+        pairedUserId = usePhoneStatus.getState().status.paired?.id;
+      }
+    } catch {
+      // 查不到配對時只捨棄手機權限，其他欄位照常還原。
+    }
+  }
+
   const workspaceIds = useWorkspaceStore.getState().workspaces.map((w) => w.id);
   const { sessions, activeId, emptyWorkspaceId, groups, zoomedId, sidebarHidden, repairs, archived, spawnedBy } =
-    reconcileSnapshot(snap, workspaceIds);
+    reconcileSnapshot(snap, workspaceIds, pairedUserId);
   // 封存清單不受「還原 session」設定與「有沒有 pane 可還原」影響：它是使用者
   // 明確留下來的資料，這裡不載入，下一次寫檔就會把它從檔案裡蓋掉。
   useSessionStore.getState().setArchived(archived);
