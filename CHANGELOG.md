@@ -4,6 +4,19 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.29.3](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.3) - 2026-12-27
+
+### Added
+
+- Worker terminals now appear indented beneath the terminal that opened them in the sidebar.
+- Parent-child relationships created through `helm-ctl` are preserved across restarts.
+
+### Fixed
+
+- Worker terminals launched through `helm-ctl` with a startup command now close automatically on successful exit. Failed workers and those with an unknown exit status stay open for inspection.
+- Restored terminals and newly restarted workers no longer risk being closed by an earlier process exiting.
+- `helm-ctl new --prompt` now reports `firstMessageSent: false` when the terminal closes before receiving its first message.
+
 ## [0.29.2](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.2) - 2026-12-25
 
 ### Added
