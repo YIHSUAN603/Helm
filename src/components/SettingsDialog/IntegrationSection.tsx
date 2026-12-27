@@ -82,6 +82,32 @@ export function IntegrationSection() {
         </div>
         <p className="settings-hint">{t("settings.integrationClaudeHooksAdds")}</p>
 
+        {/* 只有手機操作需要；已裝的整合仍算完整，所以另列一項、只講手機。 */}
+        {status.claudeHooks && !status.claudePermissionHook && (
+          <>
+            <div className="settings-row">
+              <span>{t("settings.integrationClaudePhoneHook")}</span>
+              <button
+                className="settings-secondary"
+                title={t("settings.integrationClaudeHooksHint")}
+                onClick={(e) => {
+                  // 裝好後這顆按鈕會消失；焦點掉到 body 時對話框的 Esc 會失效。
+                  e.currentTarget.closest<HTMLElement>('[role="tabpanel"]')?.focus();
+                  install(async () => {
+                    await installClaudeHooks();
+                    if (!(await integrationStatus())?.claudePermissionHook) {
+                      throw t("settings.integrationClaudePhoneHookFailed");
+                    }
+                  });
+                }}
+              >
+                {t("settings.integrationClaudePhoneHookAdd")}
+              </button>
+            </div>
+            <p className="settings-hint">{t("settings.integrationClaudePhoneHookAdds")}</p>
+          </>
+        )}
+
         <div className="settings-row">
           <span>{t("settings.integrationClaudeStatusline")}</span>
           {status.claudeStatusline === "helm" ? (

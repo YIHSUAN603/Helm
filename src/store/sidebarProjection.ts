@@ -11,7 +11,7 @@ import { elapsedSince } from "./stateElapsed.ts";
 
 export type SidebarSession = Pick<
   Session,
-  "id" | "title" | "status" | "workspaceId" | "agentState" | "doneSeen" | "pendingApproval" | "pinned"
+  "id" | "title" | "status" | "workspaceId" | "agentState" | "doneSeen" | "pendingApproval" | "pinned" | "phoneAccess"
 > & {
   activeAgentId: string | null;
   acpAgentId?: string | null;
@@ -76,6 +76,7 @@ function sameProjected(
     s.agentState === p.agentState &&
     since === p.since &&
     s.doneSeen === p.doneSeen &&
+    s.phoneAccess === p.phoneAccess &&
     s.pendingApproval === p.pendingApproval &&
     Boolean(s.pinned) === Boolean(p.pinned) &&
     s.pendingPrompt?.text === p.promptText &&
@@ -111,6 +112,7 @@ export function projectSidebarSessions(sessions: Session[]): SidebarSession[] {
             doneSeen: s.doneSeen,
             pendingApproval: s.pendingApproval,
             pinned: s.pinned || undefined,
+            phoneAccess: s.phoneAccess,
             promptText: s.pendingPrompt?.text,
             promptKind: s.pendingPrompt?.kind,
             since,

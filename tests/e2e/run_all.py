@@ -50,6 +50,7 @@ SUITES = (
     "test_session_status",
     "test_sidebar_layout",
     "test_new_worktree",
+    "test_phone_settings",
 )
 
 

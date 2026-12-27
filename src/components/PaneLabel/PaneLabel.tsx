@@ -17,6 +17,9 @@ import { handleDismissKey } from "../../focus/focusUtils";
 import type { AgentLauncher } from "../../agents/types";
 import { useT } from "../../i18n";
 import { AgentMark } from "../AgentMark/AgentMark";
+import { useUiStore } from "../../store/ui";
+import { PhoneAccessDialog } from "../PhoneAccess/PhoneAccessDialog";
+import { PhoneIcon } from "../PhoneAccess/PhoneIcon";
 import "./PaneLabel.css";
 
 function isContextMenuKey(e: React.KeyboardEvent): boolean {
@@ -33,6 +36,14 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
   const zoomed = useLayoutStore((s) => s.zoomedId === session.id);
   // 自動核准開著時標題列要一直看得到警示（只讀記憶體旗標，不影響其他 pane）。
   const autoApprove = useAcpAutoApprove((s) => !!s.ids[session.id]);
+  const phoneDialog = useUiStore((s) => s.phoneAccessSessionId === session.id);
+  // 不讓 mousedown 切換 active：終端會在下一幀搶走對話框的焦點。
+  const keepFocus = (e: React.MouseEvent) => e.stopPropagation();
+  const openPhoneAccess =(e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    e.currentTarget.focus(); // WebKit 點擊按鈕不會聚焦；關閉對話框時要還原到這裡
+    useUiStore.getState().setPhoneAccessSessionId(session.id);
+  };
   // 記住要用哪個方向開 launcher 選單；null = 選單關閉。
   const [menuDir, setMenuDir] = useState<SplitDir | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -87,6 +98,12 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
     <div className="pane-label">
       <span className={`status-dot ${statusDotClass(session)}`} />
       <span className="pane-title">{session.title}</span>
+      {session.phoneAccess && (
+        <button type="button" className="pane-phone" title={t("phone.access.button")}
+          onMouseDown={keepFocus} onClick={openPhoneAccess}>
+          <PhoneIcon access={session.phoneAccess} />
+        </button>
+      )}
       {/* 誠實標示：這個 pane 的畫面是上次的記錄，shell 是新開的。放在
           .pane-actions 之外，才不會跟著 hover 才顯示。 */}
       {session.restored && (
@@ -125,6 +142,11 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
       )}
       <span className="pane-actions">
         <ResumeButton session={session} />
+        <button type="button" className="pane-phone-access" title={t("phone.access.button")}
+          aria-label={t("phone.access.button")} aria-haspopup="dialog"
+          onMouseDown={keepFocus} onClick={openPhoneAccess}>
+          <PhoneIcon />
+        </button>
         {grouped && !zoomed && (
           <button
             title={t("pane.zoom")}
@@ -162,6 +184,7 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
           ×
         </button>
       </span>
+      {phoneDialog && <PhoneAccessDialog session={session} />}
       {menuDir && (
         <>
           <div className="menu-backdrop" onClick={() => closeMenu(false)} />
