@@ -1036,6 +1036,10 @@ function roundTrip(snap: SessionSnapshot): SessionSnapshot | null {
   check("手機權限：手改檔案拿不到 operate，未知值視為關閉",
     deep(reconcileSnapshot(normalizeSnapshot(edited)!, ["default"], owner).sessions.map((x) => x.phoneAccess),
       ["notify", undefined, undefined]));
+  const chat = projectSnapshot({ ...input, sessions: [sess("op", { phoneAccess: "chat" }), sess("no")] });
+  edited.sessions[0].phoneAccess = "chat";
+  check("手機權限：對話寫入與讀取都降為 notify", chat.sessions[0].phoneAccess === "notify" &&
+    normalizeSnapshot(edited)?.sessions[0].phoneAccess === "notify");
   const archived = toArchivedSession(operate, undefined, 1);
   check("手機權限：封存不保留", archived.phoneAccess === undefined);
   const raw = { version: 1, activeId: null, sessions: [], groups: [], archived: [{ ...archived, phoneAccess: "notify" }] };

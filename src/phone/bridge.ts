@@ -22,6 +22,7 @@ import { onPromptScreenWritten, readPromptScreen } from "../store/promptNotifica
 import { getEndedAgent } from "../store/scanState";
 import { useSessionStore, type Session } from "../store/sessions";
 import { stateLabelKey } from "../store/stateElapsed";
+import { allowsOperate } from "./access";
 import {
   continuesPrompt, isTerminalReply, justPaired, parsePress, refusePress, sameApproval, textReply,
   type ApprovalIdentity, type Offer, type PromptTrace,
@@ -168,7 +169,7 @@ function readPrompt(s: Session): PromptView | undefined {
 }
 
 function mayOperate(s: Session | undefined): boolean {
-  return s?.phoneAccess === "operate" && statusNow().operatorConfirmed;
+  return allowsOperate(s?.phoneAccess) && statusNow().operatorConfirmed;
 }
 
 function revoke(record: PromptRecord): void {

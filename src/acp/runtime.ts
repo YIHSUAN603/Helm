@@ -443,7 +443,9 @@ function requestPermission(
   );
   const summary = truncateDisplayText([title, from, input || locations[0]].filter(Boolean).join("\n"), 480);
   // 自動核准：只選轉接器給的 allow_once；沒有就照常顯示審批。每次通過都記進通知中心（不發桌面通知）。
-  const autoOption = isAcpAutoApprove(controller.id) ? pickAutoApproveOption(request.options) : undefined;
+  // 手機「對話」開啟時一律不自動核准：手機送來的需求不能免審批執行。
+  const phoneChat = useSessionStore.getState().sessions.some((s) => s.id === controller.id && s.phoneAccess === "chat");
+  const autoOption = isAcpAutoApprove(controller.id) && !phoneChat ? pickAutoApproveOption(request.options) : undefined;
   if (autoOption) {
     const session = useSessionStore.getState().sessions.find((item) => item.id === controller.id);
     useNotificationsStore.getState().push({

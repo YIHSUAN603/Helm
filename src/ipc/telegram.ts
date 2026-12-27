@@ -53,8 +53,8 @@ export interface TelegramButton {
 /** 已確認來自配對使用者的私人聊天。 */
 export type TelegramUpdate =
   | { kind: "callback"; callbackId: string; messageId: number; data: string }
-  /** sentAt：Unix 毫秒。 */
-  | { kind: "text"; messageId: number; text: string; sentAt: number };
+  /** sentAt：Unix 毫秒。replyTo：使用者回覆的訊息 ID，沒有回覆時省略。 */
+  | { kind: "text"; messageId: number; text: string; sentAt: number; replyTo?: number };
 
 /** 以下指令失敗時一律以 TelegramErrorCode 字串 reject。 */
 export function telegramConnect(token: string): Promise<TelegramStatus> {

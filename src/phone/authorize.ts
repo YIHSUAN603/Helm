@@ -2,6 +2,7 @@
 import { PROMPT_MAX } from "../agents/engine.ts";
 import type { TelegramStatus } from "../ipc/telegram.ts";
 import type { PhoneAccess } from "../store/sessionSnapshotSchema.ts";
+import { allowsOperate } from "./access.ts";
 
 export type PressAction = "approve" | "reject";
 
@@ -131,7 +132,7 @@ export function refusePress(ctx: PressContext): PressRefusal | null {
   const { offer, action } = ctx;
   if (!offer) return "unknown";
   if (ctx.offerMessageId === undefined || ctx.offerMessageId !== ctx.messageId) return "message";
-  if (ctx.session?.phoneAccess !== "operate") return "access";
+  if (!allowsOperate(ctx.session?.phoneAccess)) return "access";
   if (!ctx.operatorConfirmed) return "operator";
   if (!sameApproval(offer.identity, ctx.current())) return "changed";
   return offer[action] ? null : "unavailable";

@@ -1,6 +1,7 @@
 // 手機權限的可用性規則（docs/mobile-chat-design.md §4.1），純函式。
 import type { IntegrationStatus } from "../ipc/integrations";
 import type { TelegramErrorCode } from "../ipc/telegram";
+import type { PhoneAccess } from "../store/sessionSnapshotSchema.ts";
 import type { Session } from "../store/sessions";
 import { activeAgentIdFor } from "../store/sidebarProjection.ts";
 
@@ -23,6 +24,19 @@ export function operateBlock(
   if (agentId === "claude-code") return integrations?.claudePermissionHook ? null : "claudeHook";
   if (!integrations?.codexHooks) return "codexHook";
   return integrations.codexHooksDisabled ? "codexDisabled" : null;
+}
+
+/** 「對話」包含「可操作」的全部功能。 */
+export function allowsOperate(access: PhoneAccess | undefined): boolean {
+  return access === "operate" || access === "chat";
+}
+
+export type ChatBlock = "chatAcpOnly" | "chatAutoApprove";
+
+/** 不能設為「對話」的原因；null = 可以。自動核准時從手機送需求等於免審批執行，兩者不能並存。 */
+export function chatBlock(session: Pick<Session, "kind">, autoApprove: boolean): ChatBlock | null {
+  if (session.kind !== "acp") return "chatAcpOnly";
+  return autoApprove ? "chatAutoApprove" : null;
 }
 
 /** 缺 hook 的原因可以到「Agent 整合」處理。 */

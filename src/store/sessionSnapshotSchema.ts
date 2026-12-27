@@ -47,7 +47,12 @@ export const SNAPSHOT_VERSION = 1;
 const MAX_NODE_DEPTH = 64;
 
 /** 手機可對這個 session 做什麼；沒有值就是關閉（docs/mobile-chat-design.md §1.2）。 */
-export type PhoneAccess = "notify" | "operate";
+export type PhoneAccess = "notify" | "operate" | "chat";
+
+/** 重啟後一律降為只通知；未知的值視為關閉。 */
+function restoredPhoneAccess(value: unknown): "notify" | undefined {
+  return value === "notify" || value === "operate" || value === "chat" ? "notify" : undefined;
+}
 
 /** 對映 sessions.ts 的 SessionStatus。刻意不 import，讓本模組零 store 相依；
  *  真的走鐘時 sessionSnapshot.ts 的組裝處會被 tsc 擋下來。 */
@@ -263,7 +268,8 @@ export function projectSession(s: ProjectableSession, carried?: string): Snapsho
   if (s.note) out.note = s.note;
   if (s.briefPinned) out.briefPinned = true;
   if (s.pinned) out.pinned = true;
-  if (s.phoneAccess === "notify" || s.phoneAccess === "operate") out.phoneAccess = "notify";
+  const savedAccess = restoredPhoneAccess(s.phoneAccess);
+  if (savedAccess) out.phoneAccess = savedAccess;
   if (s.kind === "acp" && s.acpDrawer) out.acpDrawer = { open: s.acpDrawer.open, height: s.acpDrawer.height };
   // restored 刻意不寫進快照：那會讓資料格式等於宣告「還原＝行程已死」，
   // 未來由 daemon 接回活著的 PTY 時就得改格式。
@@ -457,7 +463,8 @@ function normalizeSession(item: unknown): SnapshotSession | null {
   if (typeof worktreeBranch === "string" && worktreeBranch !== "") out.worktreeBranch = worktreeBranch;
   if (briefPinned === true) out.briefPinned = true;
   if (pinned === true) out.pinned = true;
-  if (phoneAccess === "notify" || phoneAccess === "operate") out.phoneAccess = "notify";
+  const cleanAccess = restoredPhoneAccess(phoneAccess);
+  if (cleanAccess) out.phoneAccess = cleanAccess;
   const cleanDrawer = kind === "acp" ? normalizeDrawerState(acpDrawer) : undefined;
   if (cleanDrawer) out.acpDrawer = cleanDrawer;
   return out;

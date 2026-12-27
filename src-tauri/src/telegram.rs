@@ -608,7 +608,12 @@ impl Inner {
             if text.contains(&saved.token) {
                 return Ok(());
             }
-            json!({"kind":"text","messageId":message_id,"text":text,"sentAt":sent_at})
+            let mut event =
+                json!({"kind":"text","messageId":message_id,"text":text,"sentAt":sent_at});
+            if let Some(id) = message["reply_to_message"]["message_id"].as_i64() {
+                event["replyTo"] = json!(id);
+            }
+            event
         };
         (self.emit)("telegram://update", event)
     }
@@ -1312,6 +1317,10 @@ mod tests {
                 json!({"kind":"callback","callbackId":"q","messageId":9,"data":"yes"})
             )
         );
+        let mut reply = text;
+        reply["message"]["reply_to_message"] = json!({"message_id":5});
+        inner.handle(&reply, 0).unwrap();
+        assert_eq!(fake.events.try_recv().unwrap().1["replyTo"], 5);
     }
 
     #[test]

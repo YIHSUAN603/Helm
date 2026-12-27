@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useSessionStore, type Session } from "../../store/sessions";
+import type { PhoneAccess } from "../../store/sessionSnapshotSchema";
 import { useUiStore } from "../../store/ui";
 import { startPhoneStatus, usePhoneStatus } from "../../phone/status";
 import { needsIntegration, operateBlock, PHONE_ERROR_KEYS, phoneErrorCode } from "../../phone/access";
@@ -15,7 +16,7 @@ import { PhoneUser } from "./PhoneUser";
 import "./PhoneAccess.css";
 
 const OPTIONS = ["off", "notify", "operate"] as const;
-type Option = (typeof OPTIONS)[number];
+type Option = PhoneAccess | "off";
 /** 第一次設為「可操作」時說明內容會經過 Telegram。 */
 const EXPLAINED_KEY = "helm.phoneOperateExplained";
 
