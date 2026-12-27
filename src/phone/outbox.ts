@@ -27,10 +27,12 @@ export interface OutMessage {
   finish?: (shownBody: string) => string;
   messageId?: number;
   /** 手機上目前的內容。 */
-  shown?: string;
+  shown?: Pick<OutMessage, "text" | "buttons">;
   busy: boolean;
   /** 內容可能已經過期，下一次 update／close／withdraw 之前都不送。 */
   held: boolean;
+  /** 暫停中仍要移除手機上的按鈕；文字維持已送達的那一版。 */
+  stripped: boolean;
   /** 內容不會再變；送達後就不必再追蹤。 */
   final: boolean;
   /** 送出途中就已經過期：這次失敗就不再補送。 */
@@ -58,7 +60,7 @@ export class Outbox {
   open(sessionId: string, kind: OutKind, text: string, buttons: TelegramButton[] = [], body = "", withdrawn = text): OutMessage {
     this.discard(sessionId, kind);
     const message: OutMessage = {
-      sessionId, kind, text, buttons, body, shownBody: "", withdrawn, busy: false, held: false, final: kind === "event", abandoned: false, failures: 0,
+      sessionId, kind, text, buttons, body, shownBody: "", withdrawn, busy: false, held: false, stripped: false, final: kind === "event", abandoned: false, failures: 0,
     };
     this.messages.add(message);
     void this.pump(message);
@@ -68,9 +70,21 @@ export class Outbox {
   update(message: OutMessage, text: string, buttons: TelegramButton[], body = message.body): void {
     if (message.final) return;
     message.held = false;
+    message.stripped = false;
     message.text = text;
     message.body = body;
     message.buttons = buttons;
+    void this.pump(message);
+  }
+
+  /** 移除按鈕並換成 text；暫停中的訊息維持暫停，只移除手機上已有的按鈕。 */
+  dropButtons(message: OutMessage, text: string): void {
+    if (!message.held) {
+      this.update(message, text, []);
+      return;
+    }
+    message.buttons = [];
+    message.stripped = true;
     void this.pump(message);
   }
 
@@ -135,21 +149,23 @@ export class Outbox {
   }
 
   private async pump(message: OutMessage): Promise<void> {
-    while (!message.busy && !message.held && this.messages.has(message) && this.transport.online()) {
+    while (!message.busy && this.messages.has(message) && this.transport.online()) {
+      const { held, shown } = message;
+      if (held && !(message.stripped && shown)) return;
       if (message.finish) message.text = message.finish(message.shownBody);
       // 結束文字只含已送達的 body，送出後不能把還沒送達的那一版當成已送達。
-      const body = message.final ? message.shownBody : message.body;
-      const wanted = contentOf(message);
-      if (message.shown === wanted) {
+      const body = message.final || held ? message.shownBody : message.body;
+      const wanted = { text: held && shown ? shown.text : message.text, buttons: held ? [] : message.buttons };
+      if (shown && contentOf(shown) === contentOf(wanted)) {
         if (message.final) this.messages.delete(message);
         return;
       }
       message.busy = true;
       try {
         if (message.messageId === undefined) {
-          message.messageId = await this.transport.send(message.text, message.buttons);
+          message.messageId = await this.transport.send(wanted.text, wanted.buttons);
         } else {
-          await this.transport.edit(message.messageId, message.text, message.buttons);
+          await this.transport.edit(message.messageId, wanted.text, wanted.buttons);
         }
         message.shown = wanted;
         message.shownBody = body;

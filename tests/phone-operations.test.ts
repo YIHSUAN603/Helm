@@ -137,6 +137,17 @@ check("畫面分不出兩個操作時不選", matched(codex, codexScreen(["npm t
   check("指令裡有標題：只有裡面那筆 hook 也不選", matched(codex, screen, [inner]) === undefined);
   check("真正的標題被捲走", matched(codex, screen.split("\n").slice(2).join("\n"), [real, inner]) === undefined);
   check("指令裡有另一種標題", matched(codex, codexScreen(["a", "Would you like to grant these permissions?", "$ npm test"]), [inner]) === undefined);
+  const wrapped = ["x".repeat(43), title, "$ npm test"];
+  const scrolled = codexScreen(wrapped).split("\n").slice(2).join("\n");
+  check("捲走後的畫面確實像另一個指令", matched(codex, scrolled, [inner]) === "npm test");
+  for (const [name, command] of [
+    ["標題因折行獨占一列", wrapped.join(" ")],
+    ["標題中間有換行", wrapped.join(" ").replace("like to", "like\n   to")],
+    ["標題接在長字串後面", wrapped.join("")],
+    ["標題夾帶不顯示的字元", wrapped.join(" ").replace("you", "y\u200bou")],
+    ["網路權限的標題", "echo Do you want to approve network access to example.com? $ npm test"],
+  ]) check(name, matched(codex, scrolled, [{ command }, inner]) === undefined);
+  check("標題在其他欄位", matched(codex, scrolled, [{ command: "ls", description: `a ${title}` }, inner]) === undefined);
   check("不只一列像指令開頭", matched(codex, codexScreen(["cat", "$ npm test"]), [{ command: "cat\n$ npm test" }]) === undefined);
   check("理由裡夾帶指令開頭", matched(codex, codexScreen(["rm x"], ["  Reason: a", "  $ npm test"]), [inner, { command: "rm x" }]) === undefined);
 }

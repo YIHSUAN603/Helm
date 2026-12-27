@@ -68,6 +68,7 @@ interface PromptView {
   content?: string;
   approve: boolean;
   reject: boolean;
+  optionIds?: Offer["optionIds"];
 }
 
 /** 這個對話框已經有人回答：在電腦上按過鍵，或它的工具已執行完成。 */
@@ -139,12 +140,15 @@ function readPrompt(s: Session): PromptView | undefined {
     const request = prompt.kind === "approval" ? acpPermissionRequest(s.id) : undefined;
     if (!request) return { ...view, identity: base };
     const tool = [request.title, request.from].filter(Boolean).join(" · ").replace(/\s+/g, " ");
+    const { plan, approve, reject } = request.offer;
     return {
       ...view,
+      kind: plan ? "plan" : view.kind,
       identity: { ...base, promptId: request.promptId },
       content: request.complete ? renderOperation({ tool, input: request.rawInput }) : undefined,
-      approve: request.approve,
-      reject: request.reject,
+      approve: approve !== undefined,
+      reject: reject !== undefined,
+      optionIds: { approve, reject },
     };
   }
   const screen = readPromptScreen(s.id);
@@ -204,7 +208,7 @@ function publish(s: Session, record: PromptRecord, view: PromptView): void {
     revoke(record);
     if (offered) {
       const code = crypto.randomUUID().replace(/-/g, "");
-      offers.set(code, { sessionId: s.id, identity: view.identity, approve: view.approve, reject: view.reject });
+      offers.set(code, { sessionId: s.id, identity: view.identity, approve: view.approve, reject: view.reject, optionIds: view.optionIds });
       record.code = code;
       record.offerKey = offerKey;
     }
@@ -346,8 +350,8 @@ function handlePtyWrite(id: string, data: string): void {
   if (!waiting && screen !== undefined && key === undefined) return;
   localInputs.set(id, { key, waiting });
   if (record?.message) {
-    outbox.update(record.message,
-      promptMessage(record.kind, record.body, record.session, t, t("phone.msg.answerOnComputer")), []);
+    outbox.dropButtons(record.message,
+      promptMessage(record.kind, record.body, record.session, t, t("phone.msg.answerOnComputer")));
   }
 }
 
@@ -425,6 +429,7 @@ async function handlePress(update: Extract<TelegramUpdate, { kind: "callback" }>
   const written = new Promise<boolean>((resolve) => { onWritten = resolve; });
   const sent = respondApproval(session.id, session.agentId, approve, undefined, {
     promptId: offer.identity.promptId,
+    optionId: offer.optionIds?.[press.action],
     stillValid: () => mayOperate(findSession(session.id)) && sameApproval(offer.identity, current(session.id)),
     onWritten,
   });

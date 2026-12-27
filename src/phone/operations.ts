@@ -5,8 +5,9 @@
 // 當作無法確認（沒有按鈕），寧可讓使用者回電腦處理。
 //
 // 只存在記憶體：不寫快照、不放進 Session，也不經過 helm-ctl。
-import type { ApprovalDialog, TruncationMarker } from "../agents/engine.ts";
+import { CODEX_TITLE_START, type ApprovalDialog, type TruncationMarker } from "../agents/engine.ts";
 import type { HookOperation } from "../agents/hookEvents.ts";
+import { stringsIn } from "./acpOffer.ts";
 
 export interface PendingOperation extends HookOperation {
   /** 送出 hook 的 agent（profile id）。 */
@@ -173,10 +174,13 @@ export function operationMatchesDialog(operation: PendingOperation, dialog: Appr
   return consume(dialog.description ?? [], note) === note.length && showsCommand(dialog.rows, undefined, command);
 }
 
-/** 指令裡有一行和 Codex 的對話框標題一樣：真正的標題被捲走時，畫面會像另一個指令。 */
+/**
+ * 操作內容裡有 Codex 對話框標題的開頭。真正的標題被捲走時，折行會讓它剛好獨占一列，
+ * 畫面就像另一個指令，所以不論在哪個位置、怎麼換行都算。終端機不顯示的字元先去掉。
+ */
 function imitatesTitle({ agentId, input }: PendingOperation): boolean {
-  return agentId === "codex" && isRecord(input) && typeof input.command === "string" &&
-    /^\s*Would you like to .+\?\s*$/m.test(input.command);
+  return agentId === "codex" && stringsIn(input).some((text) => CODEX_TITLE_START.test(
+    text.replace(/(?!\s)[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/\s+/g, " ")));
 }
 
 /** 畫面上正在問的那一次呼叫；沒有、不只一個，或記錄不完整時為 undefined。 */

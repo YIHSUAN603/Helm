@@ -40,6 +40,7 @@ import {
 } from "./transcript";
 import { pushSessionNotice, type SessionNotice } from "./notices";
 import { resolveToolPaths, SubagentTracker, subagentTitle, withSubagentTools, type SubagentTree } from "./subagents";
+import { acpOffer, type AcpOffer } from "../phone/acpOffer";
 import type { WaitingTool } from "./workers";
 import type {
   AgentAuthMethod, ConfigOption, ContentBlock, PermissionOption, PermissionOutcome, PermissionRequest, PromptSuggestion, SessionUpdate,
@@ -141,6 +142,8 @@ interface PendingPermission {
   sessionId: string;
   tool: WaitingTool;
   rawInput: unknown;
+  /** 手機能不能回答，以及能選哪些選項。 */
+  offer: AcpOffer;
   view: PermissionView;
   finish: (outcome: PermissionOutcome) => void;
 }
@@ -421,9 +424,10 @@ function requestPermission(
   if (signal.aborted || controller.view.phase !== "ready" || !accepted || controller.permissions.length >= MAX_PENDING_PERMISSIONS) {
     return Promise.resolve(CANCELLED);
   }
+  const known = from !== undefined ? subagents.tool(request.sessionId, request.toolCall.toolCallId)
+    : findTool(controller.view.transcript, request.toolCall.toolCallId);
   if (from !== undefined) {
     // 請求可以只帶 toolCallId，其餘內容在這個子 agent 自己的紀錄裡；路徑以它的工作目錄為準。
-    const known = subagents.tool(request.sessionId, request.toolCall.toolCallId);
     const toolCall = resolveToolPaths({ ...known, ...request.toolCall }, subagents.cwd(request.sessionId, controller.view.cwd));
     request = { ...request, toolCall };
   }
@@ -458,6 +462,7 @@ function requestPermission(
       sessionId: request.sessionId,
       tool: request.toolCall,
       rawInput: ownInput,
+      offer: acpOffer({ tool: request.toolCall, known, complete, options: request.options }),
       view: { toolCallId: request.toolCall.toolCallId, ...(from && { childId: request.sessionId, from }), title, summary, details: truncateDisplayText(input, PERMISSION_DETAILS_MAX), complete, locations, options: request.options },
       finish(outcome) {
         signal.removeEventListener("abort", abort);
@@ -1343,12 +1348,12 @@ export function selectAcpPermission(id: string, permission: PermissionView, opti
   return true;
 }
 
-/** `promptId`：只回答這一個請求；目前等待的已經換了就不送出。 */
-export function respondAcpPermission(id: string, action: "approve" | "reject", promptId?: string): boolean {
+/** `promptId`：只回答這一個請求；目前等待的已經換了就不送出。`optionId`：只選這個選項。 */
+export function respondAcpPermission(id: string, action: "approve" | "reject", promptId?: string, optionId?: string): boolean {
   if (promptId !== undefined && controllers.get(id)?.permissions[0]?.promptId !== promptId) return false;
   const permission = controllers.get(id)?.view.permission;
   const kind = action === "approve" ? "allow_once" : "reject_once";
-  const option = permission?.options.find((item) => item.kind === kind);
+  const option = permission?.options.find((item) => item.kind === kind && (optionId === undefined || item.optionId === optionId));
   return !!permission && !!option && selectAcpPermission(id, permission, option.optionId);
 }
 
@@ -1372,12 +1377,8 @@ export function acpPermissionButtons(id: string) {
 export function acpPermissionRequest(id: string) {
   const pending = controllers.get(id)?.permissions[0];
   if (!pending) return undefined;
-  const { title, from, complete, options } = pending.view;
-  return {
-    promptId: pending.promptId, title, from, complete, rawInput: pending.rawInput,
-    approve: options.some(({ kind }) => kind === "allow_once"),
-    reject: options.some(({ kind }) => kind === "reject_once"),
-  };
+  const { title, from, complete } = pending.view;
+  return { promptId: pending.promptId, title, from, complete, rawInput: pending.rawInput, offer: pending.offer };
 }
 
 export function chooseAcpPermission({ sessionId, promptId, index }: PromptSelection): boolean {

@@ -11,7 +11,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from harness import Results, boot, dev_server, fresh_page
 from playwright.sync_api import expect, sync_playwright
-from test_acp_session import ACP, PATH
+from test_acp_session import ACP as ACP_STUB, PATH
+
+
+def patched_acp() -> str:
+    """同一個 ACP 替身，但工具呼叫與選項可以由測試指定。"""
+    source = ACP_STUB
+    for old, new in [
+        ("    process.toolCall = toolCall;", "    Object.assign(toolCall, window.__acpTool);\n    process.toolCall = toolCall;"),
+        ("toolCall, options: [", "toolCall, options: window.__acpOptions ?? ["),
+    ]:
+        assert source.count(old) == 1, old
+        source = source.replace(old, new)
+    return source
+
+
+ACP = patched_acp()
 
 TAURI = """
 (() => {
@@ -309,15 +324,80 @@ def main():
         page.evaluate("id => window.access(id, 'operate')", sid)
         prompt = page.locator('.pane[data-active="true"] [data-agent-input]')
         expect(prompt).to_be_enabled()
-        prompt.fill("Edit the sample")
-        prompt.press("Enter")
-        message = wait_message(count + 1, 2)
-        r.check("ACP shows the full input", message["text"].endswith('Edit sample.txt\npath: "/repo/sample.txt"'), message["text"])
+
+        def acp_ask(tool: dict | None, options: list | None, buttons: int) -> dict:
+            """送出一則提示，讓 agent 要求核准；回傳手機上的訊息。"""
+            page.evaluate("([tool, options]) => { window.__acpTool = tool; window.__acpOptions = options; }", [tool, options])
+            n = len(messages())
+            prompt.fill("Edit the sample")
+            prompt.press("Enter")
+            page.wait_for_function(
+                "([id, n]) => window.stateOf(id) === 'waiting' && window.tg.messages.length > n", arg=[sid, n])
+            page.wait_for_function("b => window.tg.messages.at(-1).buttons.length === b", arg=buttons)
+            return messages()[-1]
+
+        def acp_outcomes() -> list:
+            return page.evaluate("window.__acpWrites.filter((w) => w.result?.outcome).map((w) => w.result.outcome.optionId)")
+
+        def acp_done() -> None:
+            page.wait_for_function("id => window.stateOf(id) !== 'waiting'", arg=sid)
+
+        shell = {"title": "npm test", "kind": "execute", "rawInput": {"command": "npm test", "description": "Run tests"}}
+        message = acp_ask(shell, None, 2)
+        r.check("ACP shows the full input", message["text"].endswith('npm test\ndescription: "Run tests"\n\nnpm test'), message["text"])
         r.eq("ACP approve", press(count + 1, message["buttons"][0]["data"]), "已送出核准")
         r.eq("ACP second press", press(count + 1, message["buttons"][0]["data"]), stale)
         r.eq("ACP answers once with allow_once", page.evaluate(
             "window.__acpWrites.filter((w) => w.result?.outcome).map((w) => w.result.outcome)",
         ), [{"outcome": "selected", "optionId": "permit"}])
+        acp_done()
+
+        def desktop_answer(action: str) -> None:
+            page.evaluate("""async ([id, action]) =>
+              (await import('/src/acp/runtime.ts')).respondAcpPermission(id, action)""", [sid, action])
+            acp_done()
+
+        # 10a. 連續兩個內容相同的請求：第一個在電腦上回答後，它的按鈕不能回答第二個。
+        first = acp_ask(shell, None, 2)
+        first_at = len(messages())
+        desktop_answer("reject")
+        second = acp_ask(shell, None, 2)
+        answered = acp_outcomes()
+        r.eq("ACP old button is refused", press(first_at, first["buttons"][0]["data"]), stale)
+        r.eq("ACP old button answers nothing", acp_outcomes(), answered)
+        r.eq("ACP reject from the phone", press(len(messages()), second["buttons"][1]["data"]), "已送出拒絕")
+        r.eq("ACP reject picks reject_once", acp_outcomes(), [*answered, "deny"])
+        acp_done()
+
+        # 10b. 選的是提供按鈕當時的 optionId；只有核准時只有一個按鈕。
+        once = {"optionId": "only-once", "name": "Yes", "kind": "allow_once"}
+        message = acp_ask(shell, [{"optionId": "forever", "name": "Always", "kind": "allow_always"}, once], 1)
+        r.eq("ACP single option", press(len(messages()), message["buttons"][0]["data"]), "已送出核准")
+        r.eq("ACP picks the offered option", acp_outcomes()[-1], "only-once")
+        acp_done()
+
+        # 10c. 不符合條件：只通知，電腦上仍可核准。
+        deny = {"optionId": "deny", "name": "No", "kind": "reject_once"}
+        path = {"path": "/repo/sample.txt"}
+        for name, tool, options, heading in [
+            ("path only", None, None, "🔐"),
+            ("diff not in the input", {"rawInput": {**path, "content": "x"}, "content": [
+                {"type": "diff", "path": "/repo/sample.txt", "oldText": None, "newText": "hidden"}]}, None, "🔐"),
+            ("no input", {**shell, "rawInput": None}, None, "🔐"),
+            ("rewritten input", {**shell, "rawInput": {"command": "echo \u202e"}}, None, "🔐"),
+            ("oversized input", {**shell, "rawInput": {"command": "x" * 16_001}}, None, "🔐"),
+            ("unknown kind", {**shell, "kind": "surprise"}, None, "🔐"),
+            ("plan", {"title": "Implement this plan?", "kind": "switch_mode", "rawInput": {"plan": "1. Edit"}}, None, "📋"),
+            ("permission grant", {"title": "Additional sandbox permissions", "kind": "other", "rawInput": {"permissions": ["network"]}},
+             [{**once, "name": "Yes, grant these permissions for this turn"}, {**once, "optionId": "strict"}, deny], "🔐"),
+            ("two allow_once", shell, [once, {**once, "optionId": "second"}, deny], "🔐"),
+        ]:
+            message = acp_ask(tool, options, 0)
+            page.wait_for_timeout(600)
+            message = messages()[-1]
+            r.eq(f"ACP {name}: notification only", [message["buttons"], message["text"][:1]], [[], heading])
+            desktop_answer("approve")
+            r.eq(f"ACP {name}: desktop still approves", acp_outcomes()[-1], (options or [{"optionId": "permit"}])[0]["optionId"])
 
         # 11. 文字：/status 只列出已連線的 session；其他文字與過期的不會送進終端機。
         page.wait_for_timeout(300)

@@ -24,6 +24,8 @@ export interface Offer {
   identity: ApprovalIdentity;
   approve: boolean;
   reject: boolean;
+  /** ACP：提供按鈕當時的 optionId，執行時只能選它。 */
+  optionIds?: { approve?: string; reject?: string };
 }
 
 /** 對方已確認過的私人聊天才會收到；格式不對回 undefined。 */

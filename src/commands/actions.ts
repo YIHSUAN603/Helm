@@ -387,6 +387,8 @@ export function removeWorkspace(id: string, fallbackId?: string): void {
 export interface RemoteApproval {
   /** ACP 必填：只回答這一個請求。 */
   promptId?: string;
+  /** ACP 必填：提供按鈕當時的那個選項。 */
+  optionId?: string;
   /** 送出前最後一次確認仍是同一個審批；必須是同步的。 */
   stillValid: () => boolean;
   /** 回傳 true 之後才會呼叫一次：回應是否真的寫進 PTY。 */
@@ -408,8 +410,8 @@ export function respondApproval(
   if (remote && !remote.stillValid()) return false;
   if (session.kind === "acp") {
     if (remote) {
-      const sent = remote.promptId !== undefined &&
-        respondAcpPermission(id, approve ? "approve" : "reject", remote.promptId);
+      const sent = remote.promptId !== undefined && remote.optionId !== undefined &&
+        respondAcpPermission(id, approve ? "approve" : "reject", remote.promptId, remote.optionId);
       if (sent) remote.onWritten(true);
       return sent;
     }

@@ -337,7 +337,9 @@ function findDialogTop(rawLines: string[], question: number): number {
 const TRUNCATED_DIALOG = /^\s*(?:\[…\s*\+?\d+ lines?\]|[↑↓]\s*\d+ more lines?\b)/;
 
 const NUMBERED_CHOICE = /^([❯›])?\s*(\d+)\.\s+(.+)$/;
-const CODEX_APPROVAL = /^(?:Would you like to .+\?|Do you want to approve network access to .+\?)$/;
+/** Codex 審批標題的開頭；手機用它檢查指令裡有沒有會被當成標題的文字。 */
+export const CODEX_TITLE_START = /(?:Would you like to|Do you want to approve network access to) /;
+const CODEX_APPROVAL = new RegExp(`^${CODEX_TITLE_START.source}.+\\?$`);
 
 /** 找出畫面上的單選對話框與它的選項；內容被截斷時怎麼處理由呼叫端決定。 */
 function locateDialog(profile: AgentProfile, text: string, applicationCursorKeys: boolean) {

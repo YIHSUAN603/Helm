@@ -167,6 +167,43 @@ for (const closedFirst of [false, true]) {
 }
 {
   const { log, state, outbox } = setup(false);
+  const message = outbox.open("s", "prompt", "old", buttons);
+  outbox.hold(message);
+  outbox.dropButtons(message, "old, answered");
+  state.online = true;
+  outbox.flush();
+  await settle();
+  check("暫停中按鍵：未送出的內容仍不送", log.length === 0);
+  outbox.update(message, "new", []);
+  await settle();
+  check("之後照常送出最新內容", log.join("|") === "send new 0");
+}
+{
+  const { log, state, outbox } = setup();
+  const message = outbox.open("s", "prompt", "shown", buttons, "shown");
+  await settle();
+  state.online = false;
+  outbox.update(message, "old", buttons, "old");
+  outbox.hold(message);
+  outbox.dropButtons(message, "old, answered");
+  state.online = true;
+  outbox.flush();
+  await settle();
+  check("暫停中按鍵：只移除手機上的按鈕，文字不變", log.join("|") === "send shown 1|edit 1 shown 0" && message.held);
+  outbox.close(message, (body) => `${body} handled`);
+  await settle();
+  check("暫停中的內容不算已送達", log.at(-1) === "edit 1 shown handled 0");
+}
+{
+  const { log, outbox } = setup();
+  const message = outbox.open("s", "prompt", "a", buttons);
+  await settle();
+  outbox.dropButtons(message, "a, answered");
+  await settle();
+  check("沒有暫停時直接換成說明", log.at(-1) === "edit 1 a, answered 0");
+}
+{
+  const { log, state, outbox } = setup(false);
   outbox.open("s", "event", "x");
   outbox.reset();
   state.online = true;
