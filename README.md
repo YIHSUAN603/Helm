@@ -12,7 +12,7 @@ cost, and files an agent has changed are all surfaced in one place, so you
 can run several agents side by side without babysitting each terminal
 individually.
 
-## Everything stays on your machine
+## Local data and network connections
 
 Helm has no account, no sign-in, and no server of its own — there is nothing
 to register for. Helm reads terminal output or local ACP messages to track
@@ -28,10 +28,12 @@ Helm uses these network connections:
   checks: nothing is downloaded or installed until you say so (see
   [Installing](#installing)).
 - **A loopback listener for agent hooks** — if you set up the optional
-  [agent integrations](#agent-integrations-optional-recommended), Helm listens
+  [agent integrations](#agent-integrations-optional), Helm listens
   on `127.0.0.1` on a random port picked at startup, and the CLI's own hook
   processes POST their JSON to it. That traffic never leaves your machine and
   the listener is not reachable from your network.
+- **[Phone access](#phone-access-with-telegram-optional)** — when enabled, Helm
+  polls the Telegram Bot API and sends notifications for sessions you choose.
 - **Git sync** — pulling and pushing run Git against the configured remote.
   Pushing sends commits to that remote.
 - **Links you click** — clicking an `http`/`https` URL in terminal output or
@@ -200,6 +202,26 @@ fullscreen.
 - **LazyGit popup** — press `Ctrl+A l` to toggle LazyGit for the current worktree,
   or press `g` in the Git panel to open it for the selected worktree.
 
+## Phone access with Telegram (optional)
+
+1. Create a bot with `/newbot` in Telegram's @BotFather. In **Settings → Phone**,
+   paste the token, connect, and open the pairing link on your phone.
+2. Check the Telegram name and numeric ID on your computer before confirming.
+3. Right-click a session and choose **Notify only** or **Can operate**.
+   Send `/status` in the bot's private chat to list connected sessions.
+
+For shell sessions, install the [agent hooks](#agent-integrations-optional)
+to enable actions. Helm offers one-time approval or rejection only when it can
+match the full command to the current approval dialog. ACP uses the original
+permission request. Handle other prompts on your computer.
+
+**Privacy** — Notifications can include commands and tool inputs. Bot chats
+lack end-to-end encryption. The bot token lives in a local file readable by
+programs running as your user, including agents. Leave sensitive sessions off.
+Restarting Helm reduces access to notifications. Pairing a different account
+clears all session grants. Disconnect in Phone settings to remove the pairing
+and saved token.
+
 ## Agent integrations (optional)
 
 Nothing needs installing for Helm to know what an agent is doing. Claude Code
@@ -215,7 +237,8 @@ each adding information the agents don't report on their own:
   paths), your latest prompt and the agent's last reply for the session brief,
   and the conversation ID, so a restart resumes the exact conversation rather
   than the most recent one in that folder (`claude --continue`). Outside Helm
-  the hook does nothing.
+  the hook does nothing. The PermissionRequest hook also supplies the full
+  tool input for phone approvals.
 - **Claude Code statusline** — a separate opt-in install that reports live
   cost, remaining context, and plan usage. If you already have a custom
   statusline, Helm won't touch it — see below to wire it up by hand.
@@ -493,7 +516,7 @@ here applies immediately and is remembered for next time:
 - **Default shell** and **default working directory** for new sessions
   (leave blank to use your system's defaults)
 - **Agent integrations** — one-click setup for the official Claude Code /
-  Codex signals (see [Agent integrations](#agent-integrations-optional-recommended))
+  Codex signals (see [Agent integrations](#agent-integrations-optional))
 - Installed app version and current update status
 
 ## Supported agents & customization
