@@ -70,6 +70,7 @@ PTY output → `Terminal.tsx` writes to xterm and triggers two debounced pipelin
 
 - `types.ts` — `AgentProfile` (states patterns, extractors, detectOutput, approve/reject keys), `AgentLauncher`, `AgentConfig`.
 - `engine.ts` — `deriveState` (state priority: waiting > error > tool > thinking > done) and `stripAnsi` (pure functions, tested).
+  **審批內容必須完整才給一鍵核准**：`derivePromptMenu`／`approvalDetailsFor` 遇到對話框自己標示的截斷（Codex `[… N lines]`、Claude Code `↑ N more lines`）、可能被截短的提示（`PROMPT_MAX`），或 Enter 會選中第一項以外的選項時，都不提供核准內容；卡片、桌面通知按鈕與核准快捷鍵（`actions.ts` 的 `respondFromCommand`）共用這個結果，改為帶使用者到終端機。
 - `extract.ts` — line-by-line extraction of structured info (pure functions, tested).
 - `builtins.ts` — built-in `claude-code` / `codex` / `generic` profiles, with patterns calibrated to actual TUI output.
 

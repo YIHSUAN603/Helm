@@ -109,6 +109,9 @@ export function deriveTitleSignal(
 }
 
 /** OSC 9 通知可能只需要提醒使用者，無須改變 agent 狀態。 */
+/** hook／OSC 提示的保留長度；達到這個長度就視為可能被截短（見 isCompletePrompt）。 */
+export const PROMPT_MAX = 200;
+
 export type NotifySignal =
   | { state: "waiting"; prompt: string; kind: PromptKind }
   | { state: "attention"; prompt: string }
@@ -120,7 +123,7 @@ export function deriveNotifySignal(
 ): NotifySignal | undefined {
   const { waiting, plan, question, asyncQuestion } = profile.notify ?? {};
   if (!waiting && !plan && !question && !asyncQuestion) return undefined;
-  const prompt = message.slice(0, 200);
+  const prompt = message.slice(0, PROMPT_MAX);
   if (asyncQuestion && rx(asyncQuestion, "")?.test(message)) {
     return { state: "attention", prompt };
   }
@@ -271,15 +274,29 @@ export interface PromptMenu {
   approvalDetails?: string;
 }
 
+/** 這個 agent 的審批對話框能否解析出完整內容（其他 agent 只有提示行可用）。 */
+export function readsApprovalDialog(profileId: string | null): boolean {
+  return profileId === "codex" || profileId === "claude-code";
+}
+
 /** Show the command from a complete approval dialog, with its boilerplate removed. */
 export function deriveApprovalDetails(profile: AgentProfile, text: string): string | undefined {
   return derivePromptMenu(profile, text)?.approvalDetails;
 }
 
 /**
+ * 提示是否帶有完整的操作內容。指令太長時，Claude Code 只會送出
+ * "permission prompt"，也有 CLI 自行縮短並以刪節號結尾。
+ */
+function isCompletePrompt(prompt: string): boolean {
+  return prompt.length < PROMPT_MAX && !/^(?:permission prompt|approval requested)$|(?:…|\.\.\.)$/i.test(prompt.trim());
+}
+
+/**
  * Card text for an approval. The parsed dialog wins; otherwise the
  * authoritative hook / OSC 7501 prompt is used, but only while the screen
  * still shows an approval menu, so a button never answers a dialog that is gone.
+ * A shortened prompt or dialog is never used: approving needs the whole command.
  */
 export function approvalDetailsFor(
   profile: AgentProfile,
@@ -287,9 +304,21 @@ export function approvalDetailsFor(
   fallback?: string,
 ): string | undefined {
   const parsed = deriveApprovalDetails(profile, text);
-  if (parsed || !fallback) return parsed;
+  if (parsed || !fallback || !isCompletePrompt(fallback)) return parsed;
   const derived = deriveState(profile, text);
-  return derived.state === "waiting" && derived.kind === "approval" ? fallback : undefined;
+  if (derived.state !== "waiting" || derived.kind !== "approval") return;
+  const lines = stripAnsi(text).split("\n").map((line) => line.replace(BOX_EDGES, ""));
+  if (lines.some((line) => TRUNCATED_DIALOG.test(line))) return;
+  const selected = NUMBERED_CHOICE.exec(lines[lastMatchIndex("^[❯›]\\s*\\d+\\.\\s+", lines, "")] ?? "");
+  return approvesOnce(profile, Number(selected?.[2])) ? fallback : undefined;
+}
+
+/**
+ * 核准鍵是 Enter 的 CLI（Claude Code）會選中目前反白的選項，所以只有第一項
+ * （單次允許）反白時才能一鍵核准；第二項起可能是「永遠允許」或切換自動模式。
+ */
+function approvesOnce(profile: AgentProfile, selectedNumber: number): boolean {
+  return profile.approve !== "\r" || selectedNumber === 1;
 }
 
 // The rule line opening Claude's permission dialog, searched a bounded distance
@@ -303,6 +332,10 @@ function findDialogTop(rawLines: string[], question: number): number {
   return -1;
 }
 
+// 對話框自己標示內容沒有完整顯示：Codex 摺疊長指令（"[… 78 lines] ⌃a view all"），
+// Claude Code 裁掉超出畫面的部分（"↑ 46 more lines"）。
+const TRUNCATED_DIALOG = /^\s*(?:\[…\s*\+?\d+ lines?\]|[↑↓]\s*\d+ more lines?\b)/;
+
 const NUMBERED_CHOICE = /^([❯›])?\s*(\d+)\.\s+(.+)$/;
 const CODEX_APPROVAL = /^(?:Would you like to .+\?|Do you want to approve network access to .+\?)$/;
 
@@ -313,7 +346,7 @@ export function derivePromptMenu(
   applicationCursorKeys = false,
 ): PromptMenu | undefined {
   const codex = profile.id === "codex";
-  if (!codex && profile.id !== "claude-code") return;
+  if (!readsApprovalDialog(profile.id)) return;
   const derived = deriveState(profile, text);
   if (derived.state !== "waiting") return;
 
@@ -327,7 +360,8 @@ export function derivePromptMenu(
   const codexSingleChoice = /^tab to add notes\s*[|·]\s*enter to submit answer\b/i;
   const footer = below.findIndex((line) => codex
     ? codexConfirm.test(line) || codexSingleChoice.test(line)
-    : /^(?:Enter to select\b|Esc to cancel\b|↑\/↓ to select\b)/i.test(line));
+    // Claude Code 2.1.358 把順序改成 "tab to amend · esc to cancel"。
+    : /^(?:Enter to select\b|↑\/↓ to select\b)|(?:^|·\s*)Esc to cancel\b/i.test(line));
   if (footer === -1) return;
   const approval = codex && codexConfirm.test(below[footer]);
   const heading = approval
@@ -350,7 +384,8 @@ export function derivePromptMenu(
 
   const firstOption = start + 1 + options[0].row;
   let bodyStart = codex && !approval ? start + 1 : start;
-  if (!codex && derived.kind === "approval" && /^Do you want to proceed\?$/i.test(lines[start])) {
+  // 不看 derived.kind：游標移到「No」時，審批選單會被判成 question。
+  if (!codex && /^Do you want to proceed\?$/i.test(lines[start])) {
     // Claude puts the command above this generic question. Shell tools carry a
     // heading (possibly with a suffix such as "(unsandboxed)"); other tools,
     // MCP ones included, are found from the rule that opens the dialog.
@@ -359,7 +394,12 @@ export function derivePromptMenu(
     if (toolHeading === -1 && dialogTop === -1) return;
     bodyStart = toolHeading === -1 ? dialogTop + 1 : toolHeading;
   }
-  const body = lines.slice(bodyStart, firstOption).filter(Boolean).join("\n");
+  // 看不到完整內容就不提供按鈕，通知與卡片都改為請使用者開啟終端機。
+  // Claude 的標記可能在 bodyStart 之前（檔案編輯從問題行開始取），所以看整個畫面。
+  if (lines.slice(codex ? bodyStart : 0).some((line) => TRUNCATED_DIALOG.test(line))) return;
+  // 只去掉框線字元，保留指令行首尾的 shell 管線（BOX_EDGES 會連 ASCII 的 | 一起去掉）。
+  const body = rawLines.slice(bodyStart, firstOption)
+    .map((line) => line.replace(/^[\s╭╰─━│┃]+|[\s╮╯─━│┃]+$/g, "")).filter(Boolean).join("\n");
   if (!body) return;
   if (approval && body === lines[start] && /^Would you like\b/.test(body)) return;
 
@@ -384,7 +424,7 @@ export function derivePromptMenu(
   });
   // Duplicate shortcut bindings leave the terminal's destination ambiguous.
   if (choices.length && new Set(choices.map(({ input }) => input)).size === choices.length) {
-    const canShowApproval = derived.kind === "approval" && (!codex || (
+    const canShowApproval = derived.kind === "approval" && approvesOnce(profile, current + 1) && (!codex || (
       approval &&
       choices.some((choice) => choice.input === profile.approve) &&
       choices.some((choice) => choice.input === profile.reject)

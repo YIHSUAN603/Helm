@@ -4,6 +4,7 @@
 // tool_name / tool_input），statusline 則是 Claude Code 專屬的用量來源。
 // 純函式、無執行期依賴，node 測試可直接載入。
 // .ts 副檔名：讓 node 測試（strip-types 模式）能直接載入本模組。
+import { PROMPT_MAX } from "./engine.ts";
 import type { ChangedFile } from "./extract.ts";
 
 /** 正規化後的事件。permission 進 waiting，stop 進 done，其餘更新統計。 */
@@ -75,8 +76,6 @@ export function profileIdForSource(source: string): string | null {
   return null;
 }
 
-// 與 engine.extractPromptLine 相同的提示長度上限。
-const PROMPT_MAX = 200;
 // 使用者指令（提醒卡的目標）上限：卡片以 CSS 截斷顯示，這裡只防超長貼上
 // 把整份檔案塞進 store 與 sessions.json。
 export const GOAL_MAX = 500;
