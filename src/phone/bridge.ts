@@ -90,8 +90,8 @@ const statusNow = () => usePhoneStatus.getState().status;
 
 const outbox = new Outbox({
   online: () => statusNow().phase === "online" && statusNow().paired !== null,
-  send: telegramSend,
-  edit: telegramEdit,
+  send: (text, buttons) => telegramSend(statusNow().paired!.id, text, buttons),
+  edit: (id, text, buttons) => telegramEdit(statusNow().paired!.id, id, text, buttons),
 });
 
 function findSession(id: string): Session | undefined {
@@ -447,11 +447,13 @@ async function handlePress(update: Extract<TelegramUpdate, { kind: "callback" }>
 }
 
 function handleUpdate(update: TelegramUpdate): void {
+  const peer = statusNow().paired;
+  if (!peer) return;
   if (update.kind === "callback") {
     void handlePress(update).catch((e) => {
       console.error("[helm] phone action failed:", e);
       return "phone.msg.stale" as const;
-    }).then((text) => telegramAnswer(update.callbackId, t(text))).catch(() => {});
+    }).then((text) => telegramAnswer(peer.id, update.callbackId, t(text))).catch(() => {});
     return;
   }
   const reply = textReply(update.text, update.sentAt, Date.now());
@@ -459,7 +461,7 @@ function handleUpdate(update: TelegramUpdate): void {
   const text = reply === "commands" ? t("phone.msg.commands") : statusMessage(
     useSessionStore.getState().sessions.filter((s) => s.phoneAccess)
       .map((s) => ({ title: s.title, state: t(stateLabelKey(s)) })), t);
-  telegramSend(text).catch(() => {});
+  telegramSend(peer.id, text).catch(() => {});
 }
 
 /** 冪等。沒有 Tauri（純瀏覽器）時收不到連線狀態，不會送出任何東西。 */
@@ -479,7 +481,7 @@ export function startPhoneBridge(): void {
   usePhoneStatus.subscribe(({ status }, { status: previous }) => {
     if (status === previous) return;
     if (status.paired?.id !== previous.paired?.id) {
-      // 換了聊天對象：舊的 message ID 與代碼都不能沿用，等待中的提示重新送給新的對象。
+      // 換了聊天對象：舊的 message ID 與代碼都不能沿用，權限已由 status.ts 在發布狀態前撤銷。
       for (const record of prompts.values()) clearTimeout(record.timer);
       prompts.clear();
       offers.clear();

@@ -117,3 +117,14 @@
   color: var(--c-yellow);
   font-weight: 700;
 }
+
+/* 手機權限開啟時的圖示：一律可見。 */
+.pane-phone {
+  display: inline-flex;
+  flex: none;
+  padding: 1px 3px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}

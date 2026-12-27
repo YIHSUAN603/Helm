@@ -1,6 +1,6 @@
 # Helm 手機操作設計稿（Telegram）
 
-> 狀態：設計中，尚未實作 · 最後更新 2026-12-27
+> 狀態：第一階段整合中，待真機驗收 · 最後更新 2026-12-27
 
 離開電腦時，用手機上的 Telegram 接收**指定 session** 的通知，並回應工具審批。不開發手機 App、不架伺服器，也不開放對外連接埠。
 
@@ -34,7 +34,7 @@
 4. 使用者在手機開啟連結並按「開始」。
 5. Helm 顯示對方的 Telegram 名稱與數字 ID，**使用者在電腦上按「確認」後才完成配對**。
 
-配對碼以密碼學亂數產生，5 分鐘有效、只能使用一次，錯誤 5 次即作廢。解除配對會停止連線、刪除憑證，並關閉所有 session 的手機權限。
+配對碼以密碼學亂數產生，5 分鐘有效、只能使用一次，錯誤 5 次即作廢。重新配對不同帳號時，所有 session 的手機權限會關閉，需要重新選擇。同一帳號重新配對會保留權限。解除配對會停止連線、刪除憑證，並關閉所有 session 的手機權限。
 
 ### 1.2 選擇 session
 
@@ -97,12 +97,14 @@ npm test -- --runInBand
 |---|---|
 | `telegram_connect(token)` | 驗證並儲存 token，開始輪詢 |
 | `telegram_begin_pairing()` | 回傳配對連結與期限 |
-| `telegram_confirm_pairing()` | 使用者在電腦上確認配對 |
+| `telegram_confirm_pairing(userId)` | 使用者在電腦上確認配對 |
+| `telegram_reject_pairing()` | 拒絕配對要求 |
+| `telegram_confirm_operator(userId)` | 重啟後在電腦上核對可操作的帳號 |
 | `telegram_status()` | 連線與配對狀態，不含 token |
 | `telegram_disconnect()` | 停止輪詢並刪除憑證 |
-| `telegram_send(text, buttons)` | 傳給已配對的聊天，回傳 message ID |
-| `telegram_edit(messageId, text, buttons)` | 更新訊息或移除按鈕 |
-| `telegram_answer(callbackId, text)` | 回應按鈕點擊 |
+| `telegram_send(expectedUserId, text, buttons)` | 送出、編輯與回應前，Rust 核對預期帳號與現有配對。收件人由 Rust 決定，送出後回傳 message ID |
+| `telegram_edit(expectedUserId, messageId, text, buttons)` | 更新訊息或移除按鈕 |
+| `telegram_answer(expectedUserId, callbackId, text)` | 回應按鈕點擊 |
 
 | 事件 | 內容 |
 |---|---|
@@ -131,7 +133,7 @@ npm test -- --runInBand
 | 按鈕代碼、message ID | 前端記憶體 | 清除，舊按鈕全部失效 |
 
 - **0600 擋不住 Helm 裡的 agent**，因為它們以同一個使用者執行，可以讀取 token 或改寫配對對象。所以啟動時載入的配對只能「只通知」；要開啟「可操作」時，Helm 先顯示已配對的 Telegram 名稱與 ID 供使用者確認，之後只採用記憶體中的值，不重新讀檔。
-- 快照只寫入 `notify`，讀到 `operate` 也降級。因此修改 `sessions.json` 無法取得操作權限。
+- 快照只寫入 `notify`，讀到 `operate` 也降級。有通知權限時，快照以 `phoneAccessOwnerId` 保存配對帳號的數字 ID。還原時只要本機配對相符，離線也能保留通知。舊快照缺少 ID、無法查詢或帳號不同時關閉權限。因此修改 `sessions.json` 無法取得操作權限。
 - 新欄位為選填，**不增加快照的 `version`**，否則舊快照會整份被丟棄。
 - 封存紀錄不保存手機權限，接續後預設關閉。
 - `helm-ctl new`／`split`、介面分割與複製出的 session 都不繼承權限。worker 需另外開啟。
@@ -156,9 +158,11 @@ npm test -- --runInBand
 | PTY 的 hook 原始內容 | Claude Code 與 Codex 都帶有完整的 `tool_input` | **核准依據**：另外保留未截短的內容 |
 | PTY 的 `approvalDetails` | 來自畫面；Codex 會把長指令摺成 `[… 78 lines]`，解析結果卻看似完整 | 只用來確認審批選單仍在畫面上 |
 | ACP 的 `summary` | 480 字元 | 不能作為核准依據 |
-| ACP 的 `details` | 16,000 字元 | 另加「是否截斷」標記，未截斷才可用 |
+| ACP 的 `details` | 16,000 字元 | 僅供顯示，核准使用完整且未經清理改寫的原始輸入 |
 
-因此 PTY session 要設為「可操作」，必須先安裝 `PermissionRequest` hook。Codex 整合已包含這項；Claude Code 目前刻意不裝（改用 OSC 7501），需要恢復安裝，並確認兩種訊號不會重複通知。沒有 hook 時只能選「只通知」。
+PTY session 要設為「可操作」，必須先安裝 `PermissionRequest` hook。Codex 與 Claude Code 的整合都包含這項。舊版 Claude Code 整合可從「Agent 整合」補裝。沒有 hook 時只能選「只通知」。
+
+第一階段的 PTY 按鈕限於能和審批畫面唯一比對的 shell 指令。檔案編輯、MCP、無法驗證的摺疊內容或多個相符操作都只發通知。ACP 依完整的原始輸入與一次性選項提供按鈕。
 
 信任資料夾的對話框預設選項是結束程式，目前已由 profile 的 `states.ignore` 排除，手機沿用這項規則，不提供按鈕。
 
@@ -176,15 +180,12 @@ npm test -- --runInBand
 
 | 種類 | 「同一個審批」的判斷 | 執行 |
 |---|---|---|
-| PTY | `promptSeqOf` 相同、hook 內容相同，且畫面上仍有審批選單 | `respondApproval` 並傳入送出通知時的 `approvalDetails` |
+| PTY | `promptSeqOf` 相同、hook 內容相同，且即時審批畫面相符 | `respondApproval` 寫入前再驗證權限和審批內容 |
 | ACP | permission 的 `promptId` 相同 | 依 `allow_once`／`reject_once` 選擇，不用陣列索引 |
 
 內容和序號都要比對：只比內容，舊按鈕可能核准後來的相同指令；只比序號，可能漏掉畫面細節的改變。
 
-實作時的兩項調整：
-
-- `respondApproval` 檢查失敗時會切換到該 session。手機呼叫時要能關閉這個行為，避免干擾電腦前的人。
-- `respondAcpPermission` 目前只處理當下的請求，要加上 `promptId` 比對。
+手機回應不切換電腦上使用中的 session。電腦先回答時，Helm 會在寫入 PTY 前撤銷手機按鈕，避免畫面重繪前重複作答。
 
 任何檢查失敗都不執行，並在手機顯示「提示已改變，請查看最新訊息」。成功時顯示「已送出核准」，不寫成「已執行」，因為 Helm 只能確定回應已送出。
 
@@ -240,11 +241,13 @@ npm test -- --runInBand
 | `src/ipc/telegram.ts`（新增） | 指令與事件包裝 |
 | `src/phone/message.ts`（新增） | 組成訊息、判斷能否給按鈕（純函式） |
 | `src/phone/authorize.ts`（新增） | §4.2 的檢查（純函式） |
+| `src/phone/operations.ts`、`outbox.ts` | 比對原始操作與畫面、管理待送與編輯中的訊息 |
+| `src/phone/access.ts`、`status.ts` | 權限條件、配對帳號變更與連線狀態 |
 | `src/phone/bridge.ts`（新增） | 接收事件、送出訊息、執行操作 |
 | `src/store/sessions.ts`、`sessionSnapshotSchema.ts` | `phoneAccess` 與降級規則 |
 | `src/agents/hookEvents.ts`、`src-tauri/src/integrations.rs` | 保留完整的 hook 內容、恢復 Claude Code 的 `PermissionRequest` |
 | `src/store/alertRoute.ts`、`notificationCenter.ts` | 手機出口與 `"phone"` 紀錄 |
-| `src/commands/actions.ts`、`src/acp/runtime.ts` | §4.2 的兩項調整、截斷標記 |
+| `src/commands/actions.ts`、`src/acp/runtime.ts` | 執行前核對審批身分，確認 ACP 原始輸入完整 |
 | `src/components/SettingsDialog/`、側欄、`PaneLabel` | 設定頁、選單與圖示 |
 | `src/i18n/translations/` | 繁體中文與英文文字 |
 
@@ -283,7 +286,7 @@ npm test -- --runInBand
 
 **前端純函式測試**：內容截斷、過長或含方向控制字元時沒有按鈕；權限被關閉、提示改變、代碼重用時拒絕；快照中的 `operate` 降為 `notify`；封存與 worker 不帶權限。
 
-**E2E**：新增 `tests/e2e/test_phone.py`，以假的 Telegram 後端涵蓋設定配對、開關 session、核准、拒絕、重複點擊、電腦先回答、斷線恢復與鍵盤操作。
+**E2E**：`tests/e2e/test_phone_settings.py` 與 `tests/e2e/test_phone_approval.py`，以假的 Telegram 後端涵蓋設定配對、開關 session、核准、拒絕、重複點擊、電腦先回答、斷線恢復與鍵盤操作。
 
 **第一階段驗收**，以真實手機在 macOS 與 Windows 各執行一次：
 

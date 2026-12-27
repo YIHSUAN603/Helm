@@ -955,7 +955,7 @@ function App() {
       );
       // helm-ctl：執行期記帳 + 監聽 ctl://request（內部已 try/catch，不會擋 bootstrap）。
       startCtlBridge();
-      // 手機操作：先訂閱再讀連線狀態，才不會漏掉第一次改變。
+      // 手機操作：先訂閱再讀連線狀態，還原快照期間的帳號變更才不會漏掉。
       startPhoneBridge();
       void startPhoneStatus();
       // 點擊桌面通知（Rust 端送出）→ 聚焦視窗並切到觸發的 session。

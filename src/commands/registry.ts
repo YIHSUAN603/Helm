@@ -259,6 +259,14 @@ function staticCommands(): Command[] {
       run: () => useUiStore.getState().setWorktreeWorkspaceId(focusedWorkspaceId(useSessionStore.getState())),
     },
     {
+      id: "session:phone-access",
+      title: t("command.phoneAccess"),
+      category: t("category.session"),
+      keywords: "phone telegram mobile remote 手機 權限",
+      enabled: hasActive,
+      run: () => useUiStore.getState().setPhoneAccessSessionId(useSessionStore.getState().activeId),
+    },
+    {
       id: "session:next",
       title: t("command.nextSession"),
       category: t("category.session"),

@@ -59,6 +59,8 @@ TAURI = """
     transformCallback(callback) { callbacks.set(++nextCallback, callback); return nextCallback; },
     async invoke(command, args) {
       if (!commands[command]) throw new Error('not available: ' + command);
+      if (['telegram_send', 'telegram_edit', 'telegram_answer'].includes(command) &&
+          args.expectedUserId !== tg.status.paired?.id) throw 'pairing_mismatch';
       return commands[command](args ?? {});
     },
   };
@@ -553,12 +555,14 @@ def main():
         connected = "已與 Helm 配對"
         r.eq("no pairing message on startup", [m for m in messages() if connected in m["text"]], [])
         me = {"id": 2, "name": "New", "username": None}
-        page.evaluate("me => window.setPhone({ paired: null, candidate: me, operatorConfirmed: false })", me)
+        before_switch = len(messages())
+        page.evaluate("me => window.setPhone({ candidate: me })", me)
         page.evaluate("me => window.setPhone({ paired: me, candidate: null, operatorConfirmed: true })", me)
         page.wait_for_function("text => window.tg.messages.some((m) => m.text.includes(text))", arg=connected)
         page.evaluate("window.setPhone({ phase: 'offline' })")
         page.evaluate("window.setPhone({ phase: 'online' })")
         page.wait_for_timeout(500)
+        r.eq("new account receives only the pairing message", len(messages()), before_switch + 1)
         r.eq("pairing message is sent once", len([m for m in messages() if connected in m["text"]]), 1)
 
         ctx.close()
