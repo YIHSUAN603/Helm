@@ -2,7 +2,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { initialSessionTracker } from "../store/initialSession";
-import { invalidatePromptButtons } from "../store/promptNotifications";
+import { promptScreenWritten } from "../store/promptNotifications";
 import { useTerminalDiagnosticsStore } from "../store/terminalDiagnostics";
 import { runPtyOperation, type PtyOperation } from "./ptyErrors";
 
@@ -51,7 +51,7 @@ export function ptySpawn(
 function ptyFireAndForget(
   cmd: PtyOperation,
   args: Record<string, unknown> & { id: string },
-): Promise<void> {
+): Promise<boolean> {
   return runPtyOperation(
     cmd,
     args.id,
@@ -62,21 +62,21 @@ function ptyFireAndForget(
   );
 }
 
-/** xterm protocol replies use false; its actual input is tracked at the UI source. */
-export function ptyWrite(id: string, data: string, isUserInput = true): Promise<void> {
-  if (data) invalidatePromptButtons(id);
+/** xterm protocol replies use false; its actual input is tracked at the UI source. Resolves to whether the write succeeded. */
+export function ptyWrite(id: string, data: string, isUserInput = true): Promise<boolean> {
+  if (data) promptScreenWritten(id, data);
   if (isUserInput && data.length > 0) {
     initialSessionTracker.markUsed(id);
   }
   return ptyFireAndForget("pty_write", { id, data });
 }
 
-export function ptyResize(id: string, cols: number, rows: number): Promise<void> {
-  return ptyFireAndForget("pty_resize", { id, cols, rows });
+export async function ptyResize(id: string, cols: number, rows: number): Promise<void> {
+  await ptyFireAndForget("pty_resize", { id, cols, rows });
 }
 
-export function ptyKill(id: string): Promise<void> {
-  return ptyFireAndForget("pty_kill", { id });
+export async function ptyKill(id: string): Promise<void> {
+  await ptyFireAndForget("pty_kill", { id });
 }
 
 /** 訂閱某個 PTY 的結束事件。 */

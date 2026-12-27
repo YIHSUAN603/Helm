@@ -6,7 +6,7 @@ import { initialSessionTracker } from "../store/initialSession";
 import { clearNotifyDedupe, isBusyState } from "../store/notificationRouter";
 import { respondAcpPermission } from "../acp/runtime";
 import { markApprovalAnswered } from "../store/approvalSuppress";
-import { readApprovalDetails } from "../store/promptNotifications";
+import { readApprovalDetails, readScannedPrompt } from "../store/promptNotifications";
 import { clearHookWaiting, hasHookWaiting } from "../store/scanState";
 import { useFolderStatusStore } from "../store/folderStatus";
 import { useSettingsStore } from "../store/settings";
@@ -383,18 +383,36 @@ export function removeWorkspace(id: string, fallbackId?: string): void {
   if (focusedWorkspaceId(current) === id) current.selectWorkspace(fallback.id);
 }
 
+/** 手機的回應：內容由呼叫端驗證，檢查失敗時不切換電腦上的畫面。 */
+export interface RemoteApproval {
+  /** ACP 必填：只回答這一個請求。 */
+  promptId?: string;
+  /** 送出前最後一次確認仍是同一個審批；必須是同步的。 */
+  stillValid: () => boolean;
+  /** 回傳 true 之後才會呼叫一次：回應是否真的寫進 PTY。 */
+  onWritten: (ok: boolean) => void;
+}
+
 /** Write the profile's approve/reject key sequence to the PTY and clear the prompt. */
 export function respondApproval(
   id: string,
   agentId: string | null,
   approve: boolean,
   shownDetails?: string,
+  remote?: RemoteApproval,
 ): boolean {
   const store = useSessionStore.getState();
   const session = store.sessions.find((s) => s.id === id);
   const prompt = session?.pendingApproval;
   if (!prompt || session.agentState !== "waiting" || session.agentId !== agentId || session.status === "exited") return false;
+  if (remote && !remote.stillValid()) return false;
   if (session.kind === "acp") {
+    if (remote) {
+      const sent = remote.promptId !== undefined &&
+        respondAcpPermission(id, approve ? "approve" : "reject", remote.promptId);
+      if (sent) remote.onWritten(true);
+      return sent;
+    }
     if ((!shownDetails || session.approvalDetails === shownDetails) &&
         respondAcpPermission(id, approve ? "approve" : "reject")) return true;
     activateSession(id);
@@ -409,10 +427,13 @@ export function respondApproval(
   }
   // The TUI repaints past the menu asynchronously; scans in that window still
   // see the old prompt and would resurrect the approval just answered.
-  markApprovalAnswered(id, session.approvalDetails ?? prompt, Date.now());
+  // 手機可以核准畫面上被摺疊的長指令，這時沒有 approvalDetails，要記掃描會得到的文字。
+  const scanned = remote && readScannedPrompt(id, profile);
+  markApprovalAnswered(id, scanned ?? session.approvalDetails ?? prompt, Date.now());
   clearHookWaiting(id);
   store.clearApproval(id);
-  void ptyWrite(id, approve ? profile.approve : profile.reject);
+  const written = ptyWrite(id, approve ? profile.approve : profile.reject);
+  if (remote) void written.then(remote.onWritten);
   // Explicit response resets notification dedupe: a NEW approval with the
   // exact same prompt text must notify immediately.
   clearNotifyDedupe(id);
