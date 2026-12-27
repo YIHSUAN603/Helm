@@ -35,20 +35,20 @@ export function trapTabKey(
     container.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE),
   ).filter((el) =>
     el.offsetParent !== null &&
+    // roving tabindex 的其他項目不是 Tab 停留點。
+    el.getAttribute("tabindex") !== "-1" &&
     !el.matches("details:not([open]) > :not(summary), details:not([open]) > :not(summary) *"),
   );
   if (focusables.length === 0) return;
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
   const active = document.activeElement;
-  if (e.shiftKey) {
-    if (active === first || !container.contains(active)) {
-      e.preventDefault();
-      last.focus();
-    }
-  } else if (active === last || !container.contains(active)) {
+  // 以 DOM 順序判斷邊界：焦點可能在非停留點上（方向鍵移到 tabindex=-1 的項目）。
+  const side = e.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+  const inside = active !== null && container.contains(active);
+  if (!inside || !focusables.some((el) => el !== active && active.compareDocumentPosition(el) & side)) {
     e.preventDefault();
-    first.focus();
+    (e.shiftKey ? last : first).focus();
   }
 }
 
