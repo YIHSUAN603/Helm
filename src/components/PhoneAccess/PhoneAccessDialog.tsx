@@ -5,8 +5,9 @@ import { createPortal } from "react-dom";
 import { useSessionStore, type Session } from "../../store/sessions";
 import type { PhoneAccess } from "../../store/sessionSnapshotSchema";
 import { useUiStore } from "../../store/ui";
+import { isAcpAutoApprove, useAcpAutoApprove } from "../../store/acpAutoApprove";
 import { startPhoneStatus, usePhoneStatus } from "../../phone/status";
-import { needsIntegration, operateBlock, PHONE_ERROR_KEYS, phoneErrorCode } from "../../phone/access";
+import { chatBlock, needsIntegration, operateBlock, PHONE_ERROR_KEYS, phoneErrorCode } from "../../phone/access";
 import { telegramConfirmOperator, type TelegramErrorCode } from "../../ipc/telegram";
 import { integrationStatus, type IntegrationStatus } from "../../ipc/integrations";
 import { focusActiveTerminal, handleDismissKey, trapTabKey } from "../../focus/focusUtils";
@@ -15,17 +16,18 @@ import { useT } from "../../i18n";
 import { PhoneUser } from "./PhoneUser";
 import "./PhoneAccess.css";
 
-const OPTIONS = ["off", "notify", "operate"] as const;
+const OPTIONS = ["off", "notify", "operate", "chat"] as const;
 type Option = PhoneAccess | "off";
-/** 第一次設為「可操作」時說明內容會經過 Telegram。 */
-const EXPLAINED_KEY = "helm.phoneOperateExplained";
+/** 第一次設為「可操作」或「對話」時要先說明；兩者風險不同，分開記。 */
+const EXPLAINED_KEYS = { operate: "helm.phoneOperateExplained", chat: "helm.phoneChatExplained" };
+type Elevated = keyof typeof EXPLAINED_KEYS;
 
 export function PhoneAccessDialog({ session }: { session: Session }) {
   const t = useT();
   const status = usePhoneStatus((s) => s.status);
   const close = useUiStore((s) => s.setPhoneAccessSessionId);
   const [integrations, setIntegrations] = useState<IntegrationStatus | null>();
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<Elevated | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<TelegramErrorCode | null>(null);
   const [opener] = useState(() => document.activeElement);
@@ -34,12 +36,16 @@ export function PhoneAccessDialog({ session }: { session: Session }) {
   const request = useRef(0);
   const paired = status.paired;
   const current: Option = session.phoneAccess ?? "off";
-  const block = operateBlock(session, integrations);
+  const autoApprove = useAcpAutoApprove((s) => !!s.ids[session.id]);
+  // 各選項不能選的原因；「對話」的原因不影響「可操作」。
+  const blocks = { off: null, notify: null, operate: operateBlock(session, integrations), chat: chatBlock(session, autoApprove) };
+  const block = blocks.operate;
+  const confirmBlock = confirming && (block ?? blocks[confirming]);
 
   const cancelConfirm = () => {
     request.current++;
     setBusy(false);
-    setConfirming(false);
+    setConfirming(null);
   };
 
   useEffect(() => {
@@ -51,7 +57,7 @@ export function PhoneAccessDialog({ session }: { session: Session }) {
       if (next.status.paired?.id === prev.status.paired?.id) return;
       pending.current++;
       setBusy(false);
-      setConfirming(false);
+      setConfirming(null);
     });
     return () => {
       live = false;
@@ -80,16 +86,17 @@ export function PhoneAccessDialog({ session }: { session: Session }) {
   };
 
   const choose = (option: Option) => {
-    if (option !== "operate") return apply(option);
-    if (block) return;
-    if (current === "operate" && status.operatorConfirmed) return dismiss();
-    if (status.operatorConfirmed && localStorage.getItem(EXPLAINED_KEY)) return apply(option);
+    if (option !== "operate" && option !== "chat") return apply(option);
+    if (blocks[option]) return;
+    if (current === option && status.operatorConfirmed) return dismiss();
+    if (status.operatorConfirmed && localStorage.getItem(EXPLAINED_KEYS[option])) return apply(option);
     setError(null);
-    setConfirming(true);
+    setConfirming(option);
   };
 
   const confirm = async () => {
-    if (!paired || busy) return;
+    const option = confirming;
+    if (!option || !paired || busy) return;
     const id = ++request.current;
     setBusy(true);
     setError(null);
@@ -105,14 +112,16 @@ export function PhoneAccessDialog({ session }: { session: Session }) {
         usePhoneStatus.getState().setStatus(next);
       }
       if (id !== request.current) return;
-      // 等待期間 agent 可能已結束、配對可能已換人：套用前以最新狀態再查一次。
+      // 等待期間 agent 可能已結束、配對可能已換人、自動核准可能已開啟：套用前以最新狀態再查一次。
       const latest = useSessionStore.getState().sessions.find((s) => s.id === session.id);
-      if (!latest || operateBlock(latest, integrations) || usePhoneStatus.getState().status.paired?.id !== paired.id) {
+      if (!latest || operateBlock(latest, integrations)
+        || (option === "chat" && chatBlock(latest, isAcpAutoApprove(latest.id)))
+        || usePhoneStatus.getState().status.paired?.id !== paired.id) {
         cancelConfirm();
         return;
       }
-      localStorage.setItem(EXPLAINED_KEY, "1");
-      apply("operate");
+      localStorage.setItem(EXPLAINED_KEYS[option], "1");
+      apply(option);
     } catch (e) {
       if (id === request.current) setError(phoneErrorCode(e));
     } finally {
@@ -148,12 +157,14 @@ export function PhoneAccessDialog({ session }: { session: Session }) {
             {!status.operatorConfirmed && <p>{t("phone.confirm.who")}</p>}
             <PhoneUser user={paired} />
             <p>{t("phone.confirm.privacy")}</p>
+            {confirming === "chat" && <p>{t("phone.confirm.chatPrivacy")}</p>}
+            <div aria-live="polite">{confirmBlock && <p>{t(`phone.block.${confirmBlock}`)}</p>}</div>
             <div className="phone-actions">
               <button type="button" className="phone-button" data-confirm-cancel onClick={cancelConfirm}>
                 {t("phone.confirm.cancel")}
               </button>
-              <button type="button" className="phone-button phone-button-primary" aria-disabled={busy || Boolean(block)}
-                onClick={() => !block && void confirm()}>
+              <button type="button" className="phone-button phone-button-primary" aria-disabled={busy || Boolean(confirmBlock)}
+                onClick={() => !confirmBlock && void confirm()}>
                 {t("phone.confirm.yes")}
               </button>
             </div>
@@ -162,13 +173,18 @@ export function PhoneAccessDialog({ session }: { session: Session }) {
           <>
             <div role="radiogroup" aria-label={t("phone.access.button")} className="phone-options">
               {OPTIONS.map((option) => {
-                const disabled = !paired || (option === "operate" && block !== null);
+                // 未配對時仍顯示「對話」自己的限制：配對後也不會消失。
+                const reason = paired || option === "chat" ? blocks[option] : null;
+                const disabled = !paired || reason !== null;
+                const id = `phone-option-${option}`;
                 return (
                   <button key={option} type="button" role="radio" className="phone-option"
                     aria-checked={current === option} aria-disabled={disabled || undefined}
+                    aria-labelledby={id} aria-describedby={reason ? `${id}-hint ${id}-reason` : `${id}-hint`}
                     tabIndex={tabStop === option ? 0 : -1} onClick={() => !disabled && choose(option)}>
-                    <span>{t(`phone.access.${option}`)}</span>
-                    <span className="phone-hint">{t(`phone.access.${option}Hint`)}</span>
+                    <span id={id}>{t(`phone.access.${option}`)}</span>
+                    <span id={`${id}-hint`} className="phone-hint">{t(`phone.access.${option}Hint`)}</span>
+                    {reason && <span id={`${id}-reason`} className="phone-reason">{t(`phone.block.${reason}`)}</span>}
                   </button>
                 );
               })}
@@ -180,15 +196,10 @@ export function PhoneAccessDialog({ session }: { session: Session }) {
                   {t("phone.access.openPhone")}
                 </button>
               </>
-            ) : block && (
-              <>
-                <p>{t(`phone.block.${block}`)}</p>
-                {needsIntegration(block) && (
-                  <button type="button" className="phone-button" onClick={() => openSettings("integrations")}>
-                    {t("phone.access.openIntegrations")}
-                  </button>
-                )}
-              </>
+            ) : needsIntegration(block) && (
+              <button type="button" className="phone-button" onClick={() => openSettings("integrations")}>
+                {t("phone.access.openIntegrations")}
+              </button>
             )}
             <div className="phone-actions">
               <button type="button" className="phone-button" onClick={dismiss}>

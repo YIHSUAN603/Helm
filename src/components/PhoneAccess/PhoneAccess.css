@@ -106,6 +106,19 @@
   cursor: default;
 }
 
+/* 停用的選項只淡化名稱與說明，原因要保持清楚可讀。 */
+.phone-dialog .phone-option[aria-disabled="true"] {
+  opacity: 1;
+}
+
+.phone-option[aria-disabled="true"] > span:not(.phone-reason) {
+  opacity: 0.5;
+}
+
+.phone-reason {
+  font-size: 12px;
+}
+
 .phone-hint {
   font-size: 12px;
   color: var(--muted);

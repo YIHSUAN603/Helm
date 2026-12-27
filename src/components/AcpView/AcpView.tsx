@@ -39,6 +39,7 @@ import { AcpElicitations, focusElicitation } from "./AcpElicitation";
 import { useSettingsStore } from "../../store/settings";
 import { useUiStore } from "../../store/ui";
 import { useAcpAutoApprove } from "../../store/acpAutoApprove";
+import { autoApproveBlock } from "../../phone/access";
 import { truncatePermissionDetails } from "../../acp/permissionText";
 import { formatTokensPerSecond, tokensPerSecond } from "../../acp/turnStats";
 import type { AcpInstallGuide } from "../../agents/types";
@@ -249,6 +250,9 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const setShowThoughts = useSettingsStore((state) => state.setAcpShowThoughts);
   const autoApprove = useAcpAutoApprove((state) => !!state.ids[id]);
   const toggleAutoApprove = useAcpAutoApprove((state) => state.toggle);
+  const autoApproveLock = useSessionStore((state) => autoApproveBlock(state.sessions.find((s) => s.id === id)));
+  // 已開啟時不鎖，關閉一律允許。
+  const autoLocked = autoApproveLock && !autoApprove ? t(`phone.block.${autoApproveLock}`) : undefined;
   // 審批內容太長時先截斷；展開狀態綁在那一筆請求上，換下一筆就回到截斷。
   const [expandedPermission, setExpandedPermission] = useState<object>();
   const jump = useUiStore((state) => state.acpJump);
@@ -972,7 +976,8 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         </button>
         <button type="button" className="acp-header-toggle acp-auto-toggle" role="switch" aria-checked={autoApprove}
           data-on={autoApprove || undefined}
-          title={t(autoApprove ? "acp.autoApproveOn" : "acp.autoApproveOff")}
+          title={autoLocked ?? t(autoApprove ? "acp.autoApproveOn" : "acp.autoApproveOff")}
+          aria-disabled={autoLocked ? true : undefined} aria-description={autoLocked}
           onClick={() => toggleAutoApprove(id)}>
           {autoApprove ? "⚠ " + t("acp.autoApproveBadge") : t("acp.autoApprove")}
         </button>
