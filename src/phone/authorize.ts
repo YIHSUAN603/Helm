@@ -140,8 +140,3 @@ export function refusePress(ctx: PressContext): PressRefusal | null {
 
 /** 手機傳來的文字超過這個時間就不處理（電腦睡眠或斷線後才送達）。 */
 export const TEXT_MAX_AGE_MS = 120_000;
-
-export function textReply(text: string, sentAt: number, now: number): "status" | "commands" | null {
-  if (now - sentAt > TEXT_MAX_AGE_MS) return null;
-  return /^\/status(?:@\w+)?(?:\s|$)/i.test(text.trim()) ? "status" : "commands";
-}

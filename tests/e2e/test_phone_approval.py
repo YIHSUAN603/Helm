@@ -89,6 +89,8 @@ TAURI = """
 SETUP = """async () => {
   const { useSessionStore } = await import('/src/store/sessions.ts');
   const { useNotificationsStore } = await import('/src/store/notifications.ts');
+  // 預先載入同步操作，避免每次作答都讓 Chromium 等待可被回收的動態匯入 Promise。
+  window.respondAcpPermission = (await import('/src/acp/runtime.ts')).respondAcpPermission;
   const store = () => useSessionStore.getState();
   window.newCodex = () => store().createSession({ profileId: 'codex', label: 'Codex', command: '' }, undefined, '/work/secret/app');
   window.newAcp = () => store().createSession({ profileId: 'claude-code', label: 'Claude Code (ACP)', command: '',
@@ -354,8 +356,7 @@ def main():
         acp_done()
 
         def desktop_answer(action: str) -> None:
-            page.evaluate("""async ([id, action]) =>
-              (await import('/src/acp/runtime.ts')).respondAcpPermission(id, action)""", [sid, action])
+            page.evaluate("([id, action]) => window.respondAcpPermission(id, action)", [sid, action])
             acp_done()
 
         # 10a. 連續兩個內容相同的請求：第一個在電腦上回答後，它的按鈕不能回答第二個。

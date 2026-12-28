@@ -7,7 +7,7 @@ import {
   MESSAGE_MAX, approvalButtons, canShowInFull, eventMessage, folderName, hasHiddenText, promptMessage, statusMessage,
 } from "../src/phone/message.ts";
 import {
-  TEXT_MAX_AGE_MS, continuesPrompt, isTerminalReply, justPaired, parsePress, refusePress, sameApproval, textReply,
+  continuesPrompt, isTerminalReply, justPaired, parsePress, refusePress, sameApproval,
   type ApprovalIdentity, type PressContext, type PromptTrace,
 } from "../src/phone/authorize.ts";
 
@@ -145,9 +145,6 @@ check("審批換成提問", !continuesPrompt(trace(), trace({ kind: "question" }
 check("另一個 ACP 請求", !continuesPrompt(trace({ promptId: "a" }), trace({ promptId: "b" })));
 
 // ---- 文字 ----
-check("/status", textReply(" /status ", 1000, 1000) === "status" && textReply("/status@helm_bot", 0, 0) === "status");
-check("其他文字只回說明", textReply("rm -rf /", 0, 0) === "commands" && textReply("/statusx", 0, 0) === "commands");
-check("超過兩分鐘不處理", textReply("/status", 0, TEXT_MAX_AGE_MS + 1) === null);
 check("狀態清單", statusMessage([{ title: "api\n重構", state: "完成" }], t) === "已連到手機的終端\n• api 重構 · 完成");
 check("沒有連線的終端", statusMessage([], t) === "目前沒有連到手機的終端。");
 
