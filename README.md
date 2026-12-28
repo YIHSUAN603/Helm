@@ -207,15 +207,28 @@ fullscreen.
 1. Create a bot with `/newbot` in Telegram's @BotFather. In **Settings → Phone**,
    paste the token, connect, and open the pairing link on your phone.
 2. Check the Telegram name and numeric ID on your computer before confirming.
-3. Right-click a session and choose **Notify only** or **Can operate**.
+3. Right-click a session and choose **Notify only**, **Can operate**, or
+   **Chat** (ACP sessions only).
    Send `/status` in the bot's private chat to list connected sessions.
 
 For shell sessions, install the [agent hooks](#agent-integrations-optional)
 to enable actions. Helm offers one-time approval or rejection only when it can
 match the full command to the current approval dialog. ACP uses the original
-permission request. Handle other prompts on your computer.
+permission request. Outside **Chat**, answer other prompts on your computer.
 
-**Privacy** — Notifications can include commands and tool inputs. Bot chats
+With **Chat**, turn off automatic approval first. Send a request in the bot's
+private chat. If several sessions are available, choose one with the numbered
+buttons or `/use`. For a long list, go to the page showing the session
+before entering `/use <number>`. Reply to a specific message to target its session. A busy
+session can queue one request. Helm edits the progress message with the final
+reply and elapsed time. Use `/stop` and confirm to interrupt the current turn.
+
+Answer supported questions in Telegram. Enter passwords and other secrets
+only on your computer. If you receive a notice that a question has ended,
+check the conversation before sending another message.
+
+**Privacy** — Telegram can receive requests, answers, agent replies,
+commands and tool inputs. Bot chats
 lack end-to-end encryption. The bot token lives in a local file readable by
 programs running as your user, including agents. Leave sensitive sessions off.
 Restarting Helm reduces access to notifications. Pairing a different account

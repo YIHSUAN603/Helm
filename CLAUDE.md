@@ -56,6 +56,7 @@ PTY output → `Terminal.tsx` writes to xterm and triggers two debounced pipelin
 
 - 設計與真機驗收見 `docs/mobile-chat-design.md`。Rust 的 `telegram.rs` 負責憑證、配對、私人聊天驗證與傳送佇列。前端經 `src/ipc/telegram.ts` 溝通。
 - `src/phone/bridge.ts` 接收通知與審批事件。PTY 的 `PermissionRequest` 原始輸入只留在記憶體，由 `operations.ts` 比對即時畫面。ACP 使用完整的原始輸入與一次性選項。不要用截短的提示核准。
+- ACP「對話」由 `src/phone/chatBridge.ts` 路由，`chat.ts` 與 `questions.ts` 負責選擇終端、組合結果和逐題驗證。每次送出前都要重查配對、權限與自動核准狀態。回覆只送到原訊息所屬的終端。已結束提問的延遲文字不能轉成新需求或其他提問的答案。
 - 手機權限由使用者逐一開啟，重啟後最多保留通知，換帳號則清除。測試見 `tests/phone-*.test.ts` 與 `tests/e2e/test_phone_*.py`。
 
 ### 腳本控制（helm-ctl）
