@@ -101,6 +101,14 @@ export function focusRegion(region: FocusRegion): void {
   entryPoint(region)?.focus();
 }
 
+/** 聚焦側欄中目前 session 的列；它不在清單上時（空的 Space、篩選）退回側欄的進入點。 */
+export function focusActiveSessionRow(): void {
+  const row = document.querySelector<HTMLElement>(
+    '[data-focus-region="sidebar"] .session-item.active',
+  );
+  (row ?? entryPoint("sidebar"))?.focus();
+}
+
 /** Move focus to the next/previous visible region (F6 / Shift+F6). */
 export function cycleFocusRegion(step: 1 | -1): void {
   const n = REGION_ORDER.length;
