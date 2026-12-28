@@ -4,6 +4,24 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.30.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.0) - 2026-12-28
+
+### Added
+
+- Connect your own Telegram bot in **Settings → Phone** to follow terminals from your phone. Nothing is sent until you turn it on for a terminal.
+- Choose what each terminal allows: notifications only, approving or rejecting a single request, or chat (ACP terminals only).
+- Chat with an ACP agent from Telegram: send a request, get the final reply with the number of changed files and elapsed time, answer supported questions, and stop the current turn with `/stop`.
+- `/status` lists connected terminals and `/use` switches between them. Replying to a message sends your text to the terminal it came from.
+
+### Changed
+
+- One-click approval is offered only when Helm can read the complete command and Enter would select the first option. Otherwise Helm takes you to the terminal.
+
+### Fixed
+
+- Approval cards show the command again with Claude Code 2.1.358.
+- Approval notifications keep shell pipe characters at the start and end of a line.
+
 ## [0.29.3](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.3) - 2026-12-27
 
 ### Added
