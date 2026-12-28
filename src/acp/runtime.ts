@@ -67,6 +67,9 @@ interface PermissionView {
   options: readonly PermissionOption[];
 }
 
+/** 一則提示自己的回合；排隊的提示要到真正送出才會 started。exited：轉接器結束或窗格關閉。 */
+export type AcpTurnEvent = { type: "started" } | { type: "ended"; outcome: "done" | "cancelled" | "error" | "exited" };
+
 /** 一則要送給 agent 的訊息（輸入框整理好的內容）。 */
 export interface AcpPromptPayload {
   text: string;
@@ -82,6 +85,8 @@ export interface AcpPromptPayload {
   restore?: { files: readonly AcpFileLink[]; shellRuns: readonly ShellRun[] };
   /** 貼上的圖片；送在所有其他區塊之後。 */
   images?: readonly AcpImage[];
+  /** 追蹤這則提示自己的回合（手機對話用）；排隊期間也用它辨認是哪一則。 */
+  onTurn?: (event: AcpTurnEvent) => void;
 }
 
 /**
@@ -967,6 +972,7 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   context?: readonly ContentBlock[];
   labels?: readonly string[];
   images?: readonly AcpImage[];
+  onTurn?: (event: AcpTurnEvent) => void;
 }): AcpSendResult {
   const controller = controllers.get(id);
   if (controller?.view.phase === "exited") return { ok: false, reason: "exited" };
@@ -1001,6 +1007,15 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   store.setGoal(id, cleanAcpText(summary), Date.now());
   controller.cancelRequested = false;
   const turnStartedAt = Date.now();
+  // 追蹤者的錯誤不能影響回合收尾。
+  const report = (event: AcpTurnEvent) => {
+    try {
+      options?.onTurn?.(event);
+    } catch (error) {
+      console.error("[helm] ACP turn listener failed:", error);
+    }
+  };
+  report({ type: "started" });
   publish(controller, { lastTurnStats: undefined });
   syncTurn(controller, { type: "prompt-sent" });
   // 回合結束就放掉原文；只清自己這一輪的值。
@@ -1009,7 +1024,10 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   };
   void controller.client.prompt(controller.sessionId, blocks).then((result) => {
     release();
-    if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
+    if (controller.view.phase !== "ready" || controllers.get(id) !== controller) {
+      report({ type: "ended", outcome: "exited" });
+      return;
+    }
     if (result.outputTokens !== undefined) {
       publish(controller, { lastTurnStats: { outputTokens: result.outputTokens, durationMs: Date.now() - turnStartedAt } });
     }
@@ -1026,16 +1044,25 @@ export function sendAcpPrompt(id: string, text: string, options?: {
       publish(controller, { restore: { text: sent.text, files: sent.files } });
     }
     if (controller.turn.errorMessage) notice(controller, { key: "acp.turnError", detail: controller.turn.errorMessage });
+    // 要在放行排隊的下一則之前：這時對話紀錄的結尾還是這一輪。
+    report({
+      type: "ended",
+      outcome: controller.cancelRequested || result.stopReason === "cancelled" ? "cancelled" : result.stopReason === "end_turn" ? "done" : "error",
+    });
     settleQueue(controller, { type: "finished", stopReason: result.stopReason });
   }, (error) => {
     release();
-    if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
+    if (controller.view.phase !== "ready" || controllers.get(id) !== controller) {
+      report({ type: "ended", outcome: "exited" });
+      return;
+    }
     finishRootPermissions(controller);
     controller.elicitations.endTurn();
     persistConversation(controller);
     const message = truncateDisplayText(cleanAcpText(String(error)), 1_000);
     syncTurn(controller, { type: "prompt-failed", message });
     notice(controller, { key: "acp.turnError", detail: message });
+    report({ type: "ended", outcome: "error" });
     settleQueue(controller, { type: "failed" });
   });
   return { ok: true };
@@ -1192,7 +1219,7 @@ function flushQueue(controller: Controller, force = false): void {
     return;
   }
   const result = sendAcpPrompt(controller.id, queued.text, {
-    files: queued.files, context: queued.context, labels: queued.labels, images: queued.images,
+    files: queued.files, context: queued.context, labels: queued.labels, images: queued.images, onTurn: queued.onTurn,
   });
   if (controller.view.queued !== queued) return;
   if (result.ok) publish(controller, { queued: undefined });

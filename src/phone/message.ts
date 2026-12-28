@@ -10,19 +10,19 @@ const LABEL_MAX = 80;
 
 /** 看不見或會改變顯示順序的字元；換行與 Tab 除外。 */
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
-const HIDDEN_ALL = new RegExp(HIDDEN.source, "gu");
+export const HIDDEN_ALL = new RegExp(HIDDEN.source, "gu");
 
 export function hasHiddenText(text: string): boolean {
   return HIDDEN.test(text);
 }
 
-function clip(text: string, max: number): string {
+export function clip(text: string, max: number): string {
   if (text.length <= max) return text;
   // 不切開代理對，否則送出的是無效字元。
   return text.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "") + "…";
 }
 
-function label(text: string): string {
+export function label(text: string): string {
   return clip(text.replace(HIDDEN_ALL, "").replace(/\s+/g, " ").trim(), LABEL_MAX);
 }
 

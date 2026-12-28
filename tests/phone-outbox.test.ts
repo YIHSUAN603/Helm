@@ -88,6 +88,39 @@ function setup(online = true) {
   check("Telegram 拒絕後不再重試", log.length === 3);
 }
 {
+  let attempts = 0;
+  const outbox = new Outbox({
+    online: () => true,
+    send: async () => 1,
+    edit: async () => {
+      if (++attempts <= 6) throw "network";
+    },
+  }, 1);
+  const question = outbox.open("s", "chat", "question");
+  await settle();
+  outbox.close(question, () => "handled");
+  for (let i = 0; i < 100 && question.doneAt === undefined; i++) await settle();
+  check("一直在線，結束提示連續六次失敗後仍能送達",
+    attempts === 7 && question.doneAt !== undefined && question.shown?.text === "handled");
+}
+{
+  let allowed = true;
+  let attempts = 0;
+  const outbox = new Outbox({
+    online: () => true,
+    allowed: () => allowed,
+    send: async () => {
+      if (++attempts === 5) allowed = false;
+      throw "network";
+    },
+    edit: async () => {},
+  }, 1);
+  const message = outbox.open("s", "chat", "question");
+  for (let i = 0; i < 100 && message.doneAt === undefined; i++) await settle();
+  outbox.reset();
+  check("延長重試間隔後仍會檢查權限，撤權後不送", attempts === 5 && message.doneAt !== undefined && message.messageId === undefined);
+}
+{
   const { log, state, outbox } = setup();
   state.fail = "network";
   const message = outbox.open("s", "prompt", "a", buttons);
@@ -97,7 +130,7 @@ function setup(online = true) {
   await settle();
   state.fail = undefined;
   await new Promise((resolve) => setTimeout(resolve, 30));
-  check("過期的訊息送出失敗後不補送", log.join("|") === "send a 1|send x 0");
+  check("過期的訊息送出失敗後不補送", log.join("|") === "send a 1");
 }
 {
   const { log, state, outbox } = setup();
@@ -210,6 +243,143 @@ for (const closedFirst of [false, true]) {
   outbox.flush();
   await settle();
   check("換了配對對象時全部丟棄", log.length === 0);
+}
+
+{
+  const { log, state, outbox } = setup(false);
+  const first = outbox.open("s", "chat", "working 1", [], "working 1", "removed");
+  outbox.open("s", "chat", "working 2", [], "working 2", "removed");
+  outbox.open("s", "note", "part 1");
+  outbox.open("s", "note", "part 2");
+  outbox.settle(first, "result 1");
+  state.online = true;
+  outbox.flush();
+  await settle();
+  check("對話訊息不互相取代，離線時只送最後的結果",
+    log.join("|") === "send result 1 0|send working 2 0|send part 1 0|send part 2 0");
+}
+{
+  const { log, state, outbox } = setup();
+  const delivered = outbox.open("s", "chat", "working", [], "working", "removed");
+  const running = outbox.open("s", "chat", "running", [], "running", "removed");
+  const undelivered = outbox.open("s", "chat", "third", [], "third", "removed");
+  await settle();
+  outbox.settle(delivered, "result", buttons);
+  await settle();
+  state.online = false;
+  outbox.settle(undelivered, "SECRET");
+  outbox.open("s", "note", "SECRET part");
+  outbox.update(running, "SECRET running", [], "SECRET running");
+  outbox.withdraw("s", ["chat", "note"]);
+  state.online = true;
+  log.length = 0;
+  outbox.flush();
+  await settle();
+  check("收回對話：已送達的結果只移除按鈕，其餘不送出內容",
+    log.sort().join("|") === "edit 1 result 0|edit 2 removed 0|edit 3 removed 0");
+}
+{
+  const { log, outbox } = setup();
+  outbox.open("s", "prompt", "approval", buttons, "approval", "removed");
+  await settle();
+  outbox.withdraw("s", ["chat", "note"]);
+  await settle();
+  check("只收回對話時，審批訊息不受影響", log.length === 1);
+}
+{
+  const { log, state, outbox } = setup(false);
+  for (const title of ["one", "two"]) outbox.open("s", "question", title, [], title, "removed");
+  state.online = true;
+  outbox.flush();
+  await settle();
+  check("非同步提問不互相取代", log.join("|") === "send one 0|send two 0");
+  outbox.withdraw("s");
+  await settle();
+  check("撤權時所有已送達的非同步提問都換成撤權說明", log.slice(2).join("|") === "edit 1 removed 0|edit 2 removed 0");
+}
+
+{
+  const { log, state, outbox } = setup();
+  let release = () => {};
+  state.hold = new Promise((resolve) => { release = resolve; });
+  for (const part of ["1", "2", "3"]) outbox.open("s", "note", part);
+  await settle();
+  check("前一則送達之前不交出下一則", log.join("|") === "send 1 0");
+  outbox.withdraw("s", ["note"]);
+  outbox.open("other", "note", "x");
+  state.hold = undefined;
+  release();
+  await settle();
+  check("途中收回權限：其餘分段不送，其他終端不受影響", log.join("|") === "send 1 0|send x 0");
+}
+{
+  const log: string[] = [];
+  const revoked = new Set<string>();
+  const outbox = new Outbox({
+    online: () => true,
+    send: async (text) => log.push(text),
+    edit: async () => {},
+    allowed: ({ sessionId }) => !revoked.has(sessionId),
+  });
+  outbox.open("a", "note", "1");
+  outbox.open("b", "note", "2");
+  outbox.open("a", "note", "3");
+  revoked.add("a");
+  await settle();
+  check("每一則送出前都重新檢查", log.join("|") === "1|2");
+}
+// 換帳號之前的請求：不論成功或失敗，回來後都不能留下歸屬、修改或重試。
+for (const fails of [false, true]) {
+  const log: string[] = [];
+  const pending: { resolve: (id: number) => void; reject: (e: unknown) => void }[] = [];
+  const outbox = new Outbox({
+    online: () => true,
+    send: (text) => { log.push(`send ${text}`); return new Promise((resolve, reject) => { pending.push({ resolve, reject }); }); },
+    edit: async (id, text) => { log.push(`edit ${id} ${text}`); },
+    sent: ({ text }) => { log.push(`sent ${text}`); },
+  }, 1);
+  const old = outbox.open("s", "chat", "old", buttons);
+  outbox.reset();
+  outbox.open("s", "chat", "new");
+  if (fails) pending[0].reject("network");
+  else pending[0].resolve(7);
+  await settle();
+  outbox.close(old, () => "late");
+  await settle();
+  check(`換帳號前的請求${fails ? "失敗" : "成功"}後不留下任何狀態`, log.join("|") === "send old|send new" && old.messageId === undefined);
+  pending[1].resolve(8);
+  await settle();
+  check("新帳號的訊息照常送達", log.at(-1) === "sent new");
+}
+
+{
+  const { outbox, state, log } = setup();
+  state.fail = "network";
+  const message = outbox.open("s", "question", "question");
+  await settle();
+  state.fail = undefined;
+  outbox.flush();
+  await settle();
+  message.onFinished = () => { outbox.open("", "note", "notice"); };
+  outbox.close(message, () => "done");
+  await settle();
+  check("重試成功與編輯成功不會抹去先前結果不明的副本", !!message.uncertainSend && !!message.confirmed);
+  check("結束回呼排入的通知立即送出", log.at(-1) === "send notice 0");
+}
+{
+  const { outbox, state } = setup();
+  let release = () => {};
+  state.hold = new Promise((resolve) => { release = resolve; });
+  const message = outbox.open("s", "question", "question");
+  outbox.close(message, () => "done");
+  state.fail = "network";
+  release();
+  await settle();
+  check("關閉後才逾時仍然結果不明", !!message.uncertainSend && message.confirmed === false);
+  state.online = false;
+  const unseen = outbox.open("s", "question", "unsent");
+  outbox.close(unseen, () => "done");
+  check("從未送出與結果不明有別", !unseen.uncertainSend && unseen.confirmed === false);
 }
 
 console.log(`\nphone-outbox: ${passed} checks passed`);

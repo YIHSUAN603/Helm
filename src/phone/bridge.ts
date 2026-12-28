@@ -12,21 +12,24 @@ import { respondApproval } from "../commands/actions";
 import { onCtlRuntimeChange, promptSeqOf, startCtlRuntime, stateBookOf } from "../ctl/runtime";
 import { currentPrompt } from "../ctl/sessionView";
 import { t } from "../i18n";
-import {
-  listenTelegramUpdate, telegramAnswer, telegramEdit, telegramSend, type TelegramUpdate,
-} from "../ipc/telegram";
+import { listenTelegramUpdate, telegramAnswer, telegramSend, type TelegramUpdate } from "../ipc/telegram";
+import { isAcpAutoApprove, useAcpAutoApprove } from "../store/acpAutoApprove";
 import { onAlert } from "../store/alertRoute";
 import type { NotifyKind } from "../store/notificationCenter";
-import { useNotificationsStore } from "../store/notifications";
 import { onPromptScreenWritten, readPromptScreen } from "../store/promptNotifications";
 import { getEndedAgent } from "../store/scanState";
 import { useSessionStore, type Session } from "../store/sessions";
 import { stateLabelKey } from "../store/stateElapsed";
-import { allowsOperate } from "./access";
+import { allowsOperate, chatBlock } from "./access";
 import {
-  continuesPrompt, isTerminalReply, justPaired, parsePress, refusePress, sameApproval, textReply,
+  continuesPrompt, isTerminalReply, justPaired, parsePress, refusePress, sameApproval,
   type ApprovalIdentity, type Offer, type PromptTrace,
 } from "./authorize";
+import { isStale, parseText } from "./chat";
+import {
+  asksInChat, handleChatText, pressChat, resetChats, skipsEndNotice, startChatBridge, syncChats,
+  trackClosingQuestion, trackComputerPrompt,
+} from "./chatBridge";
 import {
   approvalButtons, canShowInFull, eventMessage, promptMessage, statusMessage, type PhoneSession,
 } from "./message";
@@ -34,8 +37,9 @@ import {
   clearOperations, forgetOperation, matchOperation, operationMatchesDialog, operationSessions, pendingOperations,
   renderOperation,
 } from "./operations";
-import { Outbox, type OutMessage } from "./outbox";
+import type { OutMessage } from "./outbox";
 import { usePhoneStatus } from "./status";
+import { audit, findSession, outbox, statusNow } from "./transport";
 
 /** 等對話框畫完再送：hook 與 OSC 會早於選單，立刻送會先收到一則沒有按鈕的訊息。 */
 const SETTLE_MS = 500;
@@ -80,6 +84,8 @@ interface LocalInput {
   waiting: boolean;
 }
 
+/** OSC 9 的提問不會進入 waiting，也沒有個別結案訊號。等該終端回合結束才解除保護。 */
+const attention = new Map<string, Set<OutMessage>>();
 const prompts = new Map<string, PromptRecord>();
 const offers = new Map<string, Offer>();
 /** 上次處理過的 session 物件；參照沒變就不必重算。 */
@@ -87,18 +93,6 @@ const seen = new Map<string, Session>();
 const lastEvents = new Map<string, { kind: NotifyKind; text?: string; seq: number; at: number }>();
 const localInputs = new Map<string, LocalInput>();
 let started = false;
-
-const statusNow = () => usePhoneStatus.getState().status;
-
-const outbox = new Outbox({
-  online: () => statusNow().phase === "online" && statusNow().paired !== null,
-  send: (text, buttons) => telegramSend(statusNow().paired!.id, text, buttons),
-  edit: (id, text, buttons) => telegramEdit(statusNow().paired!.id, id, text, buttons),
-});
-
-function findSession(id: string): Session | undefined {
-  return useSessionStore.getState().sessions.find((s) => s.id === id);
-}
 
 /** 行程已結束，或 agent 明確回報結束、畫面上只剩殘留的對話框。 */
 function agentGone(s: Session): boolean {
@@ -168,8 +162,13 @@ function readPrompt(s: Session): PromptView | undefined {
   };
 }
 
+/** 「對話」終端開著自動核准時，手機什麼都不能操作；「可操作」不受影響。 */
+function chatBlocked(s: Session | undefined): boolean {
+  return s?.phoneAccess === "chat" && chatBlock(s, isAcpAutoApprove(s.id)) !== null;
+}
+
 function mayOperate(s: Session | undefined): boolean {
-  return allowsOperate(s?.phoneAccess) && statusNow().operatorConfirmed;
+  return allowsOperate(s?.phoneAccess) && statusNow().operatorConfirmed && !chatBlocked(s);
 }
 
 function revoke(record: PromptRecord): void {
@@ -182,6 +181,7 @@ function closePrompt(id: string, record: PromptRecord): void {
   clearTimeout(record.timer);
   revoke(record);
   prompts.delete(id);
+  if (record.kind === "question") trackClosingQuestion(record.message);
   if (!record.sending) finishMessage(record, "phone.msg.handled");
 }
 
@@ -191,9 +191,11 @@ function finishMessage({ message, kind, session }: PromptRecord, outcome: Outcom
 
 /** 權限關閉或 session 已關閉：代碼失效，尚未送達的內容全部丟棄。 */
 function withdrawSession(id: string): void {
+  closeAttention(id, true);
   const record = prompts.get(id);
   if (record) {
     clearTimeout(record.timer);
+    if (record.kind === "question") trackClosingQuestion(record.message);
     revoke(record);
     prompts.delete(id);
   }
@@ -216,13 +218,14 @@ function publish(s: Session, record: PromptRecord, view: PromptView): void {
   }
   const note = offered ? undefined : t(
     view.kind !== "approval" || answeredLocally(s.id, view.screenKey) ? "phone.msg.answerOnComputer"
-      : mayOperate(s) ? "phone.msg.incomplete" : "phone.msg.notifyOnly");
+      : mayOperate(s) ? "phone.msg.incomplete" : chatBlocked(s) ? "phone.chat.refuse.autoApprove" : "phone.msg.notifyOnly");
   const text = promptMessage(view.kind, record.body, record.session, t, note);
   const buttons = record.code ? approvalButtons(record.code, view, t) : [];
   if (record.message) outbox.update(record.message, text, buttons, record.body);
   else {
     record.message = outbox.open(s.id, "prompt", text, buttons, record.body,
       eventMessage(view.kind, record.session, t, t("phone.msg.accessRemoved")));
+    if (view.kind === "question") trackComputerPrompt(record.message);
   }
 }
 
@@ -232,12 +235,14 @@ function syncSession(id: string, immediate = false): void {
   if (s) settleLocalInput(s);
   const over = !s || s.agentState !== "waiting" || agentGone(s);
   if (over) clearOperations(id);
+  if (s?.phoneAccess && agentGone(s)) closeAttention(id);
   // 先看權限：關閉後連結束文字都不能帶出還沒送達的內容。
   if (!s?.phoneAccess) {
     withdrawSession(id);
     return;
   }
-  if (over) {
+  // 「對話」終端能從手機回答的提問另有自己的訊息。
+  if (over || asksInChat(id, s.pendingPrompt?.text)) {
     if (record) closePrompt(id, record);
     return;
   }
@@ -305,6 +310,7 @@ export function refreshPhonePrompt(id: string, immediate = false): void {
 }
 
 function syncAll(force = false): void {
+  syncChats();
   const { sessions } = useSessionStore.getState();
   const alive = new Map(sessions.map((s) => [s.id, s]));
   for (const id of operationSessions()) {
@@ -386,9 +392,24 @@ function completeOperation(id: string, operation: HookOperation): void {
   refreshPhonePrompt(id);
 }
 
+function closeAttention(id: string, withdrawing = false): void {
+  const messages = attention.get(id);
+  if (!messages) return;
+  attention.delete(id);
+  for (const message of messages) {
+    trackClosingQuestion(message);
+    if (!withdrawing) outbox.close(message, (body) => `${body}\n\n${t("phone.msg.handled")}`);
+  }
+}
+
 function handleAlert(sess: Session, kind: NotifyKind, text: string | undefined): void {
   const s = findSession(sess.id);
   if (!s?.phoneAccess) return;
+  if (kind === "done" || kind === "error" || kind === "interrupted") {
+    closeAttention(s.id);
+    if (skipsEndNotice(s.id)) return;
+  }
+  if (kind === "question" && asksInChat(s.id, text)) return;
   // 非同步提問不會讓 session 進入 waiting，也走這裡；只有它要附上內容。
   const question = kind === "question" ? text : undefined;
   const { seq } = stateBookOf(s.id);
@@ -396,9 +417,16 @@ function handleAlert(sess: Session, kind: NotifyKind, text: string | undefined):
   const at = Date.now();
   if (last?.kind === kind && last.text === question && last.seq === seq && at - last.at < EVENT_REPEAT_MS) return;
   lastEvents.set(s.id, { kind, text: question, seq, at });
-  outbox.open(s.id, "event", question
-    ? promptMessage(kind, question, s, t, t("phone.msg.answerOnComputer"))
-    : eventMessage(kind, s, t));
+  if (kind === "question") {
+    const body = promptMessage(kind, question ?? "", s, t, t("phone.msg.answerOnComputer"));
+    const message = outbox.open(s.id, "question", body, [], body, t("phone.msg.accessRemoved"));
+    const messages = attention.get(s.id) ?? new Set<OutMessage>();
+    messages.add(message);
+    attention.set(s.id, messages);
+    trackComputerPrompt(message);
+  } else {
+    outbox.open(s.id, "event", eventMessage(kind, s, t));
+  }
 }
 
 /** 檢查到發起寫入都是同步的；只有「是否真的寫入」要等結果。回傳要顯示在手機上的文字。 */
@@ -412,7 +440,7 @@ async function handlePress(update: Extract<TelegramUpdate, { kind: "callback" }>
     const live = findSession(id);
     return live && readPrompt(live)?.identity;
   };
-  const refusal = refusePress({
+  const refusal = chatBlocked(session) ? "access" : refusePress({
     offer, session, action: press.action, messageId: update.messageId,
     offerMessageId: record?.message?.messageId,
     operatorConfirmed: statusNow().operatorConfirmed,
@@ -444,11 +472,7 @@ async function handlePress(update: Extract<TelegramUpdate, { kind: "callback" }>
   if (prompts.get(session.id) === record) prompts.delete(session.id);
   finishMessage(record, outcome);
   if (!ok) return outcome;
-  // 稽核紀錄不含指令內容，也不發桌面通知。
-  useNotificationsStore.getState().push({
-    kind: "phone", sessionId: session.id, sessionTitle: session.title,
-    text: t(approve ? "phone.audit.approved" : "phone.audit.rejected", { title: session.title }),
-  });
+  audit(session, approve ? "approved" : "rejected");
   return outcome;
 }
 
@@ -456,15 +480,16 @@ function handleUpdate(update: TelegramUpdate): void {
   const peer = statusNow().paired;
   if (!peer) return;
   if (update.kind === "callback") {
-    void handlePress(update).catch((e) => {
+    void (async () => pressChat(update) ?? t(await handlePress(update)))().catch((e) => {
       console.error("[helm] phone action failed:", e);
-      return "phone.msg.stale" as const;
-    }).then((text) => telegramAnswer(peer.id, update.callbackId, t(text))).catch(() => {});
+      return t("phone.msg.stale");
+    }).then((text) => telegramAnswer(peer.id, update.callbackId, text)).catch(() => {});
     return;
   }
-  const reply = textReply(update.text, update.sentAt, Date.now());
-  if (!reply) return;
-  const text = reply === "commands" ? t("phone.msg.commands") : statusMessage(
+  const parsed = parseText(update.text);
+  if (parsed.kind !== "status" && handleChatText(update, parsed)) return;
+  if (isStale(update.sentAt, Date.now())) return;
+  const text = parsed.kind !== "status" ? t("phone.msg.commands") : statusMessage(
     useSessionStore.getState().sessions.filter((s) => s.phoneAccess)
       .map((s) => ({ title: s.title, state: t(stateLabelKey(s)) })), t);
   telegramSend(peer.id, text).catch(() => {});
@@ -475,7 +500,9 @@ export function startPhoneBridge(): void {
   if (started) return;
   started = true;
   startCtlRuntime();
+  startChatBridge();
   onCtlRuntimeChange(() => syncAll());
+  useAcpAutoApprove.subscribe(() => syncAll(true));
   onAlert(handleAlert);
   onPromptScreenWritten((id, data) => {
     try {
@@ -490,8 +517,10 @@ export function startPhoneBridge(): void {
       // 換了聊天對象：舊的 message ID 與代碼都不能沿用，權限已由 status.ts 在發布狀態前撤銷。
       for (const record of prompts.values()) clearTimeout(record.timer);
       prompts.clear();
+      attention.clear();
       offers.clear();
       seen.clear();
+      resetChats();
       outbox.reset();
       if (justPaired(previous, status)) outbox.open("", "event", t("phone.msg.connected"));
     }
