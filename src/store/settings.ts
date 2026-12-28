@@ -282,7 +282,10 @@ function initialSoundVolume(): number {
 }
 
 function initialBackgroundDim(): number {
-  const v = Number(localStorage.getItem(KEYS.backgroundDim));
+  const raw = localStorage.getItem(KEYS.backgroundDim);
+  // 0 是有效值，而 Number(null) 也是 0，要先分出「沒設定過」。
+  if (raw === null) return DEFAULT_BACKGROUND_DIM;
+  const v = Number(raw);
   return Number.isFinite(v) && v >= 0 && v <= 100 ? v : DEFAULT_BACKGROUND_DIM;
 }
 
