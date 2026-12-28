@@ -13,6 +13,14 @@ from playwright.sync_api import expect, sync_playwright
 from test_ctl import CTL, PTY
 from test_notification_actions import NOTIFY
 
+BACKGROUND = """
+export async function readImageDataUrl(path) {
+  if (path.includes("missing")) throw new Error("not found");
+  return "data:image/svg+xml," + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="40" height="80" fill="teal"/><rect x="40" width="40" height="80" fill="purple"/></svg>');
+}
+"""
+
 ACP = """
 const processes = new Map();
 window.__acpWrites = [];
@@ -98,7 +106,7 @@ def main():
 
         for pattern, source in [
             ("**/src/ipc/pty.ts", PTY), ("**/src/ipc/ctl.ts", CTL), ("**/src/ipc/acp.ts", ACP),
-            ("**/src/ipc/notify.ts", NOTIFY), ("**/@tauri-apps_api_path.js*", PATH),
+            ("**/src/ipc/notify.ts", NOTIFY), ("**/src/ipc/background.ts", BACKGROUND), ("**/@tauri-apps_api_path.js*", PATH),
         ]:
             mock(pattern, source)
         boot(page)
@@ -242,6 +250,37 @@ def main():
         expect(dialog).to_be_visible()
         dialog.press("Escape")
         expect(dialog).to_have_count(0)
+
+        # ── 背景圖：ACP 窗格與終端機一樣透出圖 ──
+        def set_background(path):
+            page.evaluate("""async (path) => (await import('/src/store/settings.ts'))
+              .useSettingsStore.getState().setBackgroundImage(path)""", path)
+
+        def alphas():
+            return page.evaluate("""() => {
+              const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+              return ['.acp-pane', '.acp-composer', '.acp-drawer', '.acp-header'].map((selector) => {
+                const element = document.querySelector('.pane[data-active=true] ' + selector);
+                ctx.clearRect(0, 0, 1, 1);
+                ctx.fillStyle = getComputedStyle(element).backgroundColor;
+                ctx.fillRect(0, 0, 1, 1);
+                return Math.round(ctx.getImageData(0, 0, 1, 1).data[3] / 2.55);
+              });
+            }""")
+
+        prompt.focus()
+        page.keyboard.press("Control+a")
+        page.keyboard.press("d")
+        expect(pane.locator(".acp-drawer")).to_be_visible()
+        r.eq("without a background image the ACP pane is opaque", alphas(), [100, 100, 100, 100])
+        set_background("/bg.svg")
+        expect(page.locator('.app[data-bg-image="true"]')).to_have_count(1)
+        r.eq("the background image shows through the ACP pane, composer, drawer and header",
+             alphas(), [0, 0, 0, 68])
+        set_background("/missing.png")
+        expect(page.locator('.app[data-bg-image="true"]')).to_have_count(0)
+        r.eq("an unreadable background image leaves the ACP pane opaque", alphas(), [100, 100, 100, 100])
+        set_background("")
 
         # ── 不是 ACP 時停用 ──
         page.locator(f'.session-item[data-session-id="{shell_id}"]').click()
