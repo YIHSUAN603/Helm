@@ -3,7 +3,7 @@
 import type { NotifyKind } from "../store/notificationCenter.ts";
 
 /** 會發音效的事件類型（script 是稽核帳本，不發音效）。 */
-export type SoundKind = Exclude<NotifyKind, "script">;
+export type SoundKind = Exclude<NotifyKind, "script" | "phone">;
 
 export const SOUND_KINDS: readonly SoundKind[] = [
   "approval",

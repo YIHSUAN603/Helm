@@ -494,3 +494,34 @@
 .settings-sound-row select {
   flex: 0 0 160px;
 }
+
+/* 手機分頁 */
+.phone-token-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.phone-token-form ol {
+  padding-inline-start: 18px;
+}
+
+.phone-token-form input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--app-bg);
+  color: var(--fg);
+}
+
+.phone-settings .settings-snippet {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.phone-settings button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}

@@ -40,6 +40,7 @@ import {
 } from "./transcript";
 import { pushSessionNotice, type SessionNotice } from "./notices";
 import { resolveToolPaths, SubagentTracker, subagentTitle, withSubagentTools, type SubagentTree } from "./subagents";
+import { acpOffer, type AcpOffer } from "../phone/acpOffer";
 import type { WaitingTool } from "./workers";
 import type {
   AgentAuthMethod, ConfigOption, ContentBlock, PermissionOption, PermissionOutcome, PermissionRequest, PromptSuggestion, SessionUpdate,
@@ -60,9 +61,14 @@ interface PermissionView {
   title: string;
   summary: string;
   details: string;
+  /** details 就是請求本身帶來的完整 rawInput：沒有缺少、清掉字元或截斷。 */
+  complete: boolean;
   locations: readonly string[];
   options: readonly PermissionOption[];
 }
+
+/** 一則提示自己的回合；排隊的提示要到真正送出才會 started。exited：轉接器結束或窗格關閉。 */
+export type AcpTurnEvent = { type: "started" } | { type: "ended"; outcome: "done" | "cancelled" | "error" | "exited" };
 
 /** 一則要送給 agent 的訊息（輸入框整理好的內容）。 */
 export interface AcpPromptPayload {
@@ -79,6 +85,8 @@ export interface AcpPromptPayload {
   restore?: { files: readonly AcpFileLink[]; shellRuns: readonly ShellRun[] };
   /** 貼上的圖片；送在所有其他區塊之後。 */
   images?: readonly AcpImage[];
+  /** 追蹤這則提示自己的回合（手機對話用）；排隊期間也用它辨認是哪一則。 */
+  onTurn?: (event: AcpTurnEvent) => void;
 }
 
 /**
@@ -138,6 +146,9 @@ interface PendingPermission {
   rpcId: PermissionContext["id"];
   sessionId: string;
   tool: WaitingTool;
+  rawInput: unknown;
+  /** 手機能不能回答，以及能選哪些選項。 */
+  offer: AcpOffer;
   view: PermissionView;
   finish: (outcome: PermissionOutcome) => void;
 }
@@ -205,6 +216,7 @@ const STARTUP_TIMEOUT_MS = 30_000;
 const REGISTRY_STARTUP_TIMEOUT_MS = 120_000;
 const AUTHENTICATION_TIMEOUT_MS = 5 * 60_000;
 const MAX_PENDING_PERMISSIONS = 64;
+const PERMISSION_DETAILS_MAX = 16_000;
 
 export function getAcpView(id: string): AcpViewState {
   return controllers.get(id)?.view ?? blank;
@@ -408,6 +420,8 @@ function requestPermission(
   { id, signal }: PermissionContext,
 ): Promise<PermissionOutcome> {
   const { subagents } = controller;
+  // 子 agent 的紀錄補上的 rawInput 可能是舊的，只有請求自己帶的才算完整內容。
+  const ownInput = request.toolCall.rawInput;
   const from = subagentLabel(controller, request.sessionId);
   // 主 session 在回合外的請求只有在有子 agent 時才收：背景子 agent 回報後，它會在回合外接著處理。
   const accepted = from !== undefined ||
@@ -415,9 +429,10 @@ function requestPermission(
   if (signal.aborted || controller.view.phase !== "ready" || !accepted || controller.permissions.length >= MAX_PENDING_PERMISSIONS) {
     return Promise.resolve(CANCELLED);
   }
+  const known = from !== undefined ? subagents.tool(request.sessionId, request.toolCall.toolCallId)
+    : findTool(controller.view.transcript, request.toolCall.toolCallId);
   if (from !== undefined) {
     // 請求可以只帶 toolCallId，其餘內容在這個子 agent 自己的紀錄裡；路徑以它的工作目錄為準。
-    const known = subagents.tool(request.sessionId, request.toolCall.toolCallId);
     const toolCall = resolveToolPaths({ ...known, ...request.toolCall }, subagents.cwd(request.sessionId, controller.view.cwd));
     request = { ...request, toolCall };
   }
@@ -425,13 +440,17 @@ function requestPermission(
   beatAcp(controller);
   const title = cleanAcpText(request.toolCall.title ?? "") || request.toolCall.toolCallId;
   const rawInput = request.toolCall.rawInput;
-  const input = cleanAcpText(typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput) ?? "");
+  const source = typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput) ?? "";
+  const input = cleanAcpText(source);
+  const complete = ownInput !== undefined && ownInput !== null && input === source && input.length <= PERMISSION_DETAILS_MAX;
   const locations = (request.toolCall.locations ?? []).slice(0, 16).map(({ path, line }) =>
     truncateDisplayText(cleanAcpText(line === undefined ? path : `${path}:${line}`), 1_000),
   );
   const summary = truncateDisplayText([title, from, input || locations[0]].filter(Boolean).join("\n"), 480);
   // 自動核准：只選轉接器給的 allow_once；沒有就照常顯示審批。每次通過都記進通知中心（不發桌面通知）。
-  const autoOption = isAcpAutoApprove(controller.id) ? pickAutoApproveOption(request.options) : undefined;
+  // 手機「對話」開啟時一律不自動核准：手機送來的需求不能免審批執行。
+  const phoneChat = useSessionStore.getState().sessions.some((s) => s.id === controller.id && s.phoneAccess === "chat");
+  const autoOption = isAcpAutoApprove(controller.id) && !phoneChat ? pickAutoApproveOption(request.options) : undefined;
   if (autoOption) {
     const session = useSessionStore.getState().sessions.find((item) => item.id === controller.id);
     useNotificationsStore.getState().push({
@@ -449,7 +468,9 @@ function requestPermission(
       rpcId: id,
       sessionId: request.sessionId,
       tool: request.toolCall,
-      view: { toolCallId: request.toolCall.toolCallId, ...(from && { childId: request.sessionId, from }), title, summary, details: truncateDisplayText(input, 16_000), locations, options: request.options },
+      rawInput: ownInput,
+      offer: acpOffer({ tool: request.toolCall, known, complete, options: request.options }),
+      view: { toolCallId: request.toolCall.toolCallId, ...(from && { childId: request.sessionId, from }), title, summary, details: truncateDisplayText(input, PERMISSION_DETAILS_MAX), complete, locations, options: request.options },
       finish(outcome) {
         signal.removeEventListener("abort", abort);
         const wasFirst = controller.permissions[0] === pending;
@@ -951,6 +972,7 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   context?: readonly ContentBlock[];
   labels?: readonly string[];
   images?: readonly AcpImage[];
+  onTurn?: (event: AcpTurnEvent) => void;
 }): AcpSendResult {
   const controller = controllers.get(id);
   if (controller?.view.phase === "exited") return { ok: false, reason: "exited" };
@@ -985,6 +1007,15 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   store.setGoal(id, cleanAcpText(summary), Date.now());
   controller.cancelRequested = false;
   const turnStartedAt = Date.now();
+  // 追蹤者的錯誤不能影響回合收尾。
+  const report = (event: AcpTurnEvent) => {
+    try {
+      options?.onTurn?.(event);
+    } catch (error) {
+      console.error("[helm] ACP turn listener failed:", error);
+    }
+  };
+  report({ type: "started" });
   publish(controller, { lastTurnStats: undefined });
   syncTurn(controller, { type: "prompt-sent" });
   // 回合結束就放掉原文；只清自己這一輪的值。
@@ -993,7 +1024,10 @@ export function sendAcpPrompt(id: string, text: string, options?: {
   };
   void controller.client.prompt(controller.sessionId, blocks).then((result) => {
     release();
-    if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
+    if (controller.view.phase !== "ready" || controllers.get(id) !== controller) {
+      report({ type: "ended", outcome: "exited" });
+      return;
+    }
     if (result.outputTokens !== undefined) {
       publish(controller, { lastTurnStats: { outputTokens: result.outputTokens, durationMs: Date.now() - turnStartedAt } });
     }
@@ -1010,16 +1044,25 @@ export function sendAcpPrompt(id: string, text: string, options?: {
       publish(controller, { restore: { text: sent.text, files: sent.files } });
     }
     if (controller.turn.errorMessage) notice(controller, { key: "acp.turnError", detail: controller.turn.errorMessage });
+    // 要在放行排隊的下一則之前：這時對話紀錄的結尾還是這一輪。
+    report({
+      type: "ended",
+      outcome: controller.cancelRequested || result.stopReason === "cancelled" ? "cancelled" : result.stopReason === "end_turn" ? "done" : "error",
+    });
     settleQueue(controller, { type: "finished", stopReason: result.stopReason });
   }, (error) => {
     release();
-    if (controller.view.phase !== "ready" || controllers.get(id) !== controller) return;
+    if (controller.view.phase !== "ready" || controllers.get(id) !== controller) {
+      report({ type: "ended", outcome: "exited" });
+      return;
+    }
     finishRootPermissions(controller);
     controller.elicitations.endTurn();
     persistConversation(controller);
     const message = truncateDisplayText(cleanAcpText(String(error)), 1_000);
     syncTurn(controller, { type: "prompt-failed", message });
     notice(controller, { key: "acp.turnError", detail: message });
+    report({ type: "ended", outcome: "error" });
     settleQueue(controller, { type: "failed" });
   });
   return { ok: true };
@@ -1176,7 +1219,7 @@ function flushQueue(controller: Controller, force = false): void {
     return;
   }
   const result = sendAcpPrompt(controller.id, queued.text, {
-    files: queued.files, context: queued.context, labels: queued.labels, images: queued.images,
+    files: queued.files, context: queued.context, labels: queued.labels, images: queued.images, onTurn: queued.onTurn,
   });
   if (controller.view.queued !== queued) return;
   if (result.ok) publish(controller, { queued: undefined });
@@ -1334,10 +1377,12 @@ export function selectAcpPermission(id: string, permission: PermissionView, opti
   return true;
 }
 
-export function respondAcpPermission(id: string, action: "approve" | "reject"): boolean {
+/** `promptId`：只回答這一個請求；目前等待的已經換了就不送出。`optionId`：只選這個選項。 */
+export function respondAcpPermission(id: string, action: "approve" | "reject", promptId?: string, optionId?: string): boolean {
+  if (promptId !== undefined && controllers.get(id)?.permissions[0]?.promptId !== promptId) return false;
   const permission = controllers.get(id)?.view.permission;
   const kind = action === "approve" ? "allow_once" : "reject_once";
-  const option = permission?.options.find((item) => item.kind === kind);
+  const option = permission?.options.find((item) => item.kind === kind && (optionId === undefined || item.optionId === optionId));
   return !!permission && !!option && selectAcpPermission(id, permission, option.optionId);
 }
 
@@ -1355,6 +1400,14 @@ export function acpPermissionButtons(id: string) {
     body: pending.view.summary,
     buttons: labels.length ? { promptId: pending.promptId, labels } : undefined,
   };
+}
+
+/** 手機審批用：目前等待的請求與它未經截短的輸入。 */
+export function acpPermissionRequest(id: string) {
+  const pending = controllers.get(id)?.permissions[0];
+  if (!pending) return undefined;
+  const { title, from, complete } = pending.view;
+  return { promptId: pending.promptId, title, from, complete, rawInput: pending.rawInput, offer: pending.offer };
 }
 
 export function chooseAcpPermission({ sessionId, promptId, index }: PromptSelection): boolean {

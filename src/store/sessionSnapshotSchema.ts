@@ -46,6 +46,14 @@ export const SNAPSHOT_VERSION = 1;
 /** 樹的深度上限：手改壞（或惡意）的檔案不該讓遞迴驗證炸掉整個啟動流程。 */
 const MAX_NODE_DEPTH = 64;
 
+/** 手機可對這個 session 做什麼；沒有值就是關閉（docs/mobile-chat-design.md §1.2）。 */
+export type PhoneAccess = "notify" | "operate" | "chat";
+
+/** 重啟後一律降為只通知；未知的值視為關閉。 */
+function restoredPhoneAccess(value: unknown): "notify" | undefined {
+  return value === "notify" || value === "operate" || value === "chat" ? "notify" : undefined;
+}
+
 /** 對映 sessions.ts 的 SessionStatus。刻意不 import，讓本模組零 store 相依；
  *  真的走鐘時 sessionSnapshot.ts 的組裝處會被 tsc 擋下來。 */
 export type SnapshotSessionStatus = "idle" | "busy" | "exited";
@@ -97,6 +105,11 @@ export interface SnapshotSession {
   /** 側欄釘選：固定排在所屬 workspace 的最上面（分割群組任一成員釘選即整塊釘選）。 */
   pinned?: boolean;
   /**
+   * 手機通知。型別上只有 "notify"："operate" 寫入與讀取時都降級，所以改
+   * sessions.json 拿不到操作權限，重啟後也要由使用者重新開啟。
+   */
+  phoneAccess?: "notify";
+  /**
    * ACP 窗格底部終端機抽屜的開關與高度（只有 kind = "acp" 才有）。選填、不 bump
    * version。只記這兩項、不記 scrollback：還原時抽屜原本是開的就開一條全新的 shell。
    */
@@ -126,6 +139,8 @@ export interface SessionSnapshot {
   version: number;
   savedAt: number;
   appVersion?: string;
+  /** 所有手機通知共用同一個 Telegram 配對對象。沒有授權時不記錄帳號。 */
+  phoneAccessOwnerId?: number;
   activeId: string | null;
   sessions: SnapshotSession[];
   /** 分割群組，陣列且不含 node id / group id（見 SnapshotNode）。 */
@@ -168,6 +183,7 @@ export interface ProjectableSession {
   note?: string;
   briefPinned?: boolean;
   pinned?: boolean;
+  phoneAccess?: PhoneAccess;
   acpDrawer?: AcpDrawerState;
   /** 這個 pane 是還原出來的 —— 決定 lastLaunchCommand 取 carried 還是現值。 */
   restored?: boolean;
@@ -175,6 +191,7 @@ export interface ProjectableSession {
 
 export interface ProjectSnapshotInput {
   sessions: readonly ProjectableSession[];
+  pairedUserId?: number;
   /** layout store 的 trees；node id 會在投影時剝掉。 */
   trees: Readonly<Record<string, LayoutNode>>;
   activeId: string | null;
@@ -251,6 +268,8 @@ export function projectSession(s: ProjectableSession, carried?: string): Snapsho
   if (s.note) out.note = s.note;
   if (s.briefPinned) out.briefPinned = true;
   if (s.pinned) out.pinned = true;
+  const savedAccess = restoredPhoneAccess(s.phoneAccess);
+  if (savedAccess) out.phoneAccess = savedAccess;
   if (s.kind === "acp" && s.acpDrawer) out.acpDrawer = { open: s.acpDrawer.open, height: s.acpDrawer.height };
   // restored 刻意不寫進快照：那會讓資料格式等於宣告「還原＝行程已死」，
   // 未來由 daemon 接回活著的 PTY 時就得改格式。
@@ -260,7 +279,7 @@ export function projectSession(s: ProjectableSession, carried?: string): Snapsho
 /**
  * 執行期 session → 封存紀錄。沿用 projectSession，所以 lastLaunchCommand 的
  * carried 規則與快照完全一致（還原出來的 session 不會把合成的接續指令當成原始
- * 啟動指令封存起來）。釘選、agentRunning 與抽屜狀態不留：接續後回到 workspace
+ * 啟動指令封存起來）。釘選、手機權限、agentRunning 與抽屜狀態不留：接續後回到 workspace
  * 最後面、以新的 PTY 重新開始，這些都不再成立。
  */
 export function toArchivedSession(
@@ -268,7 +287,7 @@ export function toArchivedSession(
   carried: string | undefined,
   archivedAt: number,
 ): SnapshotArchivedSession {
-  const { pinned: _pinned, agentRunning: _running, acpDrawer: _drawer, ...rest } = projectSession(s, carried);
+  const { pinned: _pinned, phoneAccess: _phone, agentRunning: _running, acpDrawer: _drawer, ...rest } = projectSession(s, carried);
   return { ...rest, status: "idle", archivedAt };
 }
 
@@ -288,6 +307,20 @@ export function capArchived(list: readonly SnapshotArchivedSession[]): SnapshotA
   return sorted.length > ARCHIVE_CAP ? sorted.slice(0, ARCHIVE_CAP) : sorted;
 }
 
+function isUserId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** 只處理剛投影或驗證過的新物件。舊檔缺少擁有者時，保留 pane、移除授權。 */
+function bindPhoneAccess(snap: SessionSnapshot, ownerId: unknown): void {
+  if (!snap.sessions.some((s) => s.phoneAccess)) return;
+  if (isUserId(ownerId)) {
+    snap.phoneAccessOwnerId = ownerId;
+  } else {
+    for (const s of snap.sessions) delete s.phoneAccess;
+  }
+}
+
 /**
  * 執行期狀態 → 快照。逐欄挑選（而非 spread）就是那條「丟棄非持久化欄位」的
  * 界線：新增執行期欄位時預設不會被帶進檔案裡。
@@ -304,6 +337,7 @@ export function projectSnapshot(input: ProjectSnapshotInput): SessionSnapshot {
     sidebarHidden: input.sidebarHidden ?? false,
     zoomedId: input.zoomedId ?? null,
   };
+  bindPhoneAccess(snap, input.pairedUserId);
   if (input.appVersion !== undefined) snap.appVersion = input.appVersion;
   if (input.archived && input.archived.length > 0) snap.archived = [...input.archived];
   if (input.spawnedBy?.size) {
@@ -376,6 +410,7 @@ function normalizeSession(item: unknown): SnapshotSession | null {
     note,
     briefPinned,
     pinned,
+    phoneAccess,
     acpDrawer,
     worktreeBranch,
   } = item as Record<string, unknown>;
@@ -428,6 +463,8 @@ function normalizeSession(item: unknown): SnapshotSession | null {
   if (typeof worktreeBranch === "string" && worktreeBranch !== "") out.worktreeBranch = worktreeBranch;
   if (briefPinned === true) out.briefPinned = true;
   if (pinned === true) out.pinned = true;
+  const cleanAccess = restoredPhoneAccess(phoneAccess);
+  if (cleanAccess) out.phoneAccess = cleanAccess;
   const cleanDrawer = kind === "acp" ? normalizeDrawerState(acpDrawer) : undefined;
   if (cleanDrawer) out.acpDrawer = cleanDrawer;
   return out;
@@ -447,8 +484,8 @@ function normalizeArchivedList(raw: unknown, liveIds: ReadonlySet<string>): Snap
     const { archivedAt } = item as Record<string, unknown>;
     if (typeof archivedAt !== "number" || !Number.isFinite(archivedAt)) continue;
     seen.add(base.id);
-    // 封存項目不帶釘選、agentRunning 與抽屜狀態（見 toArchivedSession）。
-    const { pinned: _pinned, agentRunning: _running, acpDrawer: _drawer, ...rest } = base;
+    // 封存項目不帶釘選、手機權限、agentRunning 與抽屜狀態（見 toArchivedSession）。
+    const { pinned: _pinned, phoneAccess: _phone, agentRunning: _running, acpDrawer: _drawer, ...rest } = base;
     out.push({ ...rest, archivedAt });
   }
   return capArchived(out);
@@ -482,6 +519,7 @@ export function normalizeSnapshot(raw: unknown): SessionSnapshot | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const {
     version, savedAt, appVersion, activeId, sessions, groups, emptyWorkspaceId, sidebarHidden, zoomedId, archived, spawnedBy,
+    phoneAccessOwnerId,
   } = raw as Record<string, unknown>;
   if (version !== SNAPSHOT_VERSION) return null;
   if (!Array.isArray(sessions)) return null;
@@ -510,6 +548,7 @@ export function normalizeSnapshot(raw: unknown): SessionSnapshot | null {
     sessions: outSessions,
     groups: outGroups,
   };
+  bindPhoneAccess(snap, phoneAccessOwnerId);
   if (emptyWorkspaceId === null || (typeof emptyWorkspaceId === "string" && emptyWorkspaceId !== "")) {
     snap.emptyWorkspaceId = emptyWorkspaceId;
   }
@@ -558,6 +597,7 @@ export interface ReconciledSnapshot {
 export function reconcileSnapshot(
   snap: SessionSnapshot,
   knownWorkspaceIds: readonly string[],
+  pairedUserId?: number,
 ): ReconciledSnapshot {
   const repairs: string[] = [];
   const known = new Set(knownWorkspaceIds);
@@ -565,6 +605,8 @@ export function reconcileSnapshot(
   const fallbackWorkspaceId = knownWorkspaceIds[0] ?? DEFAULT_WORKSPACE_ID;
 
   // (1) session 本身
+  // 配對檔可能已換人，但 sessions.json 還沒寫回。兩邊的帳號相符才能還原通知。
+  const sameOwner = isUserId(pairedUserId) && pairedUserId === snap.phoneAccessOwnerId;
   const sessions: SnapshotSession[] = [];
   const seen = new Set<string>();
   for (const s of snap.sessions) {
@@ -574,6 +616,7 @@ export function reconcileSnapshot(
     }
     seen.add(s.id);
     const next: SnapshotSession = { ...s };
+    if (!sameOwner || next.phoneAccess !== "notify") delete next.phoneAccess;
     if (!known.has(next.workspaceId)) {
       repairs.push(
         `session ${s.id}: workspace ${s.workspaceId} is gone -> ${fallbackWorkspaceId}`,
@@ -730,6 +773,7 @@ export function snapshotFieldsEqual(a: ProjectableSession, b: ProjectableSession
     a.worktreeBranch === b.worktreeBranch &&
     Boolean(a.briefPinned) === Boolean(b.briefPinned) &&
     Boolean(a.pinned) === Boolean(b.pinned) &&
+    Boolean(a.phoneAccess) === Boolean(b.phoneAccess) &&
     sameDrawerState(a.acpDrawer, b.acpDrawer) &&
     sameStringArray(a.agentSessionIds, b.agentSessionIds)
   );

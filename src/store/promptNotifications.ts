@@ -1,5 +1,5 @@
 import type { AgentProfile } from "../agents/types";
-import { approvalDetailsFor, derivePromptMenu } from "../agents/engine.ts";
+import { approvalDetailsFor, deriveApprovalDetails, derivePromptMenu, deriveState } from "../agents/engine.ts";
 
 export interface PromptButtons {
   promptId: string;
@@ -35,6 +35,20 @@ export function invalidatePromptButtons(sessionId: string): void {
   pending.delete(sessionId);
 }
 
+type WriteListener = (sessionId: string, data: string) => void;
+const writeListeners = new Set<WriteListener>();
+
+/** 訂閱每一次寫入 PTY（鍵盤、桌面通知、拖放、helm-ctl 與 xterm 的自動回覆）。 */
+export function onPromptScreenWritten(listener: WriteListener): void {
+  writeListeners.add(listener);
+}
+
+/** ptyWrite 在寫入前同步呼叫：畫面上的選項可能就要被回答，先前提供的按鈕都不能再用。 */
+export function promptScreenWritten(sessionId: string, data: string): void {
+  invalidatePromptButtons(sessionId);
+  for (const listener of writeListeners) listener(sessionId, data);
+}
+
 export function readApprovalDetails(
   sessionId: string,
   profile: AgentProfile,
@@ -42,6 +56,17 @@ export function readApprovalDetails(
 ): string | undefined {
   const screen = sources.get(sessionId)?.();
   return screen && approvalDetailsFor(profile, screen.text, fallback);
+}
+
+/** 目前畫面的文字；沒有終端機或 xterm 還在處理輸出時為 undefined。 */
+export function readPromptScreen(sessionId: string): string | undefined {
+  return sources.get(sessionId)?.()?.text;
+}
+
+/** 這個提示殘留在畫面上時，下一次掃描會得到的文字（回答後用來擋掉殘影）。 */
+export function readScannedPrompt(sessionId: string, profile: AgentProfile): string | undefined {
+  const text = readPromptScreen(sessionId);
+  return text === undefined ? undefined : deriveApprovalDetails(profile, text) ?? deriveState(profile, text).prompt;
 }
 
 export function promptButtons(

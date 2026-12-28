@@ -10,6 +10,7 @@ import { isUnlocked } from "../../companion/progress";
 import { CompanionSection } from "./CompanionSection";
 import { SoundSection } from "./SoundSection";
 import { ScriptControlSection } from "./ScriptControlSection";
+import { PhoneSection } from "./PhoneSection";
 import {
   useThemeStore,
   THEME_NAMES,
@@ -47,12 +48,13 @@ import "./SettingsDialog.css";
 import "./Appearance.css";
 import { TerminalDiagnostics } from "./TerminalDiagnostics";
 
-type SettingsTab = "general" | "appearance" | "integrations" | "companion" | "about";
+type SettingsTab = "general" | "appearance" | "integrations" | "phone" | "companion" | "about";
 
 const SETTINGS_TABS: { id: SettingsTab; labelKey: string }[] = [
   { id: "general", labelKey: "settings.tabGeneral" },
   { id: "appearance", labelKey: "settings.tabAppearance" },
   { id: "integrations", labelKey: "settings.tabIntegrations" },
+  { id: "phone", labelKey: "settings.tabPhone" },
   // 彩蛋：解鎖前不渲染這個分頁（見 visibleTabs）。
   { id: "companion", labelKey: "settings.tabCompanion" },
   { id: "about", labelKey: "settings.tabAbout" },
@@ -464,6 +466,8 @@ function SettingsDialogInner() {
           aria-labelledby={`settings-tab-${tab}`}
           tabIndex={0}
         >
+          {tab === "phone" && <PhoneSection />}
+
           {tab === "general" && (
             <>
               <div className="settings-group">

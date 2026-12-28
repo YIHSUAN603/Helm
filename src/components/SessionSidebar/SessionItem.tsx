@@ -24,6 +24,8 @@ import { focusActiveTerminal, focusRegion } from "../../focus/focusUtils";
 import { chooseWorkspaceFolder } from "../../commands/workspaceFolder";
 import { useT } from "../../i18n";
 import { AgentMark } from "../AgentMark/AgentMark";
+import { PhoneIcon } from "../PhoneAccess/PhoneIcon";
+import "../PhoneAccess/PhoneAccess.css";
 import { useSidebarDragContext } from "./dragContext";
 import { SessionElapsed, StatusDot } from "./SessionElapsed";
 import { stateLabelKey } from "../../store/stateElapsed";
@@ -257,6 +259,13 @@ export const SessionItem = memo(function SessionItem({
         else if (!renaming) activateSession(s.id);
       }}
       onKeyDown={onKeyDown}
+      // 右鍵（或 ContextMenu 鍵）開啟手機權限；列上不再多一顆按鈕，窄側欄放不下。
+      onContextMenu={(e) => {
+        if (renaming || confirming) return; // 改名框保留原生右鍵選單
+        e.preventDefault();
+        e.currentTarget.focus();
+        useUiStore.getState().setPhoneAccessSessionId(s.id);
+      }}
     >
       {/* 狀態文字與完整標題都在 hover 摘要卡裡（SessionPeek）；
           這裡再掛原生 title 會跟卡片疊在一起。 */}
@@ -303,6 +312,8 @@ export const SessionItem = memo(function SessionItem({
            and the clipped part is the informative half) lives in the hover
            card, SessionPeek. */
         <>
+          {/* 放在標題左側：右側在 hover／focus 時會被遮罩淡出。 */}
+          {s.phoneAccess && <PhoneIcon access={s.phoneAccess} />}
           {/* 操作按鈕疊在這一塊上面，樣式以遮罩讓右側淡出，標題寬度不變。 */}
           <span className="session-label">
             {(isAcp || showAgent) && <AgentMark agentId={isAcp ? s.acpAgentId : s.activeAgentId} />}

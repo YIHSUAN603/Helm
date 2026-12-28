@@ -25,7 +25,8 @@ import {
   REVIEW_COMMAND_ID,
 } from "./prefix";
 import { activeIsAcp, toggleActiveAcpDrawer } from "./acpDrawer";
-import { useAcpAutoApprove } from "../store/acpAutoApprove";
+import { isAcpAutoApprove, useAcpAutoApprove } from "../store/acpAutoApprove";
+import { autoApproveBlock } from "../phone/access";
 import { exportAcpConversation } from "./acpExport";
 import { focusAcpSearch } from "../components/AcpView/AcpSearch";
 import { openTrafficViewer } from "../acp/traffic";
@@ -259,6 +260,14 @@ function staticCommands(): Command[] {
       run: () => useUiStore.getState().setWorktreeWorkspaceId(focusedWorkspaceId(useSessionStore.getState())),
     },
     {
+      id: "session:phone-access",
+      title: t("command.phoneAccess"),
+      category: t("category.session"),
+      keywords: "phone telegram mobile remote 手機 權限",
+      enabled: hasActive,
+      run: () => useUiStore.getState().setPhoneAccessSessionId(useSessionStore.getState().activeId),
+    },
+    {
       id: "session:next",
       title: t("command.nextSession"),
       category: t("category.session"),
@@ -303,7 +312,12 @@ function staticCommands(): Command[] {
       title: t("command.toggleAcpAutoApprove"),
       category: t("category.approval"),
       keywords: "acp auto approve allow once yolo 自動核准 免審批",
-      enabled: () => activeAcpId() !== null,
+      enabled: () => {
+        const id = activeAcpId();
+        // 已開啟時一律可關閉；「對話」中不可開啟。
+        return id !== null && (isAcpAutoApprove(id)
+          || !autoApproveBlock(useSessionStore.getState().sessions.find((s) => s.id === id)));
+      },
       run: () => {
         const id = activeAcpId();
         if (id) useAcpAutoApprove.getState().toggle(id);

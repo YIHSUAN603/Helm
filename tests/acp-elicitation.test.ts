@@ -76,11 +76,29 @@ check("tolerates invalid optional presentation fields and cleans displayed text"
   assert.equal(request.fields[0].default, undefined);
 });
 
+check("records when the shown text differs from what the agent sent", () => {
+  const altered = (params: unknown) => decodeElicitationRequest(params)?.altered;
+  assert.equal(altered(form({ f: { type: "string", title: "Name", enum: ["a", "b"] } })), undefined);
+  assert.equal(altered(form({ f: { type: "string", enum: ["sa\u202efe", "safe"] } })), true);
+  assert.equal(altered(form({ f: { type: "string", title: "\x1b[31mName" } })), true);
+  assert.equal(altered(form({ f: { type: "string", oneOf: [{ const: "x", title: "y".repeat(2001) }] } })), true);
+  assert.equal(altered({ ...form({}), message: "x\u200e" }), true);
+  assert.equal(altered(form({ f: { type: "string", oneOf: [{ const: "x", title: "Keep" }, { const: "x", title: "Delete" }] } })), true);
+  assert.equal(altered(form({ f: { type: "string", description: { text: "public" } } })), true);
+  assert.equal(altered(form({})), undefined, "does not carry over to the next request");
+});
+
 check("reads Codex async delivery, secret fields and request scope", () => {
   const request = decodeElicitationRequest(form(
     { q: { type: "string", _meta: { codex: { isSecret: true } } } }, {}, { _meta: { codex: { delivery: "async" } } }));
   assert.equal(request?.blocking, false);
   assert.ok(request?.mode === "form" && request.fields[0].type === "string" && request.fields[0].secret);
+  const secret = { _meta: { codex: { isSecret: true } } };
+  for (const field of [{ type: "integer", default: 1234 }, { type: "number" }, { type: "boolean" }, { type: "string", enum: ["a"] },
+    { type: "array", items: { type: "string", enum: ["a"] } }]) {
+    assert.equal(one({ ...field, ...secret })[0].secret, true, JSON.stringify(field));
+    assert.equal(one(field)[0].secret, undefined);
+  }
   const scoped = decodeElicitationRequest({ ...form({}), sessionId: null, requestId: 12 });
   assert.equal(scoped?.requestId, 12);
   assert.equal(scoped?.sessionId, undefined);
