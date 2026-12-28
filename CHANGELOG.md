@@ -4,6 +4,17 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.30.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.1) - 2026-12-29
+
+### Changed
+
+- `Ctrl+A g` now focuses the current terminal's row in the sidebar. Press `←` or `h` there to reach the Space list. `Ctrl+A ←` from the leftmost pane does the same.
+
+### Fixed
+
+- Background images now show through ACP panes, including the message box and terminal drawer.
+- Background dimming now starts at the intended 40% if you have never adjusted it. Existing backgrounds may look darker after updating; a value you set yourself, including 0%, is kept.
+
 ## [0.30.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.0) - 2026-12-28
 
 ### Added
