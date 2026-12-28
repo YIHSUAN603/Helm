@@ -40,7 +40,7 @@ import { readsApprovalDialog } from "../agents/engine";
 import { getProfile } from "../agents/registry";
 import { ptyWrite } from "../ipc/pty";
 import { sendPrefixLiteralToDrawer } from "./acpDrawer";
-import { focusActiveTerminal, focusRegion } from "../focus/focusUtils";
+import { focusActiveSessionRow, focusActiveTerminal } from "../focus/focusUtils";
 import { useUiStore } from "../store/ui";
 import {
   nextPaneCyclic,
@@ -196,7 +196,7 @@ export function renameActiveSession(): void {
   if (!active) return;
   const ui = useUiStore.getState();
   if (ui.sidebarHidden) ui.setSidebarHidden(false);
-  // Deliberately NOT focusSidebar(): its requestAnimationFrame(focusRegion)
+  // Deliberately NOT focusSidebar(): its requestAnimationFrame(focusActiveSessionRow)
   // fires after React mounts the rename input, moves focus to the row, and the
   // input's onBlur commits and closes the rename in the same frame. The
   // input's own autoFocus is what should win here.
@@ -486,14 +486,14 @@ function activeGroupTree(): LayoutNode | null {
   return groupTreeOf(useLayoutStore.getState().trees, activeId);
 }
 
-/** Jump keyboard focus into the sidebar, unhiding it first when collapsed. */
+/** Jump keyboard focus to the active session's sidebar row, unhiding the sidebar first when collapsed. */
 export function focusSidebar(): void {
   const ui = useUiStore.getState();
   if (ui.sidebarHidden) {
     ui.setSidebarHidden(false);
-    requestAnimationFrame(() => focusRegion("sidebar"));
+    requestAnimationFrame(focusActiveSessionRow);
   } else {
-    focusRegion("sidebar");
+    focusActiveSessionRow();
   }
 }
 

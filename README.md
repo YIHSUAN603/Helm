@@ -112,8 +112,11 @@ below.
 The sidebar lists **Spaces** above the current Space's terminals, in the order
 you arrange them; agent status never moves a Space. Terminals waiting for input
 appear as rows directly beneath their Space. Select a waiting row to focus its
-terminal, or select a Space to switch to it and continue browsing the sidebar. `Ctrl+A g` focuses the Space list, where
+terminal, or select a Space to switch to it and continue browsing the sidebar. `Ctrl+A g` focuses
+the current terminal's row; when the Space list is shown, press `←` or `h` there to reach it. In both lists,
 `↑` / `↓` and `Home` / `End` move focus and `Enter` opens the focused item.
+If the current Space has no terminals, `Ctrl+A g` goes to the Space list, or to
+**+ Terminal** when that list is hidden.
 
 - Choose **New empty Space** from the **+** beside Spaces, then use **Open first
   terminal** when you're ready to start working.
