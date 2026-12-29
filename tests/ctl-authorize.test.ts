@@ -12,8 +12,8 @@ function check(name: string, cond: boolean) {
   console.log(`  ok - ${name}`);
 }
 
-const allOn = { ctlAllowControl: true, ctlAllowApproval: true };
-const allOff = { ctlAllowControl: false, ctlAllowApproval: false };
+const allOn = { ctlAllowControl: true, ctlAllowApproval: true, ctlAllowRead: true };
+const allOff = { ctlAllowControl: false, ctlAllowApproval: false, ctlAllowRead: false };
 const none: InfluenceMap = new Map();
 const agentTarget = { id: "T", agentId: "claude-code" };
 const shellTarget = { id: "T", agentId: null };
@@ -30,8 +30,8 @@ function code(
 }
 
 // 等級
-const reads: CtlCommand[] = ["list", "get", "wait", "workspaces"];
-const controls: CtlCommand[] = ["new", "split", "send", "rename", "focus", "close"];
+const reads: CtlCommand[] = ["list", "get", "wait", "workspaces", "read"];
+const controls: CtlCommand[] = ["new", "split", "send", "keys", "rename", "focus", "close"];
 const approvals: CtlCommand[] = ["approve", "reject"];
 check("唯讀指令等級", reads.every((c) => COMMAND_LEVELS[c] === "read"));
 check("控制指令等級", controls.every((c) => COMMAND_LEVELS[c] === "control"));
@@ -43,11 +43,11 @@ check("控制指令：開關關閉 → disabled", controls.every((c) => code(c, 
 check("審批指令：開關關閉 → disabled", approvals.every((c) => code(c, allOff) === "disabled"));
 check(
   "只開控制：審批仍 disabled",
-  code("approve", { ctlAllowControl: true, ctlAllowApproval: false }) === "disabled",
+  code("approve", { ctlAllowControl: true, ctlAllowApproval: false, ctlAllowRead: false }) === "disabled",
 );
 check(
   "只開審批：控制仍 disabled",
-  code("send", { ctlAllowControl: false, ctlAllowApproval: true }) === "disabled",
+  code("send", { ctlAllowControl: false, ctlAllowApproval: true, ctlAllowRead: true }) === "disabled",
 );
 check("disabled 訊息指出是哪個開關", (() => {
   const c = authorize("send", "C", agentTarget, allOff, none);
@@ -90,7 +90,7 @@ check("seq 相符 → 通過", checkApprovalState({ agentState: "waiting", pendi
 check("不帶 seq → 通過", checkApprovalState({ agentState: "waiting", pendingApproval: "Bash: ls" }, undefined, 4) === null);
 
 // send 進正在等回答的 session 視同審批（Enter 會選中選單的預設選項）
-const controlOnly = { ctlAllowControl: true, ctlAllowApproval: false };
+const controlOnly = { ctlAllowControl: true, ctlAllowApproval: false, ctlAllowRead: false };
 const waitingWorker = { id: "W", agentId: "claude-code", waiting: true };
 check("只開控制開關：對等回答的 session 送文字 → disabled", code("send", controlOnly, waitingWorker) === "disabled");
 check(

@@ -19,11 +19,23 @@ export interface StateBook {
   seq: number;
   state: AgentState | undefined;
   lastEntered: Partial<Record<AgentState, number>>;
+  /**
+   * 同上，但以全域遞增的 tick 計：所有 session 共用一條時間軸，`wait --children
+   * --since` 才能只用一個數字表示「看到哪裡」，連之後才開的子 session 也適用。
+   */
+  changedAt: number;
+  enteredAt: Partial<Record<AgentState, number>>;
 }
 
 /** 第一次看到這個 session。目前若已有狀態，記成「在 seq 0 進入」。 */
-export function initialStateBook(state: AgentState | undefined): StateBook {
-  return { seq: 0, state, lastEntered: state ? { [state]: 0 } : {} };
+export function initialStateBook(state: AgentState | undefined, tick = 0): StateBook {
+  return {
+    seq: 0,
+    state,
+    lastEntered: state ? { [state]: 0 } : {},
+    changedAt: tick,
+    enteredAt: state ? { [state]: tick } : {},
+  };
 }
 
 /**
@@ -31,13 +43,15 @@ export function initialStateBook(state: AgentState | undefined): StateBook {
  * 在 PTY 輸出頻率上被叫，可以據此短路）。回到 undefined（clearApproval、PTY
  * 結束）也算一次改變，只是沒有 lastEntered 可記。
  */
-export function advanceStateBook(book: StateBook, next: AgentState | undefined): StateBook {
+export function advanceStateBook(book: StateBook, next: AgentState | undefined, tick = 0): StateBook {
   if (book.state === next) return book;
   const seq = book.seq + 1;
   return {
     seq,
     state: next,
     lastEntered: next ? { ...book.lastEntered, [next]: seq } : book.lastEntered,
+    changedAt: tick,
+    enteredAt: next ? { ...book.enteredAt, [next]: tick } : book.enteredAt,
   };
 }
 
@@ -94,8 +108,11 @@ function enteredAfter(view: WaitView, state: AgentState, after: number): boolean
  * - exit：PTY 已結束。結束是終態，與 after 無關。
  * - prompted：`new --prompt` 的第一句不再是 pending（已送出或已放棄）；沒有這個
  *   工作的 session 立即成立。與 after 無關。
+ *
+ * until 有多個時任一成立即可。
  */
-export function matchesWait(until: WaitUntil, view: WaitView, after?: number): boolean {
+export function matchesWait(until: WaitUntil | readonly WaitUntil[], view: WaitView, after?: number): boolean {
+  if (typeof until !== "string") return until.some((u) => matchesWait(u, view, after));
   const edge = after !== undefined;
   switch (until) {
     case "exit":
@@ -119,16 +136,18 @@ export function matchesWait(until: WaitUntil, view: WaitView, after?: number): b
 
 /**
  * 還沒 done，而且這一輪不會 done 了：已出錯或已結束。只適用 `--until done`；給了 after
- * 時，N 之前就有的錯誤是上一輪的，不算。
+ * 時，N 之前就有的錯誤是上一輪的，不算。同時等 waiting 或 error 也一樣（出錯或結束後
+ * 都不會再發生）；還等著 idle、exit 等其他條件時就不算等不到。
  */
-export function cannotFinish(until: WaitUntil, view: WaitView, after?: number): boolean {
-  if (until !== "done") return false;
+export function cannotFinish(until: WaitUntil | readonly WaitUntil[], view: WaitView, after?: number): boolean {
+  const list = [until].flat();
+  if (!list.includes("done") || !list.every((u) => u === "done" || u === "waiting" || u === "error")) return false;
   return view.exited || (view.failed === true && (after === undefined || enteredAfter(view, "error", after)));
 }
 
 /** 已關閉的 session 是否滿足條件：只有「結束」本身算數。 */
-function goneMatches(until: WaitUntil): boolean {
-  return until === "exit" || until === "finished";
+export function goneMatches(until: readonly WaitUntil[]): boolean {
+  return until.includes("exit") || until.includes("finished");
 }
 
 export interface ChildrenVerdict {
@@ -156,7 +175,7 @@ export interface ChildrenVerdict {
  *   （看此刻，不看基準：第一次輪詢前就出錯的也不會自己變成 done）。
  */
 export function evaluateChildren(
-  until: WaitUntil,
+  until: readonly WaitUntil[],
   mode: ChildrenMode,
   snapshot: readonly string[],
   views: ReadonlyMap<string, WaitView>,
@@ -186,4 +205,44 @@ export function evaluateChildren(
   const impossible =
     !matched && !goneOk && (mode === "all" ? lost > 0 : lost === snapshot.length);
   return { matched, matchedIds, goneIds, failedIds, impossible };
+}
+
+export interface ChildNews {
+  id: string;
+  /** 以 tick 計的狀態（stateSeq = changedAt、lastEntered = enteredAt）；已關閉時為 null。 */
+  view: WaitView | null;
+  /** 結束的 tick：PTY 結束或 session 關閉，取先發生的；還在執行時為 null。 */
+  endedAt: number | null;
+}
+
+/**
+ * `wait --children --any --since N`：只看 N 之後的變化，任一個有就成立。
+ *
+ * 範圍不是快照：N 之後才開的子 session 也算。結束只在 endedAt > N 時算一次，所以
+ * 先結束、後來才關閉的不會再回報。沒有新消息、而且已沒有子 session 還可能達成條件
+ * 時為 impossible，否則呼叫端會永遠等下去。
+ */
+export function evaluateChildrenSince(
+  until: readonly WaitUntil[],
+  children: readonly ChildNews[],
+  since: number,
+): ChildrenVerdict {
+  const matchedIds: string[] = [];
+  const goneIds: string[] = [];
+  const failedIds: string[] = [];
+  let hopeful = 0;
+  for (const { id, view, endedAt } of children) {
+    const justEnded = endedAt !== null && endedAt > since;
+    if (!view) {
+      if (justEnded) goneIds.push(id);
+    } else if (matchesWait(until, { ...view, exited: justEnded }, since)) {
+      matchedIds.push(id);
+    } else if (cannotFinish(until, view)) {
+      failedIds.push(id);
+    } else if (!view.exited) {
+      hopeful += 1;
+    }
+  }
+  const matched = matchedIds.length > 0 || (goneMatches(until) && goneIds.length > 0);
+  return { matched, matchedIds, goneIds, failedIds, impossible: !matched && hopeful === 0 };
 }

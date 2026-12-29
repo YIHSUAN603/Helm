@@ -8,6 +8,8 @@ export type AuditAction =
   | "new"
   | "split"
   | "send"
+  | "keys"
+  | "read"
   | "rename"
   | "focus"
   | "close"
@@ -28,7 +30,9 @@ interface AuditBase {
 export type AuditEntry =
   | (AuditBase & { action: "new" | "split" | "focus" | "close" })
   | (AuditBase & { action: "rename" | "approve" | "reject"; detail: string })
-  | (AuditBase & { action: "send"; chars: number });
+  | (AuditBase & { action: "send"; chars: number })
+  /** 只記鍵數／行數，不記按了什麼、讀到什麼。 */
+  | (AuditBase & { action: "keys" | "read"; count: number });
 
 export type Translate = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -55,6 +59,6 @@ export function auditText(entry: AuditEntry, translate: Translate): string {
     caller: entry.callerTitle,
     target: entry.target.title,
     detail: "detail" in entry ? entry.detail : "",
-    count: "chars" in entry ? entry.chars : 0,
+    count: "chars" in entry ? entry.chars : "count" in entry ? entry.count : 0,
   });
 }

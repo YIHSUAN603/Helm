@@ -52,6 +52,8 @@ const ctx = {
   spawnedBy: "s0",
   firstMessage: "pending" as const,
   error: "Error: limit",
+  shared: true,
+  exitCode: 3,
 };
 
 const view = toPublicSession(full, ctx);
@@ -63,7 +65,7 @@ check(
     JSON.stringify(
       [
         "id", "kind", "name", "spawnedBy", "firstMessage", "title", "active", "restored", "workspace", "cwd", "agent", "state",
-        "stateSince", "stateSeq", "stalled", "error", "prompt", "usage",
+        "stateSince", "stateSeq", "stalled", "error", "prompt", "usage", "shared", "exited", "exitCode",
       ].sort(),
     ),
 );
@@ -108,5 +110,8 @@ check(
   currentPrompt({ agentState: "waiting", pendingPrompt: { kind: "question", text: "Pick one" } })?.kind === "question",
 );
 check("waiting 但沒有文字 → null", currentPrompt({ agentState: "waiting" }) === null);
+
+check("公開 shared 與結束碼", view.shared && view.exitCode === 3);
+check("exited 由 status 決定", !view.exited && toPublicSession({ ...full, status: "exited" }, ctx).exited);
 
 console.log(`ctl-session-view: ${passed} checks passed`);

@@ -17,14 +17,19 @@ const world: PreflightWorld = {
     { id: "aaaa1111", agentId: "claude-code" }, // 呼叫者（orchestrator）
     { id: "bbbb2222", agentId: "claude-code" }, // 它開出的 worker
     { id: "cccc3333", agentId: null }, // 純 shell
+    { id: "dddd4444", agentId: null }, // worker 的孫 session
+    { id: "ffff6666", agentId: null }, // 別人以 --shared 開出的 dev
   ],
   activeId: "cccc3333",
   callerId: "aaaa1111",
-  permissions: { ctlAllowControl: true, ctlAllowApproval: true },
+  permissions: { ctlAllowControl: true, ctlAllowApproval: true, ctlAllowRead: true },
   influence: withSpawnInfluence(new Map(), "aaaa1111", "bbbb2222"),
   closedIds: ["dead0000-closed", "eeee0000-closed"],
   names: new Map([["worker-1", "bbbb2222"]]),
   closedNames: new Map([["old-worker", "eeee0000-closed"]]),
+  // worker-1 開了 gone-mid（已關閉），它又開了 dddd4444。
+  spawnedBy: new Map([["bbbb2222", "aaaa1111"], ["gone-mid", "bbbb2222"], ["dddd4444", "gone-mid"]]),
+  sharedIds: new Set(["ffff6666"]),
 };
 
 function result(cmd: unknown, args: unknown, w: PreflightWorld = world) {
@@ -40,7 +45,7 @@ check("不認得的指令 → bad_request", result("nuke", {}) === "bad_request"
 check("前綴解析成完整 id", result("get", { target: "bbbb" }) === "ok:bbbb2222");
 check("@active", result("get", { target: "@active" }) === "ok:cccc3333");
 check("@self", result("get", { target: "@self" }) === "ok:aaaa1111");
-check("找不到 → not_found", result("get", { target: "ffff" }) === "not_found");
+check("找不到 → not_found", result("get", { target: "9999" }) === "not_found");
 check("沒有 target 的指令 → targetId null", result("list", {}) === "ok:null");
 
 // wait 對已關閉的 session
@@ -54,7 +59,7 @@ check(
 );
 
 // 授權
-const off = { ...world, permissions: { ctlAllowControl: false, ctlAllowApproval: false } };
+const off = { ...world, permissions: { ctlAllowControl: false, ctlAllowApproval: false, ctlAllowRead: false } };
 check("唯讀指令不受開關影響", result("get", { target: "bbbb" }, off) === "ok:bbbb2222");
 check("wait 不受開關影響", result("wait", { target: "bbbb", until: "done", pollMs: 1 }, off) === "ok:bbbb2222");
 check("send 在控制關閉時 → disabled", result("send", { target: "bbbb", text: "hi" }, off) === "disabled");
@@ -75,7 +80,7 @@ check("對純 shell 送文字 → 允許", result("send", { target: "@active", t
 check("send @self（有 agent）→ self_influence", result("send", { target: "@self", text: "y" }) === "self_influence");
 
 // 順序：解析失敗先於授權（找不到的 target 不洩漏「開關沒開」以外的資訊也無妨，但碼要穩定）
-check("target 找不到時回 not_found，即使開關關閉", result("send", { target: "ffff", text: "x" }, off) === "not_found");
+check("target 找不到時回 not_found，即使開關關閉", result("send", { target: "9999", text: "x" }, off) === "not_found");
 
 // 名稱（§12.3 ①）
 check("用名稱指定 target", result("get", { target: "worker-1" }) === "ok:bbbb2222");
@@ -95,15 +100,39 @@ check("名稱格式錯先於開關關閉", result("new", { name: "-x" }, off) ==
 const waitingWorld: PreflightWorld = {
   ...world,
   sessions: world.sessions.map((x) => (x.id === "bbbb2222" ? { ...x, agentState: "waiting" } : x)),
-  permissions: { ctlAllowControl: true, ctlAllowApproval: false },
+  permissions: { ctlAllowControl: true, ctlAllowApproval: false, ctlAllowRead: true },
 };
 check("只開控制：send 進等回答的 worker → disabled", result("send", { target: "bbbb", text: "", enter: true }, waitingWorld) === "disabled");
 check(
   "開審批後允許",
   result("send", { target: "bbbb", text: "", enter: true }, {
     ...waitingWorld,
-    permissions: { ctlAllowControl: true, ctlAllowApproval: true },
+    permissions: { ctlAllowControl: true, ctlAllowApproval: true, ctlAllowRead: true },
   }) === "ok:bbbb2222",
 );
+
+// keys 與 send 同一套規則
+const keysTo = (target: string, w: PreflightWorld) => result("keys", { target, keys: ["down", "enter"] }, w);
+check("keys 在控制關閉時 → disabled", keysTo("cccc", off) === "disabled");
+check("只開控制：keys 進等回答的 worker → disabled", keysTo("bbbb", waitingWorld) === "disabled");
+check("keys @self（有 agent）→ self_influence", keysTo("@self", world) === "self_influence");
+check(
+  "worker 對等回答的 orchestrator 按鍵 → self_influence",
+  keysTo("aaaa", { ...world, callerId: "bbbb2222" }) === "self_influence",
+);
+
+// 讀取終端機內容：read 與 wait --output 同一套規則
+const reads: [string, (target: string) => Record<string, unknown>][] = [
+  ["read", (target) => ({ target })],
+  ["wait", (target) => ({ target, output: "ready", pollMs: 1 })],
+];
+for (const [cmd, args] of reads) {
+  check(`${cmd}：自己的子孫（穿過已關閉的中間節點）`, result(cmd, args("bbbb")) === "ok:bbbb2222" && result(cmd, args("dddd")) === "ok:dddd4444");
+  check(`${cmd}：--shared 的終端機誰都能讀`, result(cmd, args("ffff"), { ...world, callerId: "bbbb2222" }) === "ok:ffff6666");
+  check(`${cmd}：使用者自己開的 → not_descendant`, result(cmd, args("cccc")) === "not_descendant");
+  check(`${cmd}：自己與父 session → not_descendant`, result(cmd, args("@self")) === "not_descendant" &&
+    result(cmd, args("aaaa"), { ...world, callerId: "bbbb2222" }) === "not_descendant");
+  check(`${cmd}：讀取開關關閉 → disabled`, result(cmd, args("bbbb"), off) === "disabled");
+}
 
 console.log(`ctl-preflight: ${passed} checks passed`);

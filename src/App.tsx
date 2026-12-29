@@ -132,7 +132,7 @@ import { rememberOperation } from "./phone/operations";
 import { startPhoneStatus } from "./phone/status";
 import { startCtlBridge } from "./ctl/handler";
 import { closesOnExit } from "./ctl/lineage";
-import { spawnedByOf } from "./ctl/runtime";
+import { recordExitCode, spawnedByOf } from "./ctl/runtime";
 import { extractFilesFromText, extractFromLine, extractUsageFromText } from "./agents/extract";
 import { useT } from "./i18n";
 import "./App.css";
@@ -763,6 +763,7 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
             useSessionStore.getState().closeSession(s.id);
             return;
           }
+          recordExitCode(s.id, code);
           // PTY 真的死了。若 agent 當時還在工作，這是使用者唯一會收到的訊號 ——
           // 沒有「完成」邊緣可偵測，所以以前這條路徑完全靜默（等一個永遠不會來
           // 的通知）。必須在 clearApproval 之前，它需要讀死前的 agentState。

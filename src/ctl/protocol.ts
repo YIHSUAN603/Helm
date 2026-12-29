@@ -1,6 +1,6 @@
 // helm-ctl 協定：指令、參數驗證與回應的形狀（docs/scripting-design.md §11.4）。
 //
-// 純函式、沒有執行期 import，node 測試可直接載入。
+// 純函式，node 測試可直接載入。
 //
 // 錯誤訊息一律是固定英文、不經過 i18n：它是回給 CLI 的協定內容，不是 Helm 的
 // UI 文字。Windows PowerShell 用 `2>&1`／`>` 擷取 stderr 時會以 ANSI code page
@@ -11,6 +11,8 @@
 // 失敗，比在錯的 session 上做了半套動作好得多。不認得的多餘欄位則忽略，讓 CLI
 // 之後加選項時不必和前端同步升版。
 
+import { encodeKeys } from "./keys.ts";
+
 export type CtlCommand =
   | "list"
   | "get"
@@ -19,6 +21,8 @@ export type CtlCommand =
   | "new"
   | "split"
   | "send"
+  | "keys"
+  | "read"
   | "rename"
   | "focus"
   | "close"
@@ -46,6 +50,8 @@ const COMMANDS: Record<CtlCommand, true> = {
   new: true,
   split: true,
   send: true,
+  keys: true,
+  read: true,
   rename: true,
   focus: true,
   close: true,
@@ -75,6 +81,16 @@ const COMMAND_MAX = 8192;
 /** `wait --children` 的 after 表最多幾筆：子 session 再多也不會到這個數量。 */
 const AFTER_MAP_MAX = 256;
 
+/** `wait --output` 的比對文字長度上限。 */
+const OUTPUT_MAX = 1024;
+
+/** `keys` 一次最多幾個鍵。 */
+const KEYS_MAX = 64;
+
+/** `read --lines` 的預設值與上限。 */
+export const READ_LINES_DEFAULT = 100;
+const READ_LINES_MAX = 2000;
+
 /** promptTimeoutMs 上限（與 firstMessage.ts 的 PROMPT_TIMEOUT_MAX_MS 一致）。 */
 const PROMPT_TIMEOUT_MAX = 30 * 60_000;
 
@@ -82,14 +98,19 @@ export type CtlRequest =
   | { cmd: "list"; workspace?: string; children: boolean }
   | { cmd: "get"; target: string }
   | { cmd: "workspaces" }
-  | { cmd: "wait"; target: string; until: WaitUntil; after?: number; pollMs: number }
+  /** until 有多個時任一成立就返回。 */
+  | { cmd: "wait"; target: string; until: WaitUntil[]; after?: number; pollMs: number }
+  /** `wait --output`（§12.4 ④）；since 是 outputCursor，沒給時從此刻算起。 */
+  | { cmd: "wait"; target: string; output: string; since?: number; pollMs: number }
   | {
       cmd: "wait";
       /** 等呼叫者的子 session（§12.3 ③）；沒有 target。 */
       children: ChildrenMode;
-      until: WaitUntil;
+      until: WaitUntil[];
       /** 各子 session 的基準 stateSeq；第一次輪詢不帶，之後帶第一次回傳的 stateSeqs。 */
       after?: Record<string, number>;
+      /** 只看這個游標（上一次回傳的 cursor）之後的變化；只能搭配 any，與 after 互斥。 */
+      since?: number;
       pollMs: number;
     }
   | {
@@ -105,6 +126,8 @@ export type CtlRequest =
       /** agent 就緒後以 bracketed paste 送出的第一句任務。 */
       prompt?: string;
       promptTimeoutMs?: number;
+      /** 同意其他 session 讀取它的輸出（§12.4 ⑥）。 */
+      shared: boolean;
       recipe: boolean;
       focus: boolean;
     }
@@ -117,6 +140,8 @@ export type CtlRequest =
       focus: boolean;
     }
   | { cmd: "send"; target: string; text: string; enter: boolean; paste: boolean }
+  | { cmd: "keys"; target: string; keys: string[] }
+  | { cmd: "read"; target: string; lines: number }
   | { cmd: "rename"; target: string; title: string }
   | { cmd: "focus"; target: string }
   | { cmd: "close"; target: string; tree: boolean }
@@ -131,6 +156,7 @@ export type CtlErrorCode =
   | "failed"
   | "disabled"
   | "self_influence"
+  | "not_descendant"
   | "not_approval"
   | "no_approval"
   | "stale"
@@ -198,6 +224,16 @@ function optTextField(args: Record<string, unknown>, key: string, max: number): 
   if (v === undefined || v === null) return undefined;
   if (typeof v !== "string" || v.length === 0 || v.length > max) throw new FieldError(key);
   return v;
+}
+
+/** until：一個條件，或以逗號分隔的多個條件。 */
+function untilField(args: Record<string, unknown>): WaitUntil[] {
+  const v = own(args, "until");
+  const list = typeof v === "string" ? v.split(",") : [];
+  if (list.length === 0 || !list.every((u) => Object.prototype.hasOwnProperty.call(WAIT_UNTIL, u))) {
+    throw new FieldError("until");
+  }
+  return list as WaitUntil[];
 }
 
 /** `wait --children` 的 after：session id → 非負整數。 */
@@ -285,31 +321,51 @@ function parseArgs(cmd: CtlCommand, a: Record<string, unknown>): CtlRequest {
     case "close":
       return { cmd, target: refField(a, "target"), tree: optBoolField(a, "tree", false) };
     case "wait": {
-      const until = own(a, "until");
-      if (typeof until !== "string" || !Object.prototype.hasOwnProperty.call(WAIT_UNTIL, until)) {
-        throw new FieldError("until");
-      }
       const pollMs = own(a, "pollMs");
       if (typeof pollMs !== "number" || !Number.isFinite(pollMs) || pollMs < 0) {
         throw new FieldError("pollMs");
       }
+      const output = optTextField(a, "output", OUTPUT_MAX);
+      if (output !== undefined) {
+        // 逐行比對，含換行或控制字元的文字不可能出現，早點報錯勝過等到逾時。
+        if (/\p{Cc}/u.test(output)) throw new FieldError("output");
+        for (const other of ["until", "children", "after"]) {
+          if (own(a, other) !== undefined) throw new FieldError(other);
+        }
+        return {
+          cmd,
+          target: refField(a, "target"),
+          output,
+          since: optCountField(a, "since"),
+          pollMs: Math.min(Math.floor(pollMs), WAIT_POLL_MAX_MS),
+        };
+      }
+      const until = untilField(a);
       const children = own(a, "children");
       if (children !== undefined && children !== null) {
         if (children !== "any" && children !== "all") throw new FieldError("children");
         // 子 session 模式不帶 target：等的是「呼叫者的子 session」，不是某一個 session。
         if (own(a, "target") !== undefined) throw new FieldError("target");
+        const after = afterMapField(a);
+        const since = optCountField(a, "since");
+        // 「全部都有新消息」沒有明確的意義；prompted 不是邊緣，配 since 每次都會立刻成立。
+        if (since !== undefined && (children !== "any" || after !== undefined || until.includes("prompted"))) {
+          throw new FieldError("since");
+        }
         return {
           cmd,
           children,
-          until: until as WaitUntil,
-          after: afterMapField(a),
+          until,
+          after,
+          since,
           pollMs: Math.min(Math.floor(pollMs), WAIT_POLL_MAX_MS),
         };
       }
+      if (own(a, "since") !== undefined) throw new FieldError("since");
       return {
         cmd,
         target: refField(a, "target"),
-        until: until as WaitUntil,
+        until,
         after: optCountField(a, "after"),
         // 夾在上限內而不是拒絕：超出上限的值意思很清楚（「等久一點」），回錯誤
         // 只會讓 CLI 和前端對上限的認知一不一致就整個不能用。
@@ -337,6 +393,7 @@ function parseArgs(cmd: CtlCommand, a: Record<string, unknown>): CtlRequest {
         command,
         prompt,
         promptTimeoutMs: timeout,
+        shared: optBoolField(a, "shared", false),
         recipe: optBoolField(a, "recipe", true),
         focus: optBoolField(a, "focus", false),
       };
@@ -362,6 +419,21 @@ function parseArgs(cmd: CtlCommand, a: Record<string, unknown>): CtlRequest {
         enter: optBoolField(a, "enter", false),
         paste: optBoolField(a, "paste", false),
       };
+    case "keys": {
+      const keys = own(a, "keys");
+      if (
+        !Array.isArray(keys) || keys.length === 0 || keys.length > KEYS_MAX ||
+        !keys.every((k): k is string => typeof k === "string") || encodeKeys(keys, false) === null
+      ) {
+        throw new FieldError("keys");
+      }
+      return { cmd, target: refField(a, "target"), keys };
+    }
+    case "read": {
+      const lines = optCountField(a, "lines") ?? READ_LINES_DEFAULT;
+      if (lines < 1 || lines > READ_LINES_MAX) throw new FieldError("lines");
+      return { cmd, target: refField(a, "target"), lines };
+    }
     case "rename":
       // 空標題合法：和側欄改名一樣，代表解除鎖定、交還自動標題。
       return { cmd, target: refField(a, "target"), title: textField(a, "title") };

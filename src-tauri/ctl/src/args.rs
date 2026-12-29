@@ -31,6 +31,12 @@ impl WaitCond {
         }
     }
 
+    /// 多個條件以逗號相接，和命令列與協定的寫法相同。
+    pub fn join(conds: &[WaitCond]) -> String {
+        let names: Vec<&str> = conds.iter().map(|c| c.as_str()).collect();
+        names.join(",")
+    }
+
     fn parse(value: &str) -> Option<WaitCond> {
         Some(match value {
             "done" => WaitCond::Done,
@@ -104,15 +110,26 @@ pub enum Command {
     Workspaces,
     Wait {
         target: String,
-        until: WaitCond,
+        /// 任一成立就返回。
+        until: Vec<WaitCond>,
         after: Option<u64>,
         /// 整體逾時（毫秒）；`None` 表示不限時。
+        timeout_ms: Option<u64>,
+    },
+    /// `wait <target> --output`：等終端機出現文字（§12.4 ④）。
+    WaitOutput {
+        target: String,
+        output: String,
+        /// 上一次回傳的 `outputCursor`。
+        since: Option<u64>,
         timeout_ms: Option<u64>,
     },
     /// `wait --children`：等呼叫者開出來的子 session（§12.3 ③）。
     WaitChildren {
         mode: ChildrenMode,
-        until: WaitCond,
+        until: Vec<WaitCond>,
+        /// 上一次回傳的 `cursor`；只看它之後的變化。
+        since: Option<u64>,
         timeout_ms: Option<u64>,
     },
     New {
@@ -127,6 +144,8 @@ pub enum Command {
         prompt: Option<PromptSource>,
         /// 等第一句送出的期限（毫秒）；只在有 `prompt` 時允許。
         timeout_ms: Option<u64>,
+        /// 讓其他 session 也能讀它的輸出（§12.4 ⑥）。
+        shared: bool,
         recipe: bool,
         focus: bool,
     },
@@ -142,8 +161,17 @@ pub enum Command {
         text: SendText,
         enter: bool,
         paste: bool,
-        wait: Option<WaitCond>,
+        wait: Option<Vec<WaitCond>>,
         timeout_ms: Option<u64>,
+    },
+    /// 具名按鍵（§12.4 ⑤）；鍵名由前端檢查。
+    Keys {
+        target: String,
+        keys: Vec<String>,
+    },
+    Read {
+        target: String,
+        lines: Option<u64>,
     },
     Rename {
         target: String,
@@ -197,11 +225,11 @@ pub const SYNTAX: &[(&str, &str)] = &[
     ("workspaces", "helm-ctl workspaces [--json]"),
     (
         "wait",
-        "helm-ctl wait <target> --until <cond> [--after N] [--timeout SEC] [--json]\n  helm-ctl wait --children (--any | --all) --until <cond> [--timeout SEC] [--json]",
+        "helm-ctl wait <target> --until <cond>[,<cond>...] [--after N] [--timeout SEC] [--json]\n  helm-ctl wait <target> --output TEXT [--since CURSOR] [--timeout SEC] [--json]\n  helm-ctl wait --children (--any [--since CURSOR] | --all) --until <cond>[,<cond>...] [--timeout SEC] [--json]",
     ),
     (
         "new",
-        "helm-ctl new [--workspace W] [--cwd DIR] [--launcher ID | --command CMD] [--title T] [--name N] [--prompt TEXT | --prompt-file F] [--timeout SEC] [--no-recipe] [--focus] [--json]",
+        "helm-ctl new [--workspace W] [--cwd DIR] [--launcher ID | --command CMD] [--title T] [--name N] [--prompt TEXT | --prompt-file F] [--timeout SEC] [--shared] [--no-recipe] [--focus] [--json]",
     ),
     (
         "split",
@@ -209,8 +237,10 @@ pub const SYNTAX: &[(&str, &str)] = &[
     ),
     (
         "send",
-        "helm-ctl send <target> (<text> | -) [--enter] [--paste] [--wait <cond>] [--timeout SEC] [--json]",
+        "helm-ctl send <target> (<text> | -) [--enter] [--paste] [--wait <cond>[,<cond>...]] [--timeout SEC] [--json]",
     ),
+    ("keys", "helm-ctl keys <target> <key>... [--json]"),
+    ("read", "helm-ctl read <target> [--lines N] [--json]"),
     ("rename", "helm-ctl rename <target> <title>"),
     ("focus", "helm-ctl focus <target>"),
     ("close", "helm-ctl close <target> [--tree] [--json]"),
@@ -240,6 +270,8 @@ fn allowed_options(command: &str) -> &'static [(&'static str, Arity)] {
         "list" => &[("--workspace", Value), ("--children", Flag)],
         "wait" => &[
             ("--until", Value),
+            ("--output", Value),
+            ("--since", Value),
             ("--after", Value),
             ("--timeout", Value),
             ("--children", Flag),
@@ -256,6 +288,7 @@ fn allowed_options(command: &str) -> &'static [(&'static str, Arity)] {
             ("--prompt", Value),
             ("--prompt-file", Value),
             ("--timeout", Value),
+            ("--shared", Flag),
             ("--no-recipe", Flag),
             ("--focus", Flag),
         ],
@@ -272,6 +305,7 @@ fn allowed_options(command: &str) -> &'static [(&'static str, Arity)] {
             ("--wait", Value),
             ("--timeout", Value),
         ],
+        "read" => &[("--lines", Value)],
         "close" => &[("--tree", Flag)],
         "approve" | "reject" => &[("--seq", Value)],
         _ => &[],
@@ -433,12 +467,18 @@ fn parse_timeout(command: &'static str, value: &str) -> Result<u64, UsageError> 
     Ok((secs * 1000.0).min(1e15).round() as u64)
 }
 
-fn parse_cond(command: &'static str, name: &str, value: &str) -> Result<WaitCond, UsageError> {
-    WaitCond::parse(value).ok_or_else(|| {
+/// 一個條件，或以逗號分隔的多個條件。
+fn parse_conds(
+    command: &'static str,
+    name: &str,
+    value: &str,
+) -> Result<Vec<WaitCond>, UsageError> {
+    let conds: Option<Vec<WaitCond>> = value.split(',').map(WaitCond::parse).collect();
+    conds.ok_or_else(|| {
         usage(
             command,
             format!(
-                "{name} must be one of done, error, finished, waiting, idle, exit, prompted; got {value}"
+                "{name} must be done, error, finished, waiting, idle, exit or prompted (comma-separated for any of them); got {value}"
             ),
         )
     })
@@ -516,12 +556,27 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
                     return Err(usage(command, "wait --children requires --any or --all"))
                 }
             };
+            if parsed.value("--output").is_some() {
+                return Err(usage(command, "--output cannot be used with --children"));
+            }
             let until = parsed
                 .value("--until")
                 .ok_or_else(|| usage(command, "wait requires --until <cond>"))?;
+            let until = parse_conds(command, "--until", &until)?;
+            let since = parsed
+                .value("--since")
+                .map(|v| parse_u64(command, "--since", &v))
+                .transpose()?;
+            if since.is_some() && mode == ChildrenMode::All {
+                return Err(usage(command, "--since requires --any"));
+            }
+            if since.is_some() && until.contains(&WaitCond::Prompted) {
+                return Err(usage(command, "--since cannot be used with prompted"));
+            }
             Command::WaitChildren {
                 mode,
-                until: parse_cond(command, "--until", &until)?,
+                until,
+                since,
                 timeout_ms: parsed
                     .value("--timeout")
                     .map(|v| parse_timeout(command, &v))
@@ -533,12 +588,37 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
             if parsed.flag("--any") || parsed.flag("--all") {
                 return Err(usage(command, "--any and --all require --children"));
             }
+            let since = parsed
+                .value("--since")
+                .map(|v| parse_u64(command, "--since", &v))
+                .transpose()?;
+            if let Some(output) = parsed.value("--output") {
+                if parsed.value("--until").is_some() || parsed.value("--after").is_some() {
+                    return Err(usage(
+                        command,
+                        "--output cannot be used with --until or --after",
+                    ));
+                }
+                let command = Command::WaitOutput {
+                    target: target(p)?,
+                    output: non_empty(command, "--output", output)?,
+                    since,
+                    timeout_ms: parsed
+                        .value("--timeout")
+                        .map(|v| parse_timeout(command, &v))
+                        .transpose()?,
+                };
+                return Ok(Invocation::Run { command, json });
+            }
+            if since.is_some() {
+                return Err(usage(command, "--since requires --output or --children"));
+            }
             let until = parsed
                 .value("--until")
-                .ok_or_else(|| usage(command, "wait requires --until <cond>"))?;
+                .ok_or_else(|| usage(command, "wait requires --until <cond> or --output TEXT"))?;
             Command::Wait {
                 target: target(p)?,
-                until: parse_cond(command, "--until", &until)?,
+                until: parse_conds(command, "--until", &until)?,
                 after: parsed
                     .value("--after")
                     .map(|v| parse_u64(command, "--after", &v))
@@ -597,6 +677,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
                     .transpose()?,
                 prompt,
                 timeout_ms,
+                shared: parsed.flag("--shared"),
                 recipe: !parsed.flag("--no-recipe"),
                 focus: parsed.flag("--focus"),
             }
@@ -628,7 +709,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
             };
             let wait = parsed
                 .value("--wait")
-                .map(|v| parse_cond(command, "--wait", &v))
+                .map(|v| parse_conds(command, "--wait", &v))
                 .transpose()?;
             let timeout_ms = parsed
                 .value("--timeout")
@@ -645,6 +726,28 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, UsageError> {
                 paste: parsed.flag("--paste"),
                 wait,
                 timeout_ms,
+            }
+        }
+        "keys" => {
+            let Some((first, keys)) = parsed.positionals.split_first() else {
+                return Err(usage(command, "missing <target>"));
+            };
+            if keys.is_empty() {
+                return Err(usage(command, "missing <key>"));
+            }
+            Command::Keys {
+                target: non_empty(command, "<target>", first.clone())?,
+                keys: keys.to_vec(),
+            }
+        }
+        "read" => {
+            let p = expect_positionals(command, &parsed, &["target"])?;
+            Command::Read {
+                target: target(p)?,
+                lines: parsed
+                    .value("--lines")
+                    .map(|v| parse_u64(command, "--lines", &v))
+                    .transpose()?,
             }
         }
         "rename" => {
@@ -743,6 +846,98 @@ mod tests {
     }
 
     #[test]
+    fn wait_for_several_conditions() {
+        let both = vec![WaitCond::Finished, WaitCond::Waiting];
+        assert_eq!(
+            cmd(&["wait", "x", "--until", "finished,waiting"]),
+            Command::Wait {
+                target: "x".into(),
+                until: both.clone(),
+                after: None,
+                timeout_ms: None,
+            }
+        );
+        assert_eq!(
+            cmd(&[
+                "wait",
+                "--children",
+                "--any",
+                "--since",
+                "7",
+                "--until",
+                "finished,waiting"
+            ]),
+            Command::WaitChildren {
+                mode: ChildrenMode::Any,
+                until: both,
+                since: Some(7),
+                timeout_ms: None,
+            }
+        );
+        for bad in [
+            &["wait", "x", "--until", "finished,"][..],
+            &["wait", "x", "--until", "done", "--since", "7"],
+            &[
+                "wait",
+                "--children",
+                "--all",
+                "--until",
+                "done",
+                "--since",
+                "7",
+            ],
+            &[
+                "wait",
+                "--children",
+                "--any",
+                "--until",
+                "prompted",
+                "--since",
+                "7",
+            ],
+        ] {
+            assert_eq!(usage_err(bad).command, Some("wait"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn wait_output_keys_and_read() {
+        assert_eq!(
+            cmd(&["wait", "dev", "--output", "h - 顯示此說明", "--since", "3"]),
+            Command::WaitOutput {
+                target: "dev".into(),
+                output: "h - 顯示此說明".into(),
+                since: Some(3),
+                timeout_ms: None,
+            }
+        );
+        assert_eq!(
+            cmd(&["keys", "dev", "ctrl+c", "-"]),
+            Command::Keys {
+                target: "dev".into(),
+                keys: vec!["ctrl+c".into(), "-".into()],
+            }
+        );
+        assert_eq!(
+            cmd(&["read", "dev", "--lines", "60"]),
+            Command::Read {
+                target: "dev".into(),
+                lines: Some(60),
+            }
+        );
+        for bad in [
+            &["wait", "dev", "--output", ""][..],
+            &["wait", "dev", "--output", "x", "--until", "done"],
+            &["wait", "--children", "--any", "--output", "x"],
+            &["keys", "dev"],
+            &["keys"],
+            &["read"],
+        ] {
+            usage_err(bad);
+        }
+    }
+
+    #[test]
     fn wait_children() {
         assert_eq!(
             cmd(&[
@@ -756,7 +951,8 @@ mod tests {
             ]),
             Command::WaitChildren {
                 mode: ChildrenMode::Any,
-                until: WaitCond::Done,
+                until: vec![WaitCond::Done],
+                since: None,
                 timeout_ms: Some(60_000),
             }
         );
@@ -764,7 +960,8 @@ mod tests {
             cmd(&["wait", "--children", "--all", "--until", "finished"]),
             Command::WaitChildren {
                 mode: ChildrenMode::All,
-                until: WaitCond::Finished,
+                until: vec![WaitCond::Finished],
+                since: None,
                 timeout_ms: None,
             }
         );
@@ -789,7 +986,7 @@ mod tests {
             cmd(&["wait", "abcd", "--until", "prompted"]),
             Command::Wait {
                 target: "abcd".into(),
-                until: WaitCond::Prompted,
+                until: vec![WaitCond::Prompted],
                 after: None,
                 timeout_ms: None,
             }
@@ -930,7 +1127,7 @@ mod tests {
             cmd(&["wait", "3f2a", "--until", "done"]),
             Command::Wait {
                 target: "3f2a".into(),
-                until: WaitCond::Done,
+                until: vec![WaitCond::Done],
                 after: None,
                 timeout_ms: None,
             }
@@ -947,7 +1144,7 @@ mod tests {
             ]),
             Command::Wait {
                 target: "3f2a".into(),
-                until: WaitCond::Idle,
+                until: vec![WaitCond::Idle],
                 after: Some(42),
                 timeout_ms: Some(1500),
             }
@@ -961,7 +1158,7 @@ mod tests {
             ("exit", WaitCond::Exit),
         ] {
             match cmd(&["wait", "x", "--until", word]) {
-                Command::Wait { until, .. } => assert_eq!(until, cond),
+                Command::Wait { until, .. } => assert_eq!(until, vec![cond]),
                 other => panic!("{other:?}"),
             }
             assert_eq!(cond.as_str(), word);
@@ -970,7 +1167,7 @@ mod tests {
             cmd(&["wait", "x", "--until", "done", "--timeout", "0"]),
             Command::Wait {
                 target: "x".into(),
-                until: WaitCond::Done,
+                until: vec![WaitCond::Done],
                 after: None,
                 timeout_ms: Some(0),
             }
@@ -1022,6 +1219,7 @@ mod tests {
                 command: None,
                 prompt: None,
                 timeout_ms: None,
+                shared: false,
                 recipe: true,
                 focus: false,
             }
@@ -1051,6 +1249,7 @@ mod tests {
                     command: None,
                     prompt: None,
                     timeout_ms: None,
+                    shared: false,
                     recipe: false,
                     focus: true,
                 },
@@ -1069,6 +1268,7 @@ mod tests {
                 command: None,
                 prompt: None,
                 timeout_ms: None,
+                shared: false,
                 recipe: true,
                 focus: false,
             }
@@ -1151,7 +1351,7 @@ mod tests {
                     text: SendText::Stdin,
                     enter: false,
                     paste: true,
-                    wait: Some(WaitCond::Done),
+                    wait: Some(vec![WaitCond::Done]),
                     timeout_ms: Some(1_800_000),
                 },
                 true

@@ -25,6 +25,7 @@ from harness import dev_server  # noqa: E402
 SUITES = (
     "test_sidebar_drag",
     "test_ctl",
+    "test_ctl_dev",
     "test_pane_sizing",
     "test_terminal_restore",
     "test_terminal_ime",

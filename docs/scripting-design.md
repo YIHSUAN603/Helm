@@ -214,9 +214,10 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 |---|---|---|
 | 啟用 helm-ctl | 開 | 關閉後，新開的 PTY 不注入 token、不加 PATH（已在跑的 PTY 不受影響） |
 | 允許腳本控制 session | **關** | `new`／`split`／`send`／`rename`／`focus`／`close` |
-| 允許腳本回應審批 | **關** | `approve`／`reject`，以及對正在等回答（`waiting`）的 session `send`（§4.4） |
+| 允許腳本回應審批 | **關** | `approve`／`reject`，以及對正在等回答（`waiting`）的 session `send`／`keys`（§4.4） |
+| 允許腳本讀取終端輸出 | **關** | `read`、`wait --output`，只限子孫與 `--shared`（§12.4 ⑥） |
 
-後兩項在**收到請求時**由前端判斷，改了立即生效。被設定擋下時回錯誤碼 `disabled`，訊息會指出要去開哪一個開關。授權判斷寫成純函式 `authorize(cmd, caller, target, settings, influence)`。
+總開關以外的都在**收到請求時**由前端判斷，改了立即生效。被設定擋下時回錯誤碼 `disabled`，訊息會指出要去開哪一個開關。授權判斷寫成純函式 `authorize(cmd, caller, target, settings, influence)`。
 
 ## 6. 輸出與 exit code
 
@@ -280,8 +281,8 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 
 - **外部程式呼叫。** 之後如果要做，可以把 token 寫進 app config 目錄的檔案（只有使用者本人可讀），再加一個設定開關。協定和指令都不用改。
 - **事件訂閱串流。** `wait` 已經涵蓋「等某件事發生」這個最常見的需求。
-- **讀取畫面或 scrollback（類似 tmux 的 `capture-pane`）。** 很實用，但會讓任何 session 裡的 agent 讀到其他 session 的畫面，可能包含密鑰或其他專案的程式碼。基於同一個理由，§4.2 的白名單也排除了 `lastReply` 和 `note`。
-- **具名按鍵**（例如 `C-c`、方向鍵）。v1 的 `send` 只送原樣文字。
+- **讀取畫面或 scrollback（類似 tmux 的 `capture-pane`）。**（v2 以限定範圍的 `read` 實作，見 §12.4 ⑥） 很實用，但會讓任何 session 裡的 agent 讀到其他 session 的畫面，可能包含密鑰或其他專案的程式碼。基於同一個理由，§4.2 的白名單也排除了 `lastReply` 和 `note`。
+- **具名按鍵**（例如 `C-c`、方向鍵；v2 已實作，見 §12.4 ⑤）。v1 的 `send` 只送原樣文字。
 - **版面調整**（resize、zoom、調整群組）。
 
 ## 10. 已決定事項（2026-12-17）
@@ -403,7 +404,7 @@ helm-ctl --help | --version
 
 ## 12. v2：管理背景 worker
 
-> 狀態：P0（§12.3）已實作；P1（§12.4）未實作。本節不改變 §0 的三條界線。
+> 狀態：P0（§12.3）與 P1（§12.4）已實作。本節不改變 §0 的三條界線。
 
 ### 12.1 動機
 
@@ -417,7 +418,7 @@ v1 讓腳本能「控制一個 session」；實際的 orchestrator 流程需要�
 
 hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc attach` 進去按；這正是 Helm 的強項（ApprovalPanel、workspace 徽章、桌面通知）。v2 的目標是讓前兩類 worker 改在 Helm 裡跑。
 
-**不追求取代 hc 的部分**：hc 的終端機不綁任何 app，關掉之後下一個 session 還能接手；Helm 的 PTY 隨 app 結束。要補這點得做成常駐 daemon，成本與風險都不成比例，所以 `dev` 這類長駐程序繼續交給 hc（P1 只是讓它「可以」搬過來）。
+**不追求取代 hc 的部分**：hc 的終端機不綁任何 app，關掉之後下一個 session 還能接手；Helm 的 PTY 隨 app 結束。要補這點得做成常駐 daemon，成本與風險都不成比例，所以搬到 Helm 的 `dev`（P1）要接受關閉 Helm 時也會停。
 
 ### 12.2 背景 worker 不需要新機制
 
@@ -466,25 +467,58 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
   - 限制：worker 自動關閉後，`close <它> --tree` 會回 `not_found`，它開出的子終端要逐一 `close`。
   - 限制：Windows 上以結束碼 259（`STILL_ACTIVE`）結束的程式，可能永遠不會被判定為已結束。
 
-### 12.4 P1：取代開發環境（選做）
+### 12.4 P1：取代開發環境（已實作，2026-12-29）
 
-**④ `wait --output <regex>`**
+**④ `wait <target> --output <文字>`**
 
-- 從呼叫當下之後的輸出比對（不含既有的 scrollback），符合就回 `matched: true`。**只回傳是否符合，不回傳內容**。
-- 比對要在 Rust 端的 PTY 讀取迴圈做（前端拿到的已是 xterm 解析後的畫面），先去除 ANSI 控制序列再比對。
-- 權限同 ⑥ 的 `read`：只能對自己的子孫使用。否則可以用 regex 二分法逐字元「問」出其他 session 的畫面內容，等於繞過 §9。
+- 純文字比對（不是 regex），逐行比對，折行的長行會先接回一行。文字不可含換行或控制字元。
+- **比對的是 xterm 的緩衝區，不是去除 ANSI 後的原始輸出**（原本規劃在 Rust 端做）：中文字被切在兩次讀取之間、ConPTY 以游標移動代替空格、清畫面與重繪，xterm 都已處理完。實作在 `src/ctl/terminalOutput.ts`。
+- **起點是 `outputCursor`**：`new`、`split`、`send`、`keys` 與 `wait --output` 都會回傳，以 `--since` 帶入，指令送出後、開始等待前的輸出就不會漏掉。`new` 回的是 0，代表從緩衝區開頭算起。沒給 `--since` 時從開始等待那一刻算起。
+  - 游標以 xterm marker 追蹤，回捲與 reflow 後仍指向同一處。畫面被清掉（`ESC[2J`、`ESC c`）時改從當時的畫面頂端算起。
+  - 成立時回傳的游標在「比對到的那一行」之後，可以接著等下一段文字。
+  - 每個終端機保留最近 100 個游標，更舊的或終端機重建前的回 `stale`。
+- 程式結束而文字沒出現時立刻回 `failed`（exit 1），不等到逾時；最後一批輸出會先比對完。session 已關閉回 `gone`。
+- 限制：只比對一般畫面，全螢幕程式（alternate screen）不適用。開始等待前就已被清掉或捲出回捲上限的文字比對不到。送出的指令本身會回顯在終端機，要等的文字不要和指令相同。
 
 **⑤ 具名按鍵 `keys <target> <鍵...>`**
 
-- 支援 `enter`、`esc`、`tab`、`up`／`down`／`left`／`right`、`ctrl+<字母>`、單一字元；其他鍵名回 `bad_request`。
+- 支援 `enter`、`esc`、`tab`、`up`／`down`／`left`／`right`、`ctrl+<字母>`、單一字元；其他鍵名回 `bad_request`。一次最多 64 個。
+- `esc` 只能放在最後一個：實測 ConPTY 會把 `esc` 和緊接的鍵併成 Alt 組合鍵。
 - 權限等級與 `send` 相同（控制），同樣受 `self_influence` 規則約束。稽核只記鍵數，不記鍵名。
 - 對 `waiting` 的 target 送鍵，比照 `send` 要求審批開關並套用審批的 `self_influence` 規則（§4.4）：方向鍵加 Enter 可以選中任何選項。
 
 **⑥ 有範圍的 `read <target> [--lines N]`**
 
-- §9 不做讀取畫面，理由是「任何 session 的 agent 都能讀到其他 session」。v2 把範圍收窄到**呼叫者的子孫**（沿 `spawnedBy` 往下）：腳本只讀得到自己開出來的 session，讀不到使用者原本就有的 session，也讀不到兄弟或父 session。
-- 另加設定 `ctlAllowRead`（預設 `false`），與控制、審批開關一樣每次執行都記進稽核（只記行數）。
-- `--lines` 上限 2000，去除 ANSI 控制序列後回傳純文字。
+- §9 不做讀取畫面，理由是「任何 session 的 agent 都能讀到其他 session」。這裡把範圍收窄到**呼叫者的子孫**（沿 `spawnedBy` 往下，`lineage.ts` 的 `isDescendant`），以及**開啟者以 `new --shared` 明確同意公開的 session**。讀不到使用者自己開的終端，也讀不到父或兄弟 session。`wait --output` 可以一再試探而拼出內容，所以套用同一條規則。
+- `--shared` 是為了 dev 這類「A 開、B 接手」的終端。代價是 Helm 內所有拿得到 token 的 session 都能讀，包括使用者之後在裡面輸入的內容。它只在本次執行有效，不寫進快照。
+- 另加設定 `ctlAllowRead`（預設 `false`）。`read` 每次執行都記進稽核（只記行數）；`wait --output` 不記，它不回傳內容，而長輪詢會讓紀錄洗版。
+- `--lines` 缺省 100、上限 2000，回傳純文字。全螢幕程式讀到的是目前畫面。
+
+**⑦ 公開結束狀態**：`PublicSession` 加 `exited` 與 `exitCode`（不明時為 `null`）。
+
+**用 helm-ctl 跑 dev 要注意**
+
+- `--command` 是打進 shell 執行的，程式結束後 shell 還在，`exited` 仍是 `false`。要讓 `exited`、`wait --output` 的提早失敗生效，指令後面接 `; exit $LASTEXITCODE`（PowerShell）或 `; exit`（POSIX shell）。
+- 接了之後，以結束碼 0 結束的 session 會自動關閉（§12.3 ③）：正常停掉 dev 之後 `get dev` 回 `not_found`，掛掉的才會留下窗格與結束碼。
+
+```sh
+helm-ctl new --name dev --shared --cwd . --command 'pwsh -NoProfile -File run.ps1; exit $LASTEXITCODE'
+helm-ctl wait dev --output "前後端啟動完成" --since 0 --timeout 240
+cursor=$(helm-ctl keys dev r --json | jq .outputCursor)
+helm-ctl wait dev --output "後端 PID" --since "$cursor" --timeout 60
+```
+
+### 12.4.1 派工：只等新消息（已實作，2026-12-29）
+
+- **`--until` 可用逗號給多個條件**，任一成立就返回，例如 `--until finished,waiting`。單一 target、`--children` 與 `send --wait` 都適用。
+- **`wait --children --any --since <cursor>`**：只看游標之後的變化。每次 `wait --children` 都回傳 `cursor`，下次帶回即可；第一次可以不帶（此刻已符合的也算）或帶 0。
+  - 沒有 `--since` 時「此刻符合」也算成立，已經 done、正在等審查的 worker 會讓每次呼叫立刻返回，所以主控迴圈要帶它。
+  - `cursor` 是所有 session 共用的遞增時間軸（`runtime.ts` 的 `tick`，每次狀態改變、結束或關閉加 1），所以一個數字就夠，游標之後才開的子 session 也算在內。它從啟動時的毫秒數起跳，Helm 重啟後舊游標仍可用。
+  - 結束或關閉只回報一次；先結束、後來才關閉的不再回報。主控自己關掉的子 session 也會在 `gone` 回報一次。
+  - 沒有新消息、而且已沒有執行中的子 session 時回 `gone`，不會永遠等下去。
+  - 每次帶的 `--until` 要一致：游標會越過當次沒在等的變化。
+  - 限制：worker 一直停在 `waiting`、只是換了另一個提示時不算新的變化。
+- 只能搭配 `--any`；`prompted` 不是狀態變化，不能和 `--since` 併用。
 
 ### 12.5 介面契約增補
 
@@ -503,29 +537,32 @@ P0（已實作）：
 - 新錯誤碼：`name_taken`、`bad_name`（exit 1）。
 - CLI 的 `new --prompt` 最後輸出 `{ id, name, firstMessageSent: boolean }`（沒給 prompt 時就是 `new` 的原始 result）。
 
-P1（未實作）：
+P1（已實作）：
 
-| cmd | 新增 args | result 變更 |
+| cmd | 新增 args | result |
 |---|---|---|
-| `wait` | `output?: string` | 待定（需帶輸出游標，見下） |
-| `keys`（新） | `{ target, keys: string[] }` | `{ id, stateSeq }` |
-| `read`（新） | `{ target, lines?: number }` | `{ id, text }` |
+| `wait` | `until` 可為逗號分隔的多個條件 | 不變 |
+| `wait`（子 session） | `since?: number`（只能搭配 `children: "any"`，與 `after` 互斥） | 加 `cursor: number`；帶 `since` 時沒有 `stateSeqs` |
+| `wait`（輸出） | `{ target, output: string, since?: number, pollMs }`，不帶 `until`／`after` | `{ matched, session, stateSeq, outputCursor: number }` |
+| `new` | `shared?: boolean`（缺省 `false`） | 加 `outputCursor` |
+| `split`、`send` | 不變 | 加 `outputCursor: number \| null`（ACP 為 `null`） |
+| `keys`（新） | `{ target, keys: string[] }` | `{ id, stateSeq, outputCursor }` |
+| `read`（新） | `{ target, lines?: number }`（1～2000，缺省 100） | `{ id, text }` |
 
-- 新錯誤碼：`not_descendant`（exit 4，`read`／`wait --output` 的 target 不在子孫中）。
+- `PublicSession` 加 `shared: boolean`、`exited: boolean`、`exitCode: number | null`。
+- 新錯誤碼：`not_descendant`（exit 4，`read`／`wait --output` 的 target 既不是子孫也不是 shared）。`stale` 也用於失效的 `outputCursor`，`failed` 也用於等不到輸出就結束。
 - 新設定 key：`ctlAllowRead`（預設 `false`）。
-- `wait --output` 的長輪詢之間會有空窗：上一輪結束到下一輪開始之間的輸出會漏掉。實作時 Rust 端要為每個 PTY 記累計位元組數與一段去除 ANSI 後的近期輸出，result 回傳 `outputCursor`，CLI 下一輪帶回。
 
 CLI 語法：
 
 ```
-helm-ctl new [...] [--launcher ID | --command CMD] [--name N] [--prompt TEXT | --prompt-file F] [--timeout SEC]
+helm-ctl new [...] [--launcher ID | --command CMD] [--name N] [--prompt TEXT | --prompt-file F] [--timeout SEC] [--shared]
 helm-ctl split <target> (--right | --down) [...] [--name N]
 helm-ctl list [--workspace W] [--children] [--json]
-helm-ctl wait <target> --until <cond> [--after N] [--timeout SEC]
-helm-ctl wait --children (--any | --all) --until <cond> [--timeout SEC]
+helm-ctl wait <target> --until <cond>[,<cond>...] [--after N] [--timeout SEC]
+helm-ctl wait <target> --output TEXT [--since CURSOR] [--timeout SEC]
+helm-ctl wait --children (--any [--since CURSOR] | --all) --until <cond>[,<cond>...] [--timeout SEC]
 helm-ctl close <target> [--tree]
-# P1
-helm-ctl wait <target> --output <regex> [--timeout SEC]
 helm-ctl keys <target> <key>...
 helm-ctl read <target> [--lines N]
 ```
@@ -535,4 +572,4 @@ helm-ctl read <target> [--lines N]
 1. **名稱不持久化**（已決定）：名稱供腳本在本次執行中指定 worker。即使 Helm 會自動接續關閉時仍在執行的 agent，保留舊名稱也會占用新一輪腳本要用的名稱，讓 `new`／`split` 遇到 `name_taken`。
 2. **`spawnedBy` 隨 session 持久化**（已決定）：`sessions.json` 只保存連接存活 session 的建立關係，包含已關閉的中間節點。重啟後，`list --children`、`wait --children` 能認出還原的直接子 session，`close --tree` 也能找到還原的子孫。名稱、`firstMessage` 與 `influencedBy` 只在本次執行有效。
 3. **審批開關的建議值**：§4.4 允許 orchestrator 核准自己開出的子 session。若使用者的流程規定「agent 不得替使用者按審批」，`ctlAllowApproval` 應維持關閉；文件要寫明這是使用者的選擇，不是 Helm 的限制。
-4. **P1 要不要做**：若開發環境繼續交給 hc，④⑤⑥ 可以延後；其中 ⑥ 會鬆動 §9 的界線，即使範圍收窄，也建議等 P0 上線、確定真的需要時再做。
+4. **P1**（2026-12-29 決定）：實作，讓派工與開發環境都能搬離 hc。讀取範圍採「子孫 + 開啟者明確 `--shared`」。Helm 關閉時 dev 也會停，不做常駐 daemon。

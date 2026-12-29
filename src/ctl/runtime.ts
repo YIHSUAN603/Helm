@@ -43,6 +43,17 @@ const names = new Map<string, string>();
 let spawnedBy = new Map<string, string>();
 /** `new --prompt` 的第一句狀態（§12.3 ②）；session 關閉時刪除。 */
 const firstMessages = new Map<string, FirstMessageState>();
+/** `new --shared` 開出的 session；關閉時刪除，不持久化。 */
+const shared = new Set<string>();
+/** PTY 的結束碼（不明時為 null）；session 關閉時刪除。 */
+const exitCodes = new Map<string, number | null>();
+/**
+ * 所有 session 共用的遞增時間軸（`wait --children --since` 的 cursor）。從現在的毫秒數
+ * 起跳，Helm 重啟後舊的 cursor 才不會比新的事件還大。
+ */
+let tick = Date.now();
+/** 結束的 tick：PTY 結束或 session 關閉，取先發生的。關閉後保留到 closedIds 淘汰。 */
+const endedAt = new Map<string, number>();
 /** 最近關掉的 session（新的在尾端）。只給 wait 判斷「已結束」用，有上限。 */
 const closedIds: string[] = [];
 /** 最近關掉的 session 的名稱 → id，與 closedIds 同步裁切。 */
@@ -56,7 +67,12 @@ function sync(sessions: readonly Session[]): void {
   for (const s of sessions) {
     alive.add(s.id);
     const book = stateBooks.get(s.id);
-    stateBooks.set(s.id, book ? advanceStateBook(book, s.agentState) : initialStateBook(s.agentState));
+    const next = book
+      ? advanceStateBook(book, s.agentState, tick + 1)
+      : initialStateBook(s.agentState, tick + 1);
+    if (next !== book) tick += 1;
+    stateBooks.set(s.id, next);
+    if (s.status === "exited" && !endedAt.has(s.id)) endedAt.set(s.id, ++tick);
     const prompt = promptBooks.get(s.id) ?? INITIAL_PROMPT_BOOK;
     promptBooks.set(s.id, advancePromptBook(prompt, currentPrompt(s)));
   }
@@ -73,9 +89,13 @@ function sync(sessions: readonly Session[]): void {
       names.delete(id);
     }
     firstMessages.delete(id);
+    shared.delete(id);
+    exitCodes.delete(id);
+    if (!endedAt.has(id)) endedAt.set(id, ++tick);
     closedIds.push(id);
     if (closedIds.length > CLOSED_IDS_CAP) {
       for (const dropped of closedIds.splice(0, closedIds.length - CLOSED_IDS_CAP)) {
+        endedAt.delete(dropped);
         for (const [n, nid] of closedNames) if (nid === dropped) closedNames.delete(n);
       }
     }
@@ -135,6 +155,27 @@ export function recentlyClosedIds(): readonly string[] {
   return closedIds;
 }
 
+export function currentTick(): number {
+  return tick;
+}
+
+export function endedAtOf(id: string): number | null {
+  return endedAt.get(id) ?? null;
+}
+
+export function sharedIds(): ReadonlySet<string> {
+  return shared;
+}
+
+/** 在 setStatus("exited") 之前呼叫：等待中的 wait 會在那一刻讀結束碼。 */
+export function recordExitCode(id: string, code: number | null): void {
+  if (stateBooks.has(id)) exitCodes.set(id, code);
+}
+
+export function exitCodeOf(id: string): number | null {
+  return exitCodes.get(id) ?? null;
+}
+
 export function nameOf(id: string): string | null {
   return names.get(id) ?? null;
 }
@@ -184,10 +225,11 @@ export function setFirstMessage(id: string, state: FirstMessageState): void {
  * 呼叫端負責在「同一個同步區段」裡先確認名稱沒被占用再建立 session —— JS 是
  * 單執行緒，檢查與這裡之間沒有 await 就不會有兩個請求搶到同一個名稱。
  */
-export function recordSpawn(caller: string, child: string, name: string | undefined): void {
+export function recordSpawn(caller: string, child: string, name: string | undefined, isShared = false): void {
   influence = withSpawnInfluence(influence, caller, child);
   if (spawnedBy.get(child) !== caller) spawnedBy = new Map(spawnedBy).set(child, caller);
   if (name !== undefined) names.set(child, name);
+  if (isShared) shared.add(child);
   // 建立 session 時的通知早於這筆紀錄，補一次，ACP 的 worker 列才看得到它。
   emitChange();
 }

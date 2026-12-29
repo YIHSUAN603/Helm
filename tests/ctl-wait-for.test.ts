@@ -7,9 +7,11 @@ import {
   advanceStateBook,
   cannotFinish,
   evaluateChildren,
+  evaluateChildrenSince,
   initialStateBook,
   matchesWait,
   type StateBook,
+  type ChildNews,
   type WaitView,
 } from "../src/ctl/waitFor.ts";
 import type { AgentState } from "../src/agents/types.ts";
@@ -115,11 +117,11 @@ const views = new Map<string, WaitView>([
   ["c", view(flashChild)],
 ]);
 const ev = (
-  until: Parameters<typeof evaluateChildren>[0],
+  until: Parameters<typeof evaluateChildren>[0][number],
   mode: "any" | "all",
   snap: string[],
   after?: Record<string, number>,
-) => evaluateChildren(until, mode, snap, views, after);
+) => evaluateChildren([until], mode, snap, views, after);
 
 check("any：有一個此刻 done → 成立，只列符合的", (() => {
   const v = ev("done", "any", ["a", "b"]);
@@ -159,5 +161,41 @@ check("all + done：有一個出錯 → 立刻不可能", (() => {
 check("any + done：還有人在忙就繼續等", !ev("done", "any", ["a", "bad"]).impossible);
 check("any + done：其他都關了或出錯 → 不可能（含基準之前的錯誤）", ev("done", "any", ["bad", "gone"], { bad: toErr.seq, gone: 0 }).impossible);
 check("finished 照樣算數", ev("finished", "all", ["b", "bad"]).matched);
+
+// 多個條件：任一成立
+const either = ["finished", "waiting"] as const;
+check("finished,waiting：跳審批會返回", matchesWait(either, view(toWait), 0));
+check("finished,waiting：完成也會返回", matchesWait(either, view(afterDone), sentAt));
+check("finished,waiting：還在忙就不成立", !matchesWait(either, view(afterThinking), sentAt));
+check("done,waiting：出錯後兩個都等不到", cannotFinish(["done", "waiting"], failed));
+check("done,idle：出錯後仍可能 idle，不提早失敗", !cannotFinish(["done", "idle"], failed));
+
+// --since：以全域 tick 計，只看游標之後的變化
+const news = (id: string, states: [AgentState | undefined, number][], endedAt: number | null = null, closed = false): ChildNews => {
+  let book = initialStateBook(undefined, states[0]?.[1] ?? 0);
+  for (const [state, at] of states) book = advanceStateBook(book, state, at);
+  return {
+    id,
+    endedAt,
+    view: closed
+      ? null
+      : { state: book.state, stateSeq: book.changedAt, lastEntered: book.enteredAt, exited: endedAt !== null },
+  };
+};
+const since = (until: ("done" | "finished" | "waiting" | "idle")[], kids: ChildNews[], at: number) => {
+  const v = evaluateChildrenSince(until, kids, at);
+  return v.matched ? [...v.matchedIds, ...v.goneIds].join() : v.impossible ? "impossible" : "wait";
+};
+const reviewed = news("a", [["thinking", 10], ["done", 11]]);
+const working = news("b", [["thinking", 12]]);
+check("since：看過的 done 不再返回", since(["finished"], [reviewed, working], 12) === "wait");
+check("since：游標之後的 done 才返回，而且只列它", since(["finished"], [reviewed, news("b", [["thinking", 12], ["done", 13]])], 12) === "b");
+check("since：再做一輪又 done 會再返回", since(["finished"], [news("a", [["done", 11], ["thinking", 13], ["done", 14]])], 12) === "a");
+check("since：一閃而過的 waiting 不漏", since(["finished", "waiting"], [news("a", [["waiting", 13], ["thinking", 14]])], 12) === "a");
+check("since：結束只回報一次", since(["finished"], [news("a", [], 13), working], 12) === "a" && since(["finished"], [news("a", [], 13), working], 13) === "wait");
+check("since：先結束、後來才關閉的不再回報", since(["finished"], [news("a", [], 13, true), working], 13) === "wait");
+check("since：關閉不滿足 done，還有別人就繼續等", since(["done"], [news("a", [], 13, true), working], 12) === "wait");
+check("since：閒置但還活著的可以再派工，繼續等", since(["finished"], [reviewed], 12) === "wait");
+check("since：沒有還在執行的子 session → 不可能", since(["finished"], [news("a", [], 11), news("c", [], 12, true)], 12) === "impossible");
 
 console.log(`ctl-wait-for: ${passed} checks passed`);
