@@ -46,6 +46,8 @@ const MAX_PENDING: usize = 16;
 
 /// 前端一般指令的回覆期限；`wait` 在 pollMs 之上再加這段（契約 §11.2）。
 const REPLY_GRACE: Duration = Duration::from_millis(5000);
+/// `send` 按 Enter 前最多等多久（與前端 `enterMaxWaitMs` 的上限一致）。
+const SEND_MAX_MS: u64 = 25_000;
 
 /// `wait` 單次長輪詢的上限；CLI 會帶著同一個 `after` 自動續等。
 const MAX_POLL_MS: f64 = 60_000.0;
@@ -275,10 +277,14 @@ fn parse_ctl_body(body: &[u8]) -> Result<CtlCommand, String> {
 }
 
 /// 等前端回覆的期限：`wait` 是長輪詢，前端最多抓著 `pollMs`（夾在 0..=60000）
-/// 才回 `matched: false`，所以期限要在那之上再加寬限；其他指令只給寬限。
+/// 才回 `matched: false`，所以期限要在那之上再加寬限；`send` 要等終端機讀完文字
+/// 才按 Enter，另加 `SEND_MAX_MS`；其他指令只給寬限。
 /// pollMs 缺省、非數字或為負都當 0——參數錯誤由前端回 bad_request，這裡只
 /// 保證期限有上下界，不讓一個請求無限期佔住名額。
 fn reply_deadline(cmd: &str, args: &Value, grace: Duration) -> Duration {
+    if cmd == "send" {
+        return Duration::from_millis(SEND_MAX_MS) + grace;
+    }
     if cmd != "wait" {
         return grace;
     }
@@ -563,6 +569,7 @@ mod tests {
         let g = REPLY_GRACE;
         let ms = Duration::from_millis;
         assert_eq!(reply_deadline("list", &json!({"pollMs": 30000}), g), g);
+        assert_eq!(reply_deadline("send", &json!({}), g), ms(30000));
         assert_eq!(
             reply_deadline("wait", &json!({"pollMs": 30000}), g),
             ms(35000)

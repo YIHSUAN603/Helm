@@ -46,7 +46,18 @@ export interface TerminalOutput {
 
 const outputs = new Map<string, TerminalOutput>();
 const listeners = new Map<string, Set<() => void>>();
+const arrivals = new Map<string, number>();
 let lastCursor = 0;
+
+/** 收到 PTY 位元組就記下時間；不等 xterm 解析，視窗縮到最小時它的計時器會變慢。 */
+export function noteOutput(id: string): void {
+  arrivals.set(id, Date.now());
+}
+
+/** 最後一次收到輸出的時間，沒有過是 0。 */
+export function lastOutputAt(id: string): number {
+  return arrivals.get(id) ?? 0;
+}
 
 export function terminalOutput(id: string): TerminalOutput | undefined {
   return outputs.get(id);
@@ -154,6 +165,9 @@ export function registerTerminalOutput(id: string, term: Terminal): () => void {
   return () => {
     parsed.dispose();
     reset.dispose();
-    if (outputs.get(id) === output) outputs.delete(id);
+    if (outputs.get(id) === output) {
+      outputs.delete(id);
+      arrivals.delete(id);
+    }
   };
 }

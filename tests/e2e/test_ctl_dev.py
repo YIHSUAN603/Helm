@@ -132,6 +132,16 @@ def main():
              call("read", {"target": "dev", "lines": 2}, other)["result"]["text"], "紅 1\nlast")
         r.eq("unknown cursor -> stale", matched(wait_out("x", since=999999)), "stale")
 
+        # 6b. send：程式還在讀貼上的文字（持續重繪）時不按 Enter，安靜後才按
+        page.evaluate("window.__ptyWrites = []")
+        sending = send("send", {"target": "dev", "text": "x" * 500, "enter": True})
+        for _ in range(8):
+            page.wait_for_timeout(150)
+            output(dev, "\x1b[0m")
+        r.eq("Enter waits while the text is still being read", len(page.evaluate("window.__ptyWrites")), 1)
+        r.eq("send ok once the terminal is quiet", reply(sending).get("ok"), True)
+        r.eq("then Enter is pressed", page.evaluate("window.__ptyWrites.at(-1).data"), "\r")
+
         # 7. 結束：最後一批輸出算數，沒出現就立刻失敗，結束碼公開
         waiting = send("wait", {"target": "dev", "output": "never", "pollMs": 5000})
         lucky = send("wait", {"target": "dev", "output": "final words", "pollMs": 5000})

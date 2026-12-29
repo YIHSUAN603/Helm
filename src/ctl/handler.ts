@@ -20,7 +20,7 @@ import { ptyWrite } from "../ipc/pty";
 import { dirExists } from "../ipc/paths";
 import { ctlReply, listenCtlRequest, type CtlRequestEvent } from "../ipc/ctl";
 import type { AgentLauncher } from "../agents/types";
-import { encodeSendData, type CtlFailure, type CtlRequest, type CtlResponse } from "./protocol";
+import type { CtlFailure, CtlRequest, CtlResponse } from "./protocol";
 import { preflight } from "./preflight";
 import { checkApprovalState } from "./authorize";
 import { findLauncher, findWorkspace } from "./lookup";
@@ -62,6 +62,7 @@ import {
   startCtlRuntime,
   stateBookOf,
 } from "./runtime";
+import { typeText, type TypeResult } from "./typeText";
 
 function ok(result: unknown): CtlResponse {
   return { ok: true, result };
@@ -367,8 +368,7 @@ async function runSend(
   // 邊緣，送出當下殘留的上一輪 done 不會讓 wait 立刻返回。
   const before = stateBookOf(target.id).seq;
   const outputCursor = outputCursorOf(target.id);
-  // isUserInput = true（§10 已決定）：等同使用者打字，剛開的空 session 也會因此
-  // 被標成已使用，行為和真的打字一致。
+  let typed: TypeResult = "ok";
   if (target.kind === "acp") {
     if (target.agentState === "waiting") {
       return fail({ code: "invalid_state", message: "The ACP agent is waiting for a decision or an answer in Helm" });
@@ -386,13 +386,21 @@ async function runSend(
       return fail({ code: "invalid_state", message: messages[result.reason] });
     }
   } else {
-    await ptyWrite(target.id, encodeSendData(req.text, req.paste, req.enter), true);
+    typed = await typeText(target.id, req.text, req.paste, req.enter);
   }
   recordSendInfluence(callerId, target.id);
   // 稽核只記長度：送出的文字可能是密碼，不能留在通知中心與 events.jsonl。
   recordCtlAudit(
     sendAuditEntry(req, callerTitle(callerId), { id: target.id, title: target.title }),
   );
+  if (typed !== "ok") {
+    return fail({
+      code: "invalid_state",
+      message: typed === "exited"
+        ? "This session exited before Enter was pressed"
+        : "A prompt appeared before Enter was pressed; the text was typed but not submitted",
+    });
+  }
   // id 是解析後的完整 session id：CLI 的 `send --wait` 拿它去等，`@active` 這類
   // 參照才不會在送出與等待之間被重新解析成另一個 session。
   return ok({ id: target.id, stateSeq: before, outputCursor });

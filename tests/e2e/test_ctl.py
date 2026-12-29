@@ -171,9 +171,10 @@ def main():
         before = resp["result"]["stateSeq"]
         writes = page.evaluate("window.__ptyWrites")
         r.eq(
-            "send writes the bracketed paste and a trailing CR as user input",
+            "send writes the bracketed paste, then Enter separately, as user input",
             writes,
-            [{"id": child, "data": "\x1b[200~line1\nline2\x1b[201~\r", "isUserInput": True}],
+            [{"id": child, "data": "\x1b[200~line1\nline2\x1b[201~", "isUserInput": True},
+             {"id": child, "data": "\r", "isUserInput": True}],
         )
         audit = page.evaluate(
             "async () => (await import('/src/store/notifications.ts')).useNotificationsStore.getState()"
@@ -277,6 +278,22 @@ def main():
         )
         r.check("nothing reached the waiting session's PTY", page.evaluate("window.__ptyWrites").__len__() == 0)
         store("s.getState().setAgentState(arg, 'thinking')", child)
+
+        # 文字與 Enter 之間跳出的審批不能被那個 Enter 按掉；審批開關開著也一樣。
+        settings(ctlAllowApproval=True)
+        pending = send("send", {"target": child, "text": "next", "enter": True})
+        page.wait_for_function("window.__ptyWrites.length === 1")
+        store("s.getState().setAgentState(arg, 'waiting', 'Bash: rm -rf dist', 'approval')", child)
+        r.eq("a prompt that appears before Enter blocks it", code(reply(pending)), "invalid_state")
+        r.eq("only the text was written", [w["data"] for w in page.evaluate("window.__ptyWrites")], ["next"])
+        store("s.getState().setAgentState(arg, 'thinking')", child)
+        settings(ctlAllowApproval=False)
+
+        # 同時送兩則：第二則要等第一則按完 Enter。
+        page.evaluate("window.__ptyWrites = []")
+        both = [send("send", {"target": child, "text": t, "enter": True}) for t in ("one", "two")]
+        r.check("both sends ok", all(reply(b).get("ok") for b in both))
+        r.eq("concurrent sends do not interleave", [w["data"] for w in page.evaluate("window.__ptyWrites")], ["one", "\r", "two", "\r"])
 
         # 10. close：PTY 被結束；之後 wait --until exit 回 matched:true, session:null。
         resp = call("close", {"target": child})
@@ -383,9 +400,10 @@ def main():
         resp = reply(pending)
         r.eq("idle sends the first message", resp["result"]["session"]["firstMessage"], "sent")
         r.eq(
-            "first message is a bracketed paste plus Enter, as user input",
+            "first message is a bracketed paste, then Enter, as user input",
             [w for w in page.evaluate("window.__ptyWrites") if w["id"] == wp],
-            [{"id": wp, "data": "\x1b[200~do it\x1b[201~\r", "isUserInput": True}],
+            [{"id": wp, "data": "\x1b[200~do it\x1b[201~", "isUserInput": True},
+             {"id": wp, "data": "\r", "isUserInput": True}],
         )
         audit = page.evaluate(
             "async () => (await import('/src/store/notifications.ts')).useNotificationsStore.getState()"
