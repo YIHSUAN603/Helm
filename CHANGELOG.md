@@ -4,6 +4,17 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.30.4](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.4) - 2026-12-29
+
+### Added
+
+- `helm-ctl read` prints the last lines of a terminal, and `helm-ctl wait --output TEXT` waits until text appears there. Both need the new **Allow scripts to read terminal output** setting, which is off by default.
+- Scripts can read only terminals they created, directly or through another terminal, and terminals opened with `helm-ctl new --shared`. Terminals you open yourself can never be read.
+- `helm-ctl keys` presses named keys in a terminal, such as `enter`, `esc`, the arrow keys or `ctrl+c`. It follows the same permissions as `send`.
+- `helm-ctl wait --children --any --since CURSOR` reports only what changed after the previous call, so a worker you have already handled no longer makes it return immediately.
+- `--until` accepts several conditions separated by commas and returns when any of them is met.
+- `helm-ctl` JSON output for a session now includes `exited` and `exitCode`.
+
 ## [0.30.3](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.3) - 2026-12-29
 
 ### Added
