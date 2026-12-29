@@ -34,7 +34,7 @@ import { initialSessionTracker } from "../../store/initialSession";
 import { registerPromptScreen } from "../../store/promptNotifications";
 import { noteOutput, registerTerminalOutput } from "../../ctl/terminalOutput";
 import { scanRows } from "./scanRows";
-import { joinLogicalLines } from "./replay";
+import { joinLogicalLines, readSnapshotRows } from "./replay";
 import { createScanScheduler } from "./scanScheduler";
 import {
   registerScrollbackSource,
@@ -129,16 +129,12 @@ function readBufferText(term: XTerm, scanFloor: number): string {
 }
 
 /** 從 buffer.normal 抽出捲動歷史（給 scrollback 快照用；見 scrollback.ts）。 */
-function readNormalBuffer(term: XTerm): { text: string; wrapped: boolean }[] {
+function readNormalBuffer(term: XTerm, skip: number) {
   const buf = term.buffer.normal;
-  const out: { text: string; wrapped: boolean }[] = [];
-  const end = buf.length;
-  for (let row = 0; row < end; row += 1) {
+  return readSnapshotRows(buf.length, (row) => {
     const line = buf.getLine(row);
-    if (!line) continue;
-    out.push({ text: line.translateToString(true), wrapped: line.isWrapped });
-  }
-  return out;
+    return line && { text: line.translateToString(true), wrapped: line.isWrapped };
+  }, skip);
 }
 
 function TerminalImpl({
@@ -305,7 +301,7 @@ function TerminalImpl({
     // 會餵給 agent 感知（掃描、活動燈、scrollback 快照）的 PTY：一般 session。
     const observed = !program && !plain;
     if (observed) {
-      registerScrollbackSource(id, term, () => readNormalBuffer(term), () => writesPending > 0);
+      registerScrollbackSource(id, term, (skip) => readNormalBuffer(term, skip), () => writesPending > 0);
     }
 
     const unregisterOutput = observed ? registerTerminalOutput(id, term) : () => {};
