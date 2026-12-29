@@ -2,11 +2,16 @@
 // 讀進來的內容也套上限（不需 GUI / Tauri）。
 // 執行：node --experimental-strip-types tests/scrollback-snapshot.test.ts
 import assert from "node:assert";
+import { test } from "node:test";
 import {
+  buildSnapshotLines,
+  MAX_SNAPSHOT_CHARS,
   MAX_SNAPSHOT_LINES,
   parseSnapshot,
+  readSnapshotRows,
   serializeSnapshot,
   SNAPSHOT_VERSION,
+  type SnapshotRow,
 } from "../src/components/Terminal/replay.ts";
 import { scrollbackFileName, SCROLLBACK_PREFIX } from "../src/ipc/appStore.ts";
 
@@ -16,6 +21,79 @@ function check(name: string, cond: boolean) {
   passed++;
   console.log(`  ok - ${name}`);
 }
+
+// ---- 從尾端擷取，與原本讀完整個 buffer 的結果比對 ----
+
+function compareSnapshot(rows: SnapshotRow[], skip = 0) {
+  let reads = 0;
+  const tail = readSnapshotRows(rows.length, (i) => {
+    assert.ok(i >= skip && i < rows.length);
+    reads++;
+    return rows[i];
+  }, skip);
+  assert.deepStrictEqual(buildSnapshotLines(tail), buildSnapshotLines(rows, skip));
+  return reads;
+}
+
+const history = Array.from({ length: 100_000 }, (_, i) => ({ text: String(i), wrapped: false }));
+check("十萬列一般輸出只讀最後一千列", compareSnapshot(history) === MAX_SNAPSHOT_LINES);
+check("空 buffer 不讀取任何列", compareSnapshot([]) === 0);
+check("重播標記超出範圍時不讀取任何列", compareSnapshot(history, history.length + 1) === 0);
+
+const banner = { text: "── 上次啟動的畫面 ──", wrapped: false };
+const wrap = { text: "續行", wrapped: true };
+const blanks = Array.from({ length: 2000 }, (_, i) => ({ text: " \x00\t", wrapped: i % 2 === 1 }));
+const recent = history.slice(1 - MAX_SNAPSHOT_LINES);
+check(
+  "裁掉尾端空白後仍讀到最早一行的行首，重接後才檢查框線",
+  compareSnapshot([banner, wrap, ...recent, ...blanks]) === 2 + recent.length + blanks.length,
+);
+check(
+  "被行數上限排除的框線不影響快照",
+  compareSnapshot([banner, ...recent, wrap, wrap, { text: "末行", wrapped: false }]) === MAX_SNAPSHOT_LINES + 2,
+);
+check("重播標記落在續行時從該列開始", compareSnapshot([banner, wrap, wrap], 1) === 2);
+const longRow = { text: "字".repeat(MAX_SNAPSHOT_CHARS), wrapped: true };
+check("超長單行先裁字元再檢查框線", compareSnapshot([banner, longRow]) === 2);
+check("超長單行尾端仍檢查框線", compareSnapshot([longRow, { ...banner, wrapped: true }]) === 2);
+
+test("最後一個邏輯行保留全是空白的續行", () => {
+  const rows = [{ text: "abc", wrapped: false }, { text: "     ", wrapped: true }];
+  const tail = readSnapshotRows(rows.length, (i) => rows[i]);
+  assert.deepStrictEqual(buildSnapshotLines(tail), ["abc     "]);
+});
+
+// 固定亂數種子，失敗時能重現相同的折行、空白、控制字元與重播位置。
+let seed = 42;
+function random(limit: number) {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  return Math.floor((seed / 2 ** 32) * limit);
+}
+
+test("隨機折行的快照與完整讀取一致，涵蓋行數上限", () => {
+  // 框線另用固定案例驗證，避免隨機組合觸發整份快照丟棄。
+  const fragments = ["", " ", "\x1b\x80", "  中", "abc", "──", "🙂", "x".repeat(256)];
+  const trials = 100;
+  let nonEmpty = 0;
+  let atLimit = 0;
+  for (let trial = 0; trial < trials; trial++) {
+    const rows = Array.from({ length: random(5000) }, () => ({
+      text: fragments[random(fragments.length)],
+      wrapped: random(3) === 0,
+    }));
+    const skip = random(rows.length + 1);
+    if (random(2) === 0) {
+      rows.push({ text: "末行", wrapped: false }, { text: " ".repeat(1 + random(80)), wrapped: true });
+    }
+    const expected = buildSnapshotLines(rows, skip);
+    if (expected.length > 0) nonEmpty++;
+    if (expected.length === MAX_SNAPSHOT_LINES) atLimit++;
+    const tail = readSnapshotRows(rows.length, (i) => rows[i], skip);
+    assert.deepStrictEqual(buildSnapshotLines(tail), expected, `第 ${trial + 1} 組`);
+  }
+  assert.ok(nonEmpty > trials / 2, `只有 ${nonEmpty} 組快照有內容`);
+  assert.ok(atLimit > 0, "至少一組快照應達到行數上限");
+});
 
 // ---- 往返 ----
 
