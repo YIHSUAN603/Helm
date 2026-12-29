@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::Deserialize;
@@ -340,6 +342,43 @@ pub(crate) fn default_shell_command() -> (String, Vec<String>) {
     ("/bin/zsh".to_string(), vec![])
 }
 
+/// 未滿一批時，兩次送出的最短間隔。
+const OUTPUT_BATCH_WINDOW: Duration = Duration::from_millis(8);
+/// 合併的上限。Tauri 對 1024 bytes 以上的訊息改走非同步 fetch，最後一批可能比
+/// exit 事件晚到；前端每則訊息也只解析最後 200 行。兩者都要求單批保持小。
+const OUTPUT_BATCH_MAX: usize = 1023;
+
+/// 合併 PTY 輸出再送。macOS 的 PTY 一次常只讀得到幾十 bytes，而每則 Channel
+/// 訊息都是一次 webview eval，逐塊送會在大量輸出時產生數十萬次 eval。
+/// 安靜之後的第一塊立刻送出，打字回顯不會變慢；本來就超過上限的一塊原樣送出。
+/// 讀取端結束且佇列送完，或 `send` 回 false（webview 已不在）時返回。
+fn forward_output(rx: &Receiver<Vec<u8>>, mut send: impl FnMut(Vec<u8>) -> bool) {
+    let mut last_sent: Option<Instant> = None;
+    // 裝不進上一批的那一塊。
+    let mut carried: Option<Vec<u8>> = None;
+    while let Some(mut batch) = carried.take().or_else(|| rx.recv().ok()) {
+        if let Some(deadline) = last_sent.map(|at| at + OUTPUT_BATCH_WINDOW) {
+            while batch.len() < OUTPUT_BATCH_MAX {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(left) {
+                    Ok(chunk) if batch.len() + chunk.len() <= OUTPUT_BATCH_MAX => {
+                        batch.extend_from_slice(&chunk)
+                    }
+                    Ok(chunk) => {
+                        carried = Some(chunk);
+                        break;
+                    }
+                    Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }
+        if !send(batch) {
+            return;
+        }
+        last_sent = Some(Instant::now());
+    }
+}
+
 /// 建立一條新的 PTY 並啟動 shell，同時開一條讀取執行緒把輸出串流到前端。
 /// Output goes through the invoke Channel as raw bytes (no base64, no JSON,
 /// ordered delivery); only the once-per-lifetime exit stays on an event
@@ -526,9 +565,7 @@ pub fn pty_spawn(
         reap(old);
     }
 
-    // 讀取執行緒：把 PTY 輸出串流給前端。
-    // 64KB reads keep the message rate bounded under floods (the kernel PTY
-    // buffer batches producer writes between reads).
+    // 讀取執行緒只負責讀，另一條執行緒合併後送給前端（見 forward_output）。
     let id = options.id.clone();
     let exit_status = Arc::new(Mutex::new(None::<u32>));
     #[cfg(windows)]
@@ -562,22 +599,26 @@ pub fn pty_spawn(
     }
     std::thread::spawn(move || {
         let exit_event = format!("pty://exit/{id}");
-        let mut buf = vec![0u8; 65536];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => break, // EOF：子行程結束
-                Ok(n) => {
-                    // Send failure means the webview side is gone; stop reading.
-                    if on_output
-                        .send(InvokeResponseBody::Raw(buf[..n].to_vec()))
-                        .is_err()
-                    {
-                        break;
+        // 有界佇列：前端送不動時讓讀取端停下來，記憶體不會無限成長。
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 65536];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break, // EOF：子行程結束
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
                     }
                 }
-                Err(_) => break,
             }
-        }
+        });
+        // 佇列送完才會返回，exit 事件在最後一段輸出之後才送出。只保證 Rust 端的順序：
+        // 單次就讀到 1024 bytes 以上時走非同步 fetch，前端仍可能先收到 exit。
+        forward_output(&rx, |batch| {
+            on_output.send(InvokeResponseBody::Raw(batch)).is_ok()
+        });
         // 讀取結束（EOF / 讀取錯誤 / 前端斷線）：從表裡移除並回收子行程，
         // 否則自然結束的 shell 會留下殭屍子行程、fd 洩漏在表裡直到 pty_kill。
         // 只動屬於自己這一代的那筆：pty_kill 先移除、或同一個 id 已重新 spawn 時
@@ -695,6 +736,117 @@ pub(crate) fn dirs_home() -> Option<String> {
 mod tests {
     use super::*;
     use portable_pty::{native_pty_system, PtySize};
+
+    #[test]
+    fn output_is_batched_in_order_without_loss() {
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        let writer = std::thread::spawn(move || {
+            for i in 0..20_000u32 {
+                tx.send(i.to_le_bytes().to_vec()).unwrap();
+            }
+        });
+        let mut batches: Vec<Vec<u8>> = Vec::new();
+        forward_output(&rx, |b| {
+            batches.push(b);
+            true
+        });
+        writer.join().unwrap();
+        let expected: Vec<u8> = (0..20_000u32).flat_map(u32::to_le_bytes).collect();
+        assert_eq!(batches.concat(), expected);
+        assert!(batches.len() < 2_000, "{} batches", batches.len());
+        assert!(batches.iter().all(|b| b.len() <= OUTPUT_BATCH_MAX));
+    }
+
+    // 裝不下的一塊留到下一批、超過上限的一塊原樣送出，最後一塊也不能遺失。
+    #[test]
+    fn chunks_that_do_not_fit_are_carried_over() {
+        let sizes = [1, 1000, 1000, 5000, 10, 1020];
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        let mut expected = Vec::new();
+        for (i, size) in sizes.iter().enumerate() {
+            let chunk = vec![i as u8; *size];
+            expected.extend_from_slice(&chunk);
+            tx.send(chunk).unwrap();
+        }
+        drop(tx);
+        let mut batches: Vec<Vec<u8>> = Vec::new();
+        forward_output(&rx, |b| {
+            batches.push(b);
+            true
+        });
+        assert_eq!(batches.concat(), expected);
+        assert!(batches
+            .iter()
+            .all(|b| b.len() <= OUTPUT_BATCH_MAX || b.len() == 5000));
+    }
+
+    // 讀取端還開著、之後也沒有輸出：第一塊必須已經送出，不能等下一塊。
+    #[test]
+    fn first_chunk_is_sent_without_waiting_for_more() {
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        let (sent_tx, sent_rx) = std::sync::mpsc::channel();
+        let sender = std::thread::spawn(move || forward_output(&rx, |b| sent_tx.send(b).is_ok()));
+        for chunk in [b"a", b"b"] {
+            tx.send(chunk.to_vec()).unwrap();
+            assert_eq!(sent_rx.recv_timeout(Duration::from_secs(5)).unwrap(), chunk);
+        }
+        drop(tx);
+        sender.join().unwrap();
+    }
+
+    #[test]
+    fn forwarding_stops_when_the_webview_is_gone() {
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        tx.send(b"a".to_vec()).unwrap();
+        tx.send(b"b".to_vec()).unwrap();
+        let mut calls = 0;
+        forward_output(&rx, |_| {
+            calls += 1;
+            false
+        });
+        assert_eq!(calls, 1);
+        drop(rx);
+        assert!(tx.send(b"c".to_vec()).is_err());
+    }
+
+    // 用真正的 PTY 量合併效果：cargo test pty_flood -- --ignored --nocapture
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "measurement"]
+    fn pty_flood_message_count() {
+        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "seq 1 300000"]);
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        let started = Instant::now();
+        let reads = std::thread::spawn(move || {
+            let (mut buf, mut reads, mut raw) = (vec![0u8; 65536], 0, Vec::new());
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                reads += 1;
+                raw.extend_from_slice(&buf[..n]);
+                tx.send(buf[..n].to_vec()).unwrap();
+            }
+            (reads, raw)
+        });
+        let (mut messages, mut sent) = (0, Vec::new());
+        forward_output(&rx, |b| {
+            messages += 1;
+            sent.extend_from_slice(&b);
+            true
+        });
+        child.wait().unwrap();
+        let (reads, raw) = reads.join().unwrap();
+        println!(
+            "{} bytes, {reads} reads, {messages} messages, {:?}",
+            sent.len(),
+            started.elapsed()
+        );
+        // 和實際讀到的內容比，不比固定長度：高負載時從 PTY 讀到的總量偶爾會多幾個 byte。
+        assert!(sent == raw);
+    }
 
     // 第 1 代在等結束碼時，第 2 代 spawn 又結束：第 1 代不能再 emit，否則前端會
     // 拿它的結束碼 0 關掉執行失敗的窗格。
