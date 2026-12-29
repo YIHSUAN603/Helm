@@ -218,10 +218,12 @@ acp?: {
 | 有任何 `tool_call` 為 `pending`／`in_progress` | `tool` |
 | 有待回覆的 `request_permission` | `waiting`（kind `approval`） |
 | 有待回答的阻塞型 `elicitation/create`（不限回合中） | `waiting`（kind `question`）；同時有審批時審批優先 |
-| `stopReason: end_turn` | `done` |
+| `stopReason: end_turn` | `done`；agent 還在工作時維持 `thinking`（見下） |
 | `stopReason: cancelled` | 清除狀態（使用者自己取消，不發完成通知） |
 | `refusal`／`max_tokens`／`max_turn_requests`、JSON-RPC error | `error` |
 | 行程結束且這一輪仍在進行 | `markInterrupted`（同 PTY 的 `onExit`） |
+
+**回合結束後仍在工作**（`runtime.ts` 的 `isWorking`）：這個 pane 有進行中的 `helm-ctl wait`，或 agent 在回合外自己接著輸出或執行工具（背景等待結束後常見），就維持 `thinking`，安靜 15 秒後才算 `done`。ACP v1 沒有 session 狀態，也不通知自主回合的結束，所以只能看安靜多久。不宣告轉接器的 `_meta.jetbrains.air` `asyncTasks`：只要有這個物件，轉接器就把 client 當成 JetBrains AIR，不再送 `rawInput`、`toolName` 與 `parentToolUseId`，審批內容與 Worker 狀態列都會壞。取消與錯誤照實顯示；一般背景指令（例如 dev server）不算工作中。`busy` 不變，使用者仍可直接送出。
 
 `waiting` 優先於其他狀態；權限請求回覆後依剩下的 tool call 重新推導。不需要 `TOOL_HOLD_MS`、`programScanVerdict` 等掃描補丁，也不執行 `onScan`／`onTitle`。通知走 `detectAgentEvent` 的邊緣判斷，所以 `done`／`error`／`stalled`／`interrupted` 與 PTY session 行為一致。`stalled` 的心跳由 ACP runtime 自己記（送出 prompt、`session/update`、權限請求與回覆後）；等待審批期間停止倒數，避免把使用者的沉默當成 agent 卡住。
 

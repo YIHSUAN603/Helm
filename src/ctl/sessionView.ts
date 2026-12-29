@@ -31,6 +31,8 @@ export interface PublicSession {
   stateSince: number | null;
   stateSeq: number;
   stalled: boolean;
+  /** ACP 上一輪以錯誤結束的原因（例如額度用盡）；沒有錯誤或不是 ACP 時為 null。 */
+  error: string | null;
   prompt: { kind: PromptKind; text: string; seq: number } | null;
   usage: {
     cost: number | null;
@@ -70,6 +72,7 @@ export interface ViewContext {
   name: string | null;
   spawnedBy: string | null;
   firstMessage: FirstMessageState | null;
+  error: string | null;
 }
 
 /**
@@ -110,6 +113,7 @@ export function toPublicSession(s: ViewableSession, ctx: ViewContext): PublicSes
     stateSince: numOrNull(s.stateSince),
     stateSeq: ctx.stateSeq,
     stalled: s.stalled === true,
+    error: ctx.error,
     prompt: prompt ? { kind: prompt.kind, text: prompt.text, seq: ctx.promptSeq } : null,
     usage: {
       cost: numOrNull(s.cost),

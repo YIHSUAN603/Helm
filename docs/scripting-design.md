@@ -159,6 +159,10 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 
 `--until` 可用的條件：`done`、`error`、`finished`（`done`、`error` 或 PTY 結束）、`waiting`、`idle`（目前不在 busy，判斷沿用 `isBusyState`）、`exit`。條件判斷寫成純函式 `matchesWait(cond, view, after)`。
 
+**等 `done` 時 worker 失敗**（例如額度用盡）：agent 進入 `error`，或 session 已結束，就立刻回 `failed` 並附上原因，不會一直等到逾時（`cannotFinish`）。`error` 只採用 ACP 回合錯誤與程式自己以 OSC 7501 回報的錯誤；畫面掃描推測的不算，免得啟動畫面上的「failed」字樣讓等待提早失敗。給了 `--after N` 時，N 之前就有的錯誤不算。想把錯誤當成正常結束時用 `finished`。
+
+**ACP 呼叫者的狀態**：ACP pane 執行 `helm-ctl wait`（含 `--children`）期間視為工作中，即使回合已經結束（agent 把指令放到背景執行）。詳見 `acp-design.md` §5.1。
+
 ### 4.3 控制：`new`／`split`／`send`／`rename`／`focus`／`close`
 
 - **預設不搶焦點。** 腳本不該把使用者正在看的畫面切走。`new`／`split` 預設不切換 active session，加 `--focus` 才切換。現有的 `newSession` 和 `splitPane` 都會順帶改變焦點，需要多加一個 `{ focus }` 選項。
@@ -351,6 +355,7 @@ interface PublicSession {
   agent: { id: string; label: string } | null;
   state: AgentState | null; stateSince: number | null; stateSeq: number;
   stalled: boolean;
+  error: string | null; // ACP 上一輪以錯誤結束的原因，沒有時為 null
   prompt: { kind: "approval" | "question" | "plan"; text: string; seq: number } | null;
   usage: { cost: number | null; tokensIn: number | null; tokensOut: number | null; contextLeftPercent: number | null };
 }
@@ -361,7 +366,7 @@ interface PublicSession {
 | code | exit | 產生者 |
 |---|---|---|
 | （成功） | 0 | |
-| `bad_request`、其他未列出的 code | 1 | Rust／前端 |
+| `bad_request`、`failed`（等 `done` 時 worker 出錯或結束）、其他未列出的 code | 1 | Rust／前端 |
 | （CLI 參數錯誤） | 2 | CLI |
 | `not_found`、`ambiguous`、`gone` | 3 | 前端 |
 | `disabled`、`self_influence`、`not_approval`、`no_approval`、`stale`、`invalid_state` | 4 | 前端 |
@@ -451,7 +456,7 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
   - **範圍是第一次輪詢時的快照**：第一次輪詢不帶 `after`，前端以呼叫者此刻的子 session 為範圍，回傳各自的 `stateSeqs`；CLI 之後每次原樣帶回（`after: { [id]: seq }`），等待途中才開出來的子 session 不算。前端只採用 after 表裡確實是呼叫者開出來的 id。
   - 每個子 session「此刻符合，或在自己的基準 seq 之後進入過該狀態」就算符合：後者讓一閃即逝的狀態不會漏，前者讓第一次輪詢時已經 done 的子 session 在之後仍然算數（`--all` 才等得完）。
   - `--any`：任一個符合；`--all`：全部符合。回傳 `changed`（符合的存活子 session）與 `gone`（快照中已關閉的 id）。
-  - 已關閉的子 session 只滿足 `finished`／`exit`。其他條件下，`--all` 有任一個關了、`--any` 全部都關了，就回 `gone`（再等也不可能成立）。
+  - 已關閉的子 session 只滿足 `finished`／`exit`。其他條件下，`--all` 有任一個關了、`--any` 全部都關了，就回 `gone`（再等也不可能成立）。等 `done` 時，出錯或結束的子 session 同樣處理，但回 `failed` 並列出名稱與原因：`--all` 有任一個就立刻回，`--any` 要全部都不可能才回。
   - 呼叫者沒有子 session 時回 `not_found`（exit 3），而不是立刻成立或等到逾時。
 - `list --children`：只列呼叫者的子 session。
 - `close <target> --tree`：連同子孫一起關閉，由葉往根關，呼叫者若在其中則最後關。走訪會穿過已關閉的中間節點。例如 A 開 B、B 開 C、B 先關掉，同一次執行期間仍能從 A 經由 B 找到 C。重啟後，A、C 都有還原才能沿這條路徑找到 C。回傳 `{ closed: string[] }`。

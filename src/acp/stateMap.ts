@@ -73,14 +73,16 @@ export function reduceTurn(state: TurnState, event: TurnEvent): TurnState {
   }
 }
 
-export function deriveAcpAgentState(state: TurnState): AgentState | undefined {
+/** `working`：回合已正常結束，但 agent 還在等 worker 或自己接著做（見 runtime 的 isWorking）。 */
+export function deriveAcpAgentState(state: TurnState, working = false): AgentState | undefined {
   if (state.permissions.size > 0) return "waiting";
   switch (state.phase) {
     case "running":
       return state.activeTools.size > 0 ? "tool" : "thinking";
     case "done":
+      return working ? "thinking" : "done";
     case "error":
-      return state.phase;
+      return "error";
     default:
       return undefined;
   }

@@ -70,6 +70,8 @@ export interface WaitView {
   lastEntered: Partial<Record<AgentState, number>>;
   /** PTY 是否已結束（Session.status === "exited"，一旦結束就不會回頭）。 */
   exited: boolean;
+  /** 目前的 error 是程式自己回報的，不是畫面掃描推測（後者會誤判，不能讓 wait 提早失敗）。 */
+  failed?: boolean;
   /** `new --prompt` 的第一句狀態；沒有這個工作時為 null。 */
   firstMessage?: FirstMessageState | null;
 }
@@ -115,6 +117,15 @@ export function matchesWait(until: WaitUntil, view: WaitView, after?: number): b
   }
 }
 
+/**
+ * 還沒 done，而且這一輪不會 done 了：已出錯或已結束。只適用 `--until done`；給了 after
+ * 時，N 之前就有的錯誤是上一輪的，不算。
+ */
+export function cannotFinish(until: WaitUntil, view: WaitView, after?: number): boolean {
+  if (until !== "done") return false;
+  return view.exited || (view.failed === true && (after === undefined || enteredAfter(view, "error", after)));
+}
+
 /** 已關閉的 session 是否滿足條件：只有「結束」本身算數。 */
 function goneMatches(until: WaitUntil): boolean {
   return until === "exit" || until === "finished";
@@ -126,7 +137,9 @@ export interface ChildrenVerdict {
   matchedIds: string[];
   /** 快照裡已經關閉的子 session。 */
   goneIds: string[];
-  /** 再等也不可能成立（需要的子 session 已經關掉）→ handler 回 gone。 */
+  /** 不符合條件、而且已出錯或結束的存活子 session（只在 `done` 時會有）。 */
+  failedIds: string[];
+  /** 再等也不可能成立（需要的子 session 已經關掉或出錯）→ handler 回 failed 或 gone。 */
   impossible: boolean;
 }
 
@@ -139,7 +152,8 @@ export interface ChildrenVerdict {
  *   一閃即逝、或落在兩次長輪詢之間都不會漏；前者讓第一次輪詢時已經 done 的子
  *   session 在之後的輪詢裡仍然算數（--all 才等得完）。
  * - 已關閉的子 session 只滿足 exit / finished；其他條件下，--all 有任一個關了、
- *   --any 全部都關了，就不可能成立。
+ *   --any 全部都關了，就不可能成立。等 done 時，出錯或結束的子 session 同樣處理
+ *   （看此刻，不看基準：第一次輪詢前就出錯的也不會自己變成 done）。
  */
 export function evaluateChildren(
   until: WaitUntil,
@@ -150,6 +164,7 @@ export function evaluateChildren(
 ): ChildrenVerdict {
   const matchedIds: string[] = [];
   const goneIds: string[] = [];
+  const failedIds: string[] = [];
   for (const id of snapshot) {
     const view = views.get(id);
     if (!view) {
@@ -159,15 +174,16 @@ export function evaluateChildren(
     const base = after?.[id];
     if (matchesWait(until, view) || (base !== undefined && matchesWait(until, view, base))) {
       matchedIds.push(id);
+    } else if (cannotFinish(until, view)) {
+      failedIds.push(id);
     }
   }
   const goneOk = goneMatches(until);
   const satisfied = matchedIds.length + (goneOk ? goneIds.length : 0);
   const matched =
     snapshot.length > 0 && (mode === "any" ? satisfied > 0 : satisfied === snapshot.length);
+  const lost = goneIds.length + failedIds.length;
   const impossible =
-    !matched &&
-    !goneOk &&
-    (mode === "all" ? goneIds.length > 0 : goneIds.length === snapshot.length);
-  return { matched, matchedIds, goneIds, impossible };
+    !matched && !goneOk && (mode === "all" ? lost > 0 : lost === snapshot.length);
+  return { matched, matchedIds, goneIds, failedIds, impossible };
 }

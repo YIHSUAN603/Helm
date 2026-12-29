@@ -13,7 +13,8 @@ use crate::args::{
 use crate::http::{post_ctl, HttpResponse};
 use crate::output::{
     exit_code_for, format_children_state, format_error_text, format_session_detail,
-    format_session_table, format_wait_state, format_workspace_table, to_ascii_json,
+    format_session_table, format_wait_errors, format_wait_state, format_workspace_table,
+    to_ascii_json,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -596,6 +597,15 @@ pub fn execute(
             if !json && result.get("firstMessageSent") == Some(&Value::Bool(false)) {
                 let _ = err.write_all(FIRST_MESSAGE_NOT_SENT.as_bytes());
             }
+            let waited = matches!(
+                command,
+                Command::Wait { .. }
+                    | Command::WaitChildren { .. }
+                    | Command::Send { wait: Some(_), .. }
+            );
+            if !json && waited {
+                let _ = err.write_all(format_wait_errors(&result).as_bytes());
+            }
             0
         }
         Err(failure) => {
@@ -626,6 +636,8 @@ pub fn help_text() -> String {
          --prompt  send TEXT when the agent is ready (OSC 7501 in a terminal, or\n\
          \x20         session/new for ACP). new --json reports firstMessageSent\n\
          <cond>    done | error | finished | waiting | idle | exit | prompted\n\
+         \x20         done fails (exit 1) with the reason once the agent errors or exits;\n\
+         \x20         finished also accepts those\n\
          --json    print stable JSON output; scripts should use this (every command accepts it)\n\
          send -    read the text to send from stdin; put text starting with - after --\n\
          send --wait  waits on the session the text was sent to, even if @active changes\n\

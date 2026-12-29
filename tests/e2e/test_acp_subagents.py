@@ -283,6 +283,8 @@ def main():
         expect(compaction.locator("strong")).to_have_text("kept")
 
         # ── 即時通知 ──
+        # 上面的「after compaction」是回合外的輸出，所以這時算工作中。
+        state_before = session()["state"]
         before = page.evaluate("""async () => (await import('/src/store/notifications.ts')).useNotificationsStore.getState().items.length""")
         notices = pane.locator(".acp-session-notice")
         for _ in range(3):
@@ -293,7 +295,7 @@ def main():
         expect(notices.last).to_contain_text("Test investigator")
         r.eq("notices stay out of the notification center", page.evaluate(
             """async () => (await import('/src/store/notifications.ts')).useNotificationsStore.getState().items.length"""), before)
-        r.eq("a notice does not change the session state", session()["state"], "done")
+        r.eq("a notice does not change the session state", session()["state"], state_before)
         notices.first.get_by_role("button", name="關閉通知").click()
         expect(notices).to_have_count(1)
 

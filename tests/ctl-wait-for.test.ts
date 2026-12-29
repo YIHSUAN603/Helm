@@ -5,6 +5,7 @@ import {
   INITIAL_PROMPT_BOOK,
   advancePromptBook,
   advanceStateBook,
+  cannotFinish,
   evaluateChildren,
   initialStateBook,
   matchesWait,
@@ -142,5 +143,21 @@ check("any + done：還有存活的就繼續等", (() => {
 })());
 check("any + done：全部都關了 → 不可能", ev("done", "any", ["gone", "gone2"]).impossible);
 check("空快照不成立", !ev("finished", "any", []).matched);
+
+// 等 done 時 worker 已出錯或結束（額度用盡等）：提早失敗，不要等到逾時
+const failed = { ...view(toErr), failed: true };
+check("done：出錯就不可能了", cannotFinish("done", failed) && cannotFinish("done", failed, 0));
+check("done：N 之前的錯誤是上一輪的，繼續等", !cannotFinish("done", failed, toErr.seq));
+check("done：畫面掃描推測的 error 不算", !cannotFinish("done", view(toErr)));
+check("done：已結束就不可能了", cannotFinish("done", view(afterThinking, true), 999));
+check("其他條件不受影響", !cannotFinish("waiting", failed) && !cannotFinish("finished", failed));
+views.set("bad", failed);
+check("all + done：有一個出錯 → 立刻不可能", (() => {
+  const v = ev("done", "all", ["a", "bad"]);
+  return v.impossible && JSON.stringify(v.failedIds) === '["bad"]';
+})());
+check("any + done：還有人在忙就繼續等", !ev("done", "any", ["a", "bad"]).impossible);
+check("any + done：其他都關了或出錯 → 不可能（含基準之前的錯誤）", ev("done", "any", ["bad", "gone"], { bad: toErr.seq, gone: 0 }).impossible);
+check("finished 照樣算數", ev("finished", "all", ["b", "bad"]).matched);
 
 console.log(`ctl-wait-for: ${passed} checks passed`);

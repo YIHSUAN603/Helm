@@ -128,6 +128,7 @@ export type CtlErrorCode =
   | "not_found"
   | "ambiguous"
   | "gone"
+  | "failed"
   | "disabled"
   | "self_influence"
   | "not_approval"

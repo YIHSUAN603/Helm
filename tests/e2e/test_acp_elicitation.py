@@ -267,7 +267,8 @@ def main():
         cards.get_by_label("Name").fill("x")
         cards.get_by_role("button", name="送出回答").click()
         r.eq("an idle blocking question is answered", wait_answer("idle")[0]["action"], "accept")
-        expect(status).to_have_attribute("data-state", "ready")
+        # 前面的「Using staging.」是回合外的輸出：安靜 15 秒後才回到 ready。
+        expect(status).to_have_attribute("data-state", "ready", timeout=20_000)
 
         # ── URL 模式 ──
         send("url")
