@@ -4,6 +4,12 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.30.2](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.2) - 2026-12-29
+
+### Fixed
+
+- Typing with an input method (such as Chinese) in a terminal now shows its own underline, highlighted selection and cursor while you compose, including in Claude Code and Codex.
+
 ## [0.30.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.1) - 2026-12-29
 
 ### Changed
