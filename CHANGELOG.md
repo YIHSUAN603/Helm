@@ -4,6 +4,18 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.30.5](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.5) - 2026-12-29
+
+### Changed
+
+- `helm-ctl send --enter` now waits for the terminal to go quiet before it presses Enter, so it returns a little later, and longer texts take longer. If a new prompt appears in the meantime, Enter is not pressed and the command fails instead of answering the prompt.
+
+### Fixed
+
+- Messages sent to Codex with `helm-ctl send --enter` or `helm-ctl new --prompt` no longer stay in its input box without being submitted.
+- Texts sent to the same terminal by several `helm-ctl send` commands at once no longer run together.
+- An agent that has just started and is waiting for its first message, such as Codex, is no longer shown as done.
+
 ## [0.30.4](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.4) - 2026-12-29
 
 ### Added
