@@ -1,6 +1,6 @@
 // 設定 → Agent 整合 → 「腳本控制」區塊（helm-ctl，docs/scripting-design.md §5）。
-// 三個開關的生效時機不同，說明文字必須講清楚：總開關只在 PTY spawn 時讀（已在
-// 跑的終端機不受影響），控制與審批則在每次收到請求時讀（改了立即生效）。
+// 各開關的生效時機不同，說明文字必須講清楚：總開關只在 PTY spawn 時讀（已在
+// 跑的終端機不受影響），控制、讀取與審批則在每次收到請求時讀（改了立即生效）。
 import { useSettingsStore } from "../../store/settings";
 import { useT } from "../../i18n";
 
@@ -9,9 +9,11 @@ export function ScriptControlSection() {
   const ctlEnabled = useSettingsStore((s) => s.ctlEnabled);
   const ctlAllowControl = useSettingsStore((s) => s.ctlAllowControl);
   const ctlAllowApproval = useSettingsStore((s) => s.ctlAllowApproval);
+  const ctlAllowRead = useSettingsStore((s) => s.ctlAllowRead);
   const setCtlEnabled = useSettingsStore((s) => s.setCtlEnabled);
   const setCtlAllowControl = useSettingsStore((s) => s.setCtlAllowControl);
   const setCtlAllowApproval = useSettingsStore((s) => s.setCtlAllowApproval);
+  const setCtlAllowRead = useSettingsStore((s) => s.setCtlAllowRead);
 
   return (
     <section className="settings-group" aria-labelledby="settings-script-control">
@@ -37,6 +39,15 @@ export function ScriptControlSection() {
         />
       </label>
       <p className="settings-hint">{t("settings.ctlAllowControlHint")}</p>
+      <label className="settings-row settings-subrow">
+        <span>{t("settings.ctlAllowRead")}</span>
+        <input
+          type="checkbox"
+          checked={ctlAllowRead}
+          onChange={(e) => setCtlAllowRead(e.target.checked)}
+        />
+      </label>
+      <p className="settings-hint">{t("settings.ctlAllowReadHint")}</p>
       <label className="settings-row settings-subrow">
         <span>{t("settings.ctlAllowApproval")}</span>
         <input

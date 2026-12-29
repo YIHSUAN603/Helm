@@ -193,6 +193,7 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
             command,
             prompt,
             timeout_ms,
+            shared,
             recipe,
             focus,
         } => {
@@ -211,6 +212,7 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
                 );
             }
             // 布林值一律明確送出：前端的缺省值哪天改了，腳本的行為也不會跟著變。
+            m.insert("shared".into(), json!(shared));
             m.insert("recipe".into(), json!(recipe));
             m.insert("focus".into(), json!(focus));
             "new"
@@ -228,6 +230,16 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
             put_opt(&mut m, "name", name);
             m.insert("focus".into(), json!(focus));
             "split"
+        }
+        Command::Keys { target, keys } => {
+            m.insert("target".into(), json!(target));
+            m.insert("keys".into(), json!(keys));
+            "keys"
+        }
+        Command::Read { target, lines } => {
+            m.insert("target".into(), json!(target));
+            put_opt_u64(&mut m, "lines", *lines);
+            "read"
         }
         Command::Rename { target, title } => {
             m.insert("target".into(), json!(target));
@@ -252,16 +264,19 @@ pub fn simple_request(command: &Command) -> Option<(&'static str, Value)> {
                 "reject"
             }
         }
-        Command::Wait { .. } | Command::WaitChildren { .. } | Command::Send { .. } => return None,
+        Command::Wait { .. }
+        | Command::WaitOutput { .. }
+        | Command::WaitChildren { .. }
+        | Command::Send { .. } => return None,
     };
     Some((cmd, Value::Object(m)))
 }
 
 /// `wait` 單次長輪詢的 args。
-pub fn wait_args(target: &str, until: WaitCond, after: Option<u64>, poll_ms: u64) -> Value {
+pub fn wait_args(target: &str, until: &[WaitCond], after: Option<u64>, poll_ms: u64) -> Value {
     let mut m = Map::new();
     m.insert("target".into(), json!(target));
-    m.insert("until".into(), json!(until.as_str()));
+    m.insert("until".into(), json!(WaitCond::join(until)));
     put_opt_u64(&mut m, "after", after);
     m.insert("pollMs".into(), json!(poll_ms));
     Value::Object(m)
@@ -282,25 +297,53 @@ pub fn next_poll_ms(remaining: Option<Duration>) -> u64 {
 pub fn wait_loop(
     transport: &mut dyn Transport,
     target: &str,
-    until: WaitCond,
+    until: &[WaitCond],
     after: Option<u64>,
     timeout_ms: Option<u64>,
 ) -> Result<Value, Failure> {
-    long_poll(transport, until, timeout_ms, |poll_ms, _| {
-        wait_args(target, until, after, poll_ms)
+    long_poll(
+        transport,
+        &WaitCond::join(until),
+        timeout_ms,
+        |poll_ms, _| wait_args(target, until, after, poll_ms),
+    )
+}
+
+/// `wait --output` 的長輪詢（§12.4 ④）。沒給 `--since` 時，第一次輪詢由前端定出起點
+/// （回應的 `outputCursor`），之後每次帶回，兩次輪詢之間的輸出才不會漏掉。
+pub fn wait_output_loop(
+    transport: &mut dyn Transport,
+    target: &str,
+    output: &str,
+    since: Option<u64>,
+    timeout_ms: Option<u64>,
+) -> Result<Value, Failure> {
+    long_poll(transport, "output", timeout_ms, |poll_ms, previous| {
+        let since = previous
+            .and_then(|r| r.get("outputCursor"))
+            .and_then(Value::as_u64)
+            .or(since);
+        let mut m = Map::new();
+        m.insert("target".into(), json!(target));
+        m.insert("output".into(), json!(output));
+        put_opt_u64(&mut m, "since", since);
+        m.insert("pollMs".into(), json!(poll_ms));
+        Value::Object(m)
     })
 }
 
 /// `wait --children` 單次長輪詢的 args。`after` 是上一次回應的 `stateSeqs`。
 pub fn wait_children_args(
     mode: ChildrenMode,
-    until: WaitCond,
+    until: &[WaitCond],
+    since: Option<u64>,
     after: Option<&Value>,
     poll_ms: u64,
 ) -> Value {
     let mut m = Map::new();
     m.insert("children".into(), json!(mode.as_str()));
-    m.insert("until".into(), json!(until.as_str()));
+    m.insert("until".into(), json!(WaitCond::join(until)));
+    put_opt_u64(&mut m, "since", since);
     if let Some(after) = after {
         m.insert("after".into(), after.clone());
     }
@@ -310,25 +353,32 @@ pub fn wait_children_args(
 
 /// `wait --children` 的長輪詢（§12.3 ③）。第一次不帶 after，前端以呼叫者此刻的
 /// 子 session 為範圍並回傳各自的 `stateSeqs`；之後每次都把它原樣帶回，範圍與
-/// 基準就固定在第一次輪詢的那一刻。
+/// 基準就固定在第一次輪詢的那一刻。有 `since` 時基準就是它，每次原樣送出（前端不會回
+/// `stateSeqs`）。
 pub fn wait_children_loop(
     transport: &mut dyn Transport,
     mode: ChildrenMode,
-    until: WaitCond,
+    until: &[WaitCond],
+    since: Option<u64>,
     timeout_ms: Option<u64>,
 ) -> Result<Value, Failure> {
-    long_poll(transport, until, timeout_ms, |poll_ms, previous| {
-        let after = previous
-            .and_then(|r| r.get("stateSeqs"))
-            .filter(|v| v.is_object());
-        wait_children_args(mode, until, after, poll_ms)
-    })
+    long_poll(
+        transport,
+        &WaitCond::join(until),
+        timeout_ms,
+        |poll_ms, previous| {
+            let after = previous
+                .and_then(|r| r.get("stateSeqs"))
+                .filter(|v| v.is_object());
+            wait_children_args(mode, until, since, after, poll_ms)
+        },
+    )
 }
 
 /// 長輪詢骨架：`args_for(pollMs, 上一次的回應)` 產生每一輪的 args。
 fn long_poll(
     transport: &mut dyn Transport,
-    until: WaitCond,
+    waiting_for: &str,
     timeout_ms: Option<u64>,
     mut args_for: impl FnMut(u64, Option<&Value>) -> Value,
 ) -> Result<Value, Failure> {
@@ -356,7 +406,7 @@ fn long_poll(
             if Instant::now() >= d {
                 return Err(Failure::new(
                     "timeout",
-                    format!("timed out waiting for {}", until.as_str()),
+                    format!("timed out waiting for {waiting_for}"),
                 ));
             }
         }
@@ -436,7 +486,7 @@ fn perform_new(
         .filter(|id| !id.is_empty())
         .ok_or_else(|| Failure::new("bad_response", "new response has no id field"))?
         .to_string();
-    let sent = match wait_loop(transport, &id, WaitCond::Prompted, None, Some(wait_ms)) {
+    let sent = match wait_loop(transport, &id, &[WaitCond::Prompted], None, Some(wait_ms)) {
         Ok(waited) => {
             waited
                 .get("session")
@@ -496,12 +546,19 @@ fn perform(
             until,
             after,
             timeout_ms,
-        } => wait_loop(transport, target, *until, *after, *timeout_ms),
+        } => wait_loop(transport, target, until, *after, *timeout_ms),
+        Command::WaitOutput {
+            target,
+            output,
+            since,
+            timeout_ms,
+        } => wait_output_loop(transport, target, output, *since, *timeout_ms),
         Command::WaitChildren {
             mode,
             until,
+            since,
             timeout_ms,
-        } => wait_children_loop(transport, *mode, *until, *timeout_ms),
+        } => wait_children_loop(transport, *mode, until, *since, *timeout_ms),
         Command::Send {
             target,
             text,
@@ -528,7 +585,7 @@ fn perform(
                     Failure::new("bad_response", "send response has no stateSeq field")
                 })?;
             let wait_target = send_wait_target(&result, target);
-            wait_loop(transport, &wait_target, *until, Some(after), *timeout_ms)
+            wait_loop(transport, &wait_target, until, Some(after), *timeout_ms)
         }
         Command::New { .. } => perform_new(command, transport, || {
             std::env::current_dir().map_err(|e| {
@@ -559,6 +616,10 @@ pub fn format_success_text(command: &Command, result: &Value) -> String {
         }
         Command::Wait { .. } => format_wait_state(result),
         Command::WaitChildren { .. } => format_children_state(result),
+        Command::Read { .. } => match result.get("text").and_then(Value::as_str) {
+            Some(text) if !text.is_empty() => format!("{text}\n"),
+            _ => String::new(),
+        },
         Command::Send { wait: Some(_), .. } => format_wait_state(result),
         _ => String::new(),
     }
@@ -631,13 +692,24 @@ pub fn help_text() -> String {
          --children  list/wait: only sessions this session created with new/split;\n\
          \x20           wait --children snapshots them at the first poll (--any: one matches,\n\
          \x20           --all: every one has matched; a closed child counts only for finished/exit)\n\
+         --since   wait --children --any: only what changed after the \"cursor\" of an earlier\n\
+         \x20         --json result; children created later count, an ended child counts once.\n\
+         \x20         wait --output: start from an \"outputCursor\" of new, send, keys or wait\n\
+         \x20         (default: now; 0: everything still in the scrollback)\n\
+         --output  wait until TEXT appears on one line (plain text, not a full-screen program);\n\
+         \x20         fails (exit 1) as soon as the session exits without it\n\
+         <key>     enter | esc | tab | up | down | left | right | ctrl+<letter> | one character;\n\
+         \x20         esc must be the last key\n\
+         read      print the last N lines (default 100, at most 2000)\n\
+         --shared  let every session read the new session; otherwise read and wait --output\n\
+         \x20         work only on sessions the caller created, directly or indirectly\n\
          --tree    close the session and everything it created, leaves first, the caller last\n\
          --command run CMD instead of a launcher\n\
          --prompt  send TEXT when the agent is ready (OSC 7501 in a terminal, or\n\
          \x20         session/new for ACP). new --json reports firstMessageSent\n\
          <cond>    done | error | finished | waiting | idle | exit | prompted\n\
          \x20         done fails (exit 1) with the reason once the agent errors or exits;\n\
-         \x20         finished also accepts those\n\
+         \x20         finished also accepts those; separate with commas to wait for any of them\n\
          --json    print stable JSON output; scripts should use this (every command accepts it)\n\
          send -    read the text to send from stdin; put text starting with - after --\n\
          send --wait  waits on the session the text was sent to, even if @active changes\n\
@@ -744,6 +816,7 @@ mod tests {
             command: Some("claude".into()),
             prompt: Some(PromptSource::Literal("fix the tests".into())),
             timeout_ms: Some(5_000),
+            shared: false,
             recipe: true,
             focus: false,
         }
@@ -766,7 +839,7 @@ mod tests {
         assert_eq!(
             s.calls[0].1,
             json!({ "name": "w1", "command": "claude", "prompt": "fix the tests",
-                "promptTimeoutMs": 5000, "recipe": true, "focus": false })
+                "promptTimeoutMs": 5000, "shared": false, "recipe": true, "focus": false })
         );
         // 以 new 回的 id 等 prompted，不帶 after。
         assert_eq!(s.calls[1].0, "wait");
@@ -810,6 +883,7 @@ mod tests {
             command: None,
             prompt: None,
             timeout_ms: None,
+            shared: false,
             recipe: true,
             focus: false,
         };
@@ -833,7 +907,8 @@ mod tests {
         ]);
         let cmd = Command::WaitChildren {
             mode: ChildrenMode::All,
-            until: WaitCond::Finished,
+            until: vec![WaitCond::Finished],
+            since: None,
             timeout_ms: None,
         };
         let (code, out, err) = exec(&cmd, false, &mut s, "");
@@ -849,6 +924,71 @@ mod tests {
     }
 
     #[test]
+    fn wait_children_since_resends_the_cursor() {
+        let mut s = Script::new(vec![
+            Ok(json!({ "matched": false, "changed": [], "gone": [], "cursor": 12 })),
+            Ok(json!({ "matched": true, "gone": [], "cursor": 15,
+                "changed": [{ "id": "c1", "name": "w1", "state": "waiting" }] })),
+        ]);
+        let cmd = Command::WaitChildren {
+            mode: ChildrenMode::Any,
+            until: vec![WaitCond::Finished, WaitCond::Waiting],
+            since: Some(9),
+            timeout_ms: None,
+        };
+        let (code, out, _) = exec(&cmd, false, &mut s, "");
+        assert_eq!((code, out.as_str()), (0, "c1 w1 waiting\n"));
+        for call in &s.calls {
+            assert_eq!(
+                call.1,
+                json!({ "children": "any", "until": "finished,waiting", "since": 9, "pollMs": 30000 })
+            );
+        }
+    }
+
+    #[test]
+    fn wait_output_carries_the_first_cursor() {
+        let mut s = Script::new(vec![
+            Ok(json!({ "matched": false, "session": { "state": null }, "outputCursor": 4 })),
+            Ok(json!({ "matched": true, "session": { "state": null }, "outputCursor": 8 })),
+        ]);
+        let cmd = Command::WaitOutput {
+            target: "dev".into(),
+            output: "ready".into(),
+            since: None,
+            timeout_ms: None,
+        };
+        let (code, out, err) = exec(&cmd, false, &mut s, "");
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+        assert_eq!(
+            s.calls[0].1,
+            json!({ "target": "dev", "output": "ready", "pollMs": 30000 })
+        );
+        assert_eq!(s.calls[1].1["since"], 4);
+    }
+
+    #[test]
+    fn read_prints_text_and_keys_prints_nothing() {
+        let read = Command::Read {
+            target: "dev".into(),
+            lines: Some(2),
+        };
+        let mut s = Script::new(vec![Ok(json!({ "id": "x", "text": "a\n後端 PID" }))]);
+        assert_eq!(exec(&read, false, &mut s, "").1, "a\n後端 PID\n");
+        assert_eq!(s.calls[0].1, json!({ "target": "dev", "lines": 2 }));
+        let keys = Command::Keys {
+            target: "dev".into(),
+            keys: vec!["q".into()],
+        };
+        let mut s = Script::new(vec![Ok(
+            json!({ "id": "x", "stateSeq": 0, "outputCursor": 3 }),
+        )]);
+        assert_eq!(exec(&keys, false, &mut s, "").1, "");
+        assert_eq!(s.calls[0].0, "keys");
+        assert_eq!(s.calls[0].1, json!({ "target": "dev", "keys": ["q"] }));
+    }
+
+    #[test]
     fn wait_children_times_out() {
         let mut s = Script::new(vec![Ok(
             json!({ "matched": false, "changed": [], "gone": [],
@@ -856,7 +996,8 @@ mod tests {
         )]);
         let cmd = Command::WaitChildren {
             mode: ChildrenMode::Any,
-            until: WaitCond::Done,
+            until: vec![WaitCond::Done],
+            since: None,
             timeout_ms: Some(0),
         };
         let (code, _, err) = exec(&cmd, false, &mut s, "");
@@ -933,12 +1074,13 @@ mod tests {
                 command: None,
                 prompt: None,
                 timeout_ms: None,
+                shared: false,
                 recipe: false,
                 focus: true
             }),
             (
                 "new",
-                json!({ "cwd": "/r", "title": "t", "recipe": false, "focus": true })
+                json!({ "cwd": "/r", "title": "t", "shared": false, "recipe": false, "focus": true })
             )
         );
         assert_eq!(
@@ -987,11 +1129,11 @@ mod tests {
             ("reject", json!({ "target": "a" }))
         );
         assert_eq!(
-            wait_args("a", WaitCond::Finished, Some(3), 1000),
+            wait_args("a", &[WaitCond::Finished], Some(3), 1000),
             json!({ "target": "a", "until": "finished", "after": 3, "pollMs": 1000 })
         );
         assert_eq!(
-            wait_args("a", WaitCond::Done, None, 30000),
+            wait_args("a", &[WaitCond::Done], None, 30000),
             json!({ "target": "a", "until": "done", "pollMs": 30000 })
         );
     }
@@ -1032,6 +1174,7 @@ mod tests {
             command: None,
             prompt: None,
             timeout_ms: None,
+            shared: false,
             recipe: true,
             focus: false,
         };
@@ -1158,6 +1301,7 @@ mod tests {
             command: None,
             prompt: None,
             timeout_ms: None,
+            shared: false,
             recipe: true,
             focus: false,
         };
@@ -1225,7 +1369,7 @@ mod tests {
             text: SendText::Stdin,
             enter: true,
             paste: true,
-            wait: Some(WaitCond::Done),
+            wait: Some(vec![WaitCond::Done]),
             timeout_ms: None,
         };
         let done = json!({ "matched": true, "session": { "state": "done" }, "stateSeq": 12 });
@@ -1317,7 +1461,7 @@ mod tests {
             text: SendText::Literal("go".into()),
             enter: true,
             paste: false,
-            wait: Some(WaitCond::Done),
+            wait: Some(vec![WaitCond::Done]),
             timeout_ms: None,
         };
         let mut s = Script::new(vec![
@@ -1357,7 +1501,7 @@ mod tests {
             text: SendText::Literal("x".into()),
             enter: false,
             paste: false,
-            wait: Some(WaitCond::Idle),
+            wait: Some(vec![WaitCond::Idle]),
             timeout_ms: None,
         };
         let mut s = Script::new(vec![Ok(json!({}))]);
@@ -1370,7 +1514,7 @@ mod tests {
     fn wait_times_out_with_exit_5() {
         let wait = Command::Wait {
             target: "abcd".into(),
-            until: WaitCond::Done,
+            until: vec![WaitCond::Done],
             after: Some(5),
             timeout_ms: Some(0),
         };
@@ -1392,7 +1536,7 @@ mod tests {
     fn wait_gone_session_and_missing_matched() {
         let wait = Command::Wait {
             target: "abcd".into(),
-            until: WaitCond::Exit,
+            until: vec![WaitCond::Exit],
             after: None,
             timeout_ms: None,
         };

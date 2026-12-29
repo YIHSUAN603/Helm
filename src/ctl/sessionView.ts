@@ -24,6 +24,11 @@ export interface PublicSession {
   title: string;
   active: boolean;
   restored: boolean;
+  /** 以 `new --shared` 開出：其他 session 也能讀它的輸出。 */
+  shared: boolean;
+  /** 程式是否已結束（窗格還在）；exitCode 不明時為 null。 */
+  exited: boolean;
+  exitCode: number | null;
   workspace: { id: string; name: string };
   cwd: string | null;
   agent: { id: string; label: string } | null;
@@ -47,6 +52,7 @@ export interface ViewableSession {
   id: string;
   kind?: PublicSession["kind"];
   title: string;
+  status?: string;
   workspaceId: string;
   cwd?: string;
   restored?: boolean;
@@ -73,6 +79,8 @@ export interface ViewContext {
   spawnedBy: string | null;
   firstMessage: FirstMessageState | null;
   error: string | null;
+  shared: boolean;
+  exitCode: number | null;
 }
 
 /**
@@ -104,6 +112,9 @@ export function toPublicSession(s: ViewableSession, ctx: ViewContext): PublicSes
     title: s.title,
     active: ctx.activeId === s.id,
     restored: s.restored === true,
+    shared: ctx.shared,
+    exited: s.status === "exited",
+    exitCode: ctx.exitCode,
     // workspace 理論上一定找得到（刪 workspace 會連帶關 session）；找不到時用 id
     // 當名稱，總比讓腳本拿到 undefined 好。
     workspace: { id: s.workspaceId, name: ws?.name ?? s.workspaceId },

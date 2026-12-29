@@ -26,7 +26,16 @@ import { checkApprovalState } from "./authorize";
 import { findLauncher, findWorkspace } from "./lookup";
 import { notFoundFailure } from "./resolveTarget";
 import { toPublicSession, type PublicSession } from "./sessionView";
-import { cannotFinish, evaluateChildren, matchesWait, type WaitView } from "./waitFor";
+import {
+  cannotFinish,
+  evaluateChildren,
+  evaluateChildrenSince,
+  goneMatches,
+  matchesWait,
+  type WaitView,
+} from "./waitFor";
+import { encodeKeys } from "./keys";
+import { onTerminalOutput, terminalOutput } from "./terminalOutput";
 import { sendAuditEntry } from "./auditFormat";
 import { recordCtlAudit } from "./audit";
 import { nameTakenFailure } from "./names";
@@ -37,6 +46,9 @@ import {
   currentInfluence,
   currentNames,
   currentSpawnedBy,
+  currentTick,
+  endedAtOf,
+  exitCodeOf,
   firstMessageOf,
   nameOf,
   onCtlRuntimeChange,
@@ -45,6 +57,7 @@ import {
   recentlyClosedNames,
   recordSendInfluence,
   recordSpawn,
+  sharedIds,
   spawnedByOf,
   startCtlRuntime,
   stateBookOf,
@@ -77,6 +90,8 @@ function viewOf(s: Session): PublicSession {
     spawnedBy: spawnedByOf(s.id),
     firstMessage: firstMessageOf(s.id),
     error: acpTurnError(s.id) ?? null,
+    shared: sharedIds().has(s.id),
+    exitCode: exitCodeOf(s.id),
   });
 }
 
@@ -92,29 +107,48 @@ function resolveLauncher(ref: string | undefined): { ok: true; launcher?: AgentL
   return found.ok ? { ok: true, launcher: found.value } : found;
 }
 
-async function execute(callerId: string, cmd: unknown, args: unknown): Promise<CtlResponse> {
+/** 以此刻的狀態檢查請求。中間有 await 時要重做一次，不能沿用先前的授權結果。 */
+function check(callerId: string, cmd: unknown, args: unknown) {
   const { sessions, activeId } = useSessionStore.getState();
   const settings = useSettingsStore.getState();
-  const pre = preflight(cmd, args, {
+  return preflight(cmd, args, {
     sessions,
     activeId,
     callerId,
     permissions: {
       ctlAllowControl: settings.ctlAllowControl,
       ctlAllowApproval: settings.ctlAllowApproval,
+      ctlAllowRead: settings.ctlAllowRead,
     },
     influence: currentInfluence(),
     closedIds: recentlyClosedIds(),
     names: currentNames(),
     closedNames: recentlyClosedNames(),
+    spawnedBy: currentSpawnedBy(),
+    sharedIds: sharedIds(),
   });
+}
+
+async function execute(callerId: string, cmd: unknown, args: unknown): Promise<CtlResponse> {
+  let pre = check(callerId, cmd, args);
+  if (pre.ok && pre.targetId !== null && (pre.req.cmd === "send" || pre.req.cmd === "keys")) {
+    // 先讓送出前的輸出進緩衝區，回傳的 outputCursor 才不會把它們算成送出後的。
+    await terminalOutput(pre.targetId)?.settle();
+    pre = check(callerId, cmd, args);
+  }
   if (!pre.ok) return fail(pre.failure);
   const { req, targetId } = pre;
 
   if (req.cmd === "wait") {
     // 等 worker 的期間呼叫者仍算工作中。等自己時不算，否則永遠等不到 done。
     const release = targetId === callerId ? () => {} : holdAcpWait(callerId);
-    return ("children" in req ? runWaitChildren(req, callerId) : runWait(req, targetId!, pre.gone)).finally(release);
+    const waiting =
+      "children" in req
+        ? runWaitChildren(req, callerId)
+        : "output" in req
+          ? runWaitOutput(req, targetId!)
+          : runWait(req, targetId!, pre.gone);
+    return waiting.finally(release);
   }
   if (req.cmd === "list") return runList(req.workspace, req.children, callerId);
   if (req.cmd === "workspaces") {
@@ -137,6 +171,10 @@ async function execute(callerId: string, cmd: unknown, args: unknown): Promise<C
       return runSplit(req, target, callerId);
     case "send":
       return runSend(req, target, callerId);
+    case "keys":
+      return runKeys(req, target, callerId);
+    case "read":
+      return runRead(req, target, callerId);
     case "rename": {
       const oldTitle = target.title;
       useSessionStore.getState().renameSession(target.id, req.title);
@@ -233,7 +271,7 @@ async function runNew(req: Extract<CtlRequest, { cmd: "new" }>, callerId: string
     title: req.title,
     recipe: req.recipe,
   });
-  recordSpawn(callerId, id, req.name);
+  recordSpawn(callerId, id, req.name, req.shared);
   recordCtlAudit({
     action: "new",
     callerTitle: callerTitle(callerId),
@@ -242,7 +280,8 @@ async function runNew(req: Extract<CtlRequest, { cmd: "new" }>, callerId: string
   if (req.prompt !== undefined) {
     startFirstMessageJob(callerId, id, req.prompt, req.promptTimeoutMs ?? PROMPT_TIMEOUT_DEFAULT_MS);
   }
-  return ok({ id, name: req.name ?? null, firstMessage: firstMessageOf(id) });
+  // 0 = 從頭算起：終端機還沒掛載，之後的輸出全都在它後面。
+  return ok({ id, name: req.name ?? null, firstMessage: firstMessageOf(id), outputCursor: outputCursorOf(id) });
 }
 
 function runSplit(
@@ -263,7 +302,57 @@ function runSplit(
     callerTitle: callerTitle(callerId),
     target: { id, title: findSession(id)?.title ?? id.slice(0, 8) },
   });
-  return ok({ id, name: req.name ?? null });
+  return ok({ id, name: req.name ?? null, outputCursor: outputCursorOf(id) });
+}
+
+/** 目前輸出結尾的游標；ACP 沒有終端機輸出，為 null。 */
+function outputCursorOf(id: string): number | null {
+  if (findSession(id)?.kind === "acp") return null;
+  return terminalOutput(id)?.mark() ?? 0;
+}
+
+const NO_TERMINAL: CtlFailure = { code: "invalid_state", message: "An ACP session has no terminal" };
+
+async function runKeys(
+  req: Extract<CtlRequest, { cmd: "keys" }>,
+  target: Session,
+  callerId: string,
+): Promise<CtlResponse> {
+  if (target.kind === "acp") return fail(NO_TERMINAL);
+  if (target.status === "exited") {
+    return fail({ code: "invalid_state", message: "This session has exited" });
+  }
+  const data = encodeKeys(req.keys, terminalOutput(target.id)?.applicationCursorKeys() ?? false);
+  if (data === null) return fail({ code: "bad_request", message: "Invalid argument: keys" });
+  const before = stateBookOf(target.id).seq;
+  const outputCursor = outputCursorOf(target.id);
+  await ptyWrite(target.id, data, true);
+  recordSendInfluence(callerId, target.id);
+  recordCtlAudit({
+    action: "keys",
+    callerTitle: callerTitle(callerId),
+    target: { id: target.id, title: target.title },
+    count: req.keys.length,
+  });
+  return ok({ id: target.id, stateSeq: before, outputCursor });
+}
+
+async function runRead(
+  req: Extract<CtlRequest, { cmd: "read" }>,
+  target: Session,
+  callerId: string,
+): Promise<CtlResponse> {
+  if (target.kind === "acp") return fail(NO_TERMINAL);
+  const terminal = terminalOutput(target.id);
+  await terminal?.settle();
+  const text = terminal?.tail(req.lines) ?? "";
+  recordCtlAudit({
+    action: "read",
+    callerTitle: callerTitle(callerId),
+    target: { id: target.id, title: target.title },
+    count: text === "" ? 0 : text.split("\n").length,
+  });
+  return ok({ id: target.id, text });
 }
 
 async function runSend(
@@ -277,6 +366,7 @@ async function runSend(
   // 寫入「之前」的值：`send --wait done` 拿它當 after，比對的是送出之後才發生的
   // 邊緣，送出當下殘留的上一輪 done 不會讓 wait 立刻返回。
   const before = stateBookOf(target.id).seq;
+  const outputCursor = outputCursorOf(target.id);
   // isUserInput = true（§10 已決定）：等同使用者打字，剛開的空 session 也會因此
   // 被標成已使用，行為和真的打字一致。
   if (target.kind === "acp") {
@@ -305,7 +395,7 @@ async function runSend(
   );
   // id 是解析後的完整 session id：CLI 的 `send --wait` 拿它去等，`@active` 這類
   // 參照才不會在送出與等待之間被重新解析成另一個 session。
-  return ok({ id: target.id, stateSeq: before });
+  return ok({ id: target.id, stateSeq: before, outputCursor });
 }
 
 /**
@@ -362,6 +452,7 @@ function longPoll(
   pollMs: number,
   check: () => CtlResponse | null,
   onTimeout: () => CtlResponse,
+  subscribe: (wake: () => void) => () => void = onCtlRuntimeChange,
 ): Promise<CtlResponse> {
   return new Promise((resolve) => {
     let settled = false;
@@ -384,7 +475,7 @@ function longPoll(
       }
     };
 
-    unsubscribe = onCtlRuntimeChange(() => run(check));
+    unsubscribe = subscribe(() => run(check));
     timer = setTimeout(() => run(onTimeout), pollMs);
     run(check);
   });
@@ -395,11 +486,11 @@ function longPoll(
  * after 續等）。session 消失時 exit / finished 算成立，其他條件回 gone。
  */
 function runWait(
-  req: Extract<CtlRequest, { cmd: "wait"; target: string }>,
+  req: Extract<CtlRequest, { cmd: "wait"; target: string; until: unknown }>,
   targetId: string,
   goneAtStart: boolean,
 ): Promise<CtlResponse> {
-  const endsOnGone = req.until === "exit" || req.until === "finished";
+  const endsOnGone = goneMatches(req.until);
   const goneResponse = (seq: number): CtlResponse =>
     endsOnGone
       ? ok({ matched: true, session: null, stateSeq: seq })
@@ -427,6 +518,71 @@ function runWait(
   );
 }
 
+/** `wait --output` 重新比對的最短間隔：輸出很密時不必每個 chunk 都掃一次緩衝區。 */
+const OUTPUT_CHECK_MS = 100;
+
+/**
+ * `wait --output`（§12.4 ④）：等游標之後出現指定文字。終端機還沒掛載時照樣等。
+ * 程式結束而文字沒出現就立刻回 failed，不等到逾時。
+ */
+async function runWaitOutput(
+  req: Extract<CtlRequest, { cmd: "wait"; output: string }>,
+  targetId: string,
+): Promise<CtlResponse> {
+  const gone = () => fail({ code: "gone", message: `Session ${req.target} has been closed` });
+  if (findSession(targetId)?.kind === "acp") return fail(NO_TERMINAL);
+  await terminalOutput(targetId)?.settle();
+  const since = req.since ?? terminalOutput(targetId)?.mark() ?? 0;
+  let drained = false;
+  const checkOutput = (wake?: () => void): CtlResponse | null => {
+    const sess = findSession(targetId);
+    if (!sess) return gone();
+    const terminal = terminalOutput(targetId);
+    const found = terminal?.find(since, req.output) ?? null;
+    if (found === "stale") {
+      return fail({ code: "stale", message: "The output cursor is no longer valid; wait again without --since" });
+    }
+    if (found !== null) {
+      return ok({ matched: true, session: viewOf(sess), stateSeq: stateBookOf(targetId).seq, outputCursor: found });
+    }
+    if (sess.status !== "exited") return null;
+    if (!drained && terminal && wake) {
+      // 結束事件比最後一批輸出早處理完，先等它們進緩衝區再下結論。
+      void terminal.settle().then(() => {
+        drained = true;
+        wake();
+      });
+      return null;
+    }
+    return fail({ code: "failed", message: `Session ${nameOf(targetId) ?? targetId} exited before the output appeared` });
+  };
+  let wake = () => {};
+  return longPoll(
+    req.pollMs,
+    () => checkOutput(() => wake()),
+    () => {
+      const sess = findSession(targetId);
+      return checkOutput(() => {}) ??
+        ok({ matched: false, session: viewOf(sess!), stateSeq: stateBookOf(targetId).seq, outputCursor: since });
+    },
+    (run) => {
+      wake = run;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const later = () => {
+        timer ??= setTimeout(() => {
+          timer = null;
+          run();
+        }, OUTPUT_CHECK_MS);
+      };
+      const stops = [onCtlRuntimeChange(later), onTerminalOutput(targetId, later)];
+      return () => {
+        if (timer !== null) clearTimeout(timer);
+        for (const stop of stops) stop();
+      };
+    },
+  );
+}
+
 /**
  * `wait --children`（§12.3 ③）。子 session 的範圍：第一次輪詢（沒有 after）取
  * 呼叫者此刻的子 session；之後以 CLI 帶回的 after 表的鍵為準，只保留確實是呼叫者
@@ -434,11 +590,13 @@ function runWait(
  * 是唯讀，但「我的子 session」這個語意不能被一張表改掉）。
  *
  * 回傳 stateSeqs：第一次輪詢時各子 session 的 seq，CLI 在之後每次輪詢原樣帶回。
+ * 另外回傳 cursor：呼叫端下次以 `--since` 帶回，就只看這次之後的變化。
  */
 function runWaitChildren(
   req: Extract<CtlRequest, { cmd: "wait"; children: "any" | "all" }>,
   callerId: string,
 ): Promise<CtlResponse> {
+  if (req.since !== undefined) return runWaitChildrenSince(req, req.since, callerId);
   const spawnedBy = currentSpawnedBy();
   const snapshot =
     req.after !== undefined
@@ -472,6 +630,7 @@ function runWaitChildren(
       changed: v.verdict.matchedIds.map((id) => viewOf(v.sessions.get(id)!)),
       gone: v.verdict.goneIds,
       stateSeqs,
+      cursor: currentTick(),
     });
 
   return longPoll(
@@ -492,6 +651,47 @@ function runWaitChildren(
         });
       }
       return null;
+    },
+    () => response(false, evaluate()),
+  );
+}
+
+/** `wait --children --any --since`：每次檢查都重新列出子 session，之後才開的也算。 */
+function runWaitChildrenSince(
+  req: Extract<CtlRequest, { cmd: "wait"; children: "any" | "all" }>,
+  since: number,
+  callerId: string,
+): Promise<CtlResponse> {
+  const evaluate = () => {
+    const spawnedBy = currentSpawnedBy();
+    const alive = childrenOf(spawnedBy, useSessionStore.getState().sessions.map((s) => s.id), callerId);
+    const closed = childrenOf(spawnedBy, recentlyClosedIds(), callerId);
+    const children = [...alive, ...closed].map((id) => {
+      const sess = findSession(id);
+      const book = stateBookOf(id);
+      return {
+        id,
+        view: sess ? { ...waitViewOf(sess), stateSeq: book.changedAt, lastEntered: book.enteredAt } : null,
+        endedAt: endedAtOf(id),
+      };
+    });
+    return evaluateChildrenSince(req.until, children, since);
+  };
+  const response = (matched: boolean, v: ReturnType<typeof evaluate>) =>
+    ok({
+      matched,
+      changed: v.matchedIds.map((id) => viewOf(findSession(id)!)),
+      gone: v.goneIds,
+      cursor: currentTick(),
+    });
+  return longPoll(
+    req.pollMs,
+    () => {
+      const v = evaluate();
+      if (v.matched) return response(true, v);
+      if (!v.impossible) return null;
+      if (v.failedIds.length > 0) return failedResponse(v.failedIds.map((id) => findSession(id)!));
+      return fail({ code: "gone", message: "No running child session is left to wait for" });
     },
     () => response(false, evaluate()),
   );

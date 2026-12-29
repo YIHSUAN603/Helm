@@ -49,6 +49,22 @@ export function childrenOf(
 }
 
 /**
+ * id 是不是 ancestor 的子孫（自己不算）。會穿過已關閉的中間節點；visited 防環的理由
+ * 同 treeLeafFirst。
+ */
+export function isDescendant(spawnedBy: ReadonlyMap<string, string>, ancestor: string, id: string): boolean {
+  const visited = new Set<string>();
+  for (let at = id; !visited.has(at); ) {
+    visited.add(at);
+    const parent = spawnedBy.get(at);
+    if (parent === undefined) return false;
+    if (parent === ancestor) return id !== ancestor;
+    at = parent;
+  }
+  return false;
+}
+
+/**
  * PTY 結束後要不要自動關掉 session：helm-ctl 開出來跑一條指令的 worker（例如
  * `claude -p … ; exit`）正常結束就關。失敗或結束碼不明時保留，才看得到錯誤訊息；
  * 使用者自己開的終端也保留。還原的 session（`restored`）一律保留：它的啟動指令是

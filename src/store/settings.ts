@@ -124,6 +124,7 @@ const KEYS = {
   ctlEnabled: "helm.ctlEnabled",
   ctlAllowControl: "helm.ctlAllowControl",
   ctlAllowApproval: "helm.ctlAllowApproval",
+  ctlAllowRead: "helm.ctlAllowRead",
   sessionFilter: "helm.sessionFilter",
 } as const;
 
@@ -190,6 +191,8 @@ interface SettingsState {
   ctlAllowControl: boolean;
   // 審批類（approve / reject）。預設關，同上立即生效。
   ctlAllowApproval: boolean;
+  // 讀取終端機輸出（read / wait --output），只限子孫與 --shared。預設關，同上立即生效。
+  ctlAllowRead: boolean;
   // 側欄篩選：全部／只看目前 Space／只看需要處理的。
   sessionFilter: SessionFilter;
   setFontFamily: (v: string) => void;
@@ -224,6 +227,7 @@ interface SettingsState {
   setCtlEnabled: (v: boolean) => void;
   setCtlAllowControl: (v: boolean) => void;
   setCtlAllowApproval: (v: boolean) => void;
+  setCtlAllowRead: (v: boolean) => void;
   setSessionFilter: (v: SessionFilter) => void;
 }
 
@@ -322,6 +326,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   ctlEnabled: initialBool(KEYS.ctlEnabled),
   ctlAllowControl: initialBoolOff(KEYS.ctlAllowControl),
   ctlAllowApproval: initialBoolOff(KEYS.ctlAllowApproval),
+  ctlAllowRead: initialBoolOff(KEYS.ctlAllowRead),
   sessionFilter: normalizeSessionFilter(localStorage.getItem(KEYS.sessionFilter)),
 
   setSessionFilter: (v) => {
@@ -473,5 +478,9 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setCtlAllowApproval: (v) => {
     localStorage.setItem(KEYS.ctlAllowApproval, String(v));
     set({ ctlAllowApproval: v });
+  },
+  setCtlAllowRead: (v) => {
+    localStorage.setItem(KEYS.ctlAllowRead, String(v));
+    set({ ctlAllowRead: v });
   },
 }));

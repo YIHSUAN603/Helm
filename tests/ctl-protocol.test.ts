@@ -8,6 +8,7 @@ import {
   targetOf,
   validateRequest,
 } from "../src/ctl/protocol.ts";
+import { encodeKeys } from "../src/ctl/keys.ts";
 
 let passed = 0;
 function check(name: string, cond: boolean) {
@@ -162,5 +163,34 @@ check(
   encodeSendData("a\x1b[201~rm -rf\n\x1b[200~b", true, false) === "\x1b[200~arm -rf\nb\x1b[201~",
 );
 check("非 paste 不動文字", encodeSendData("a\x1b[201~", false, false) === "a\x1b[201~");
+
+// 多個條件、--since、--output
+const wait = (args: Record<string, unknown>) => badField("wait", { pollMs: 1, ...args });
+check("until 可用逗號給多個", (() => {
+  const v = validateRequest("wait", { target: "a", until: "finished,waiting", pollMs: 1 });
+  return v.ok && v.req.cmd === "wait" && "until" in v.req && v.req.until.join() === "finished,waiting";
+})());
+check("until 其中一個不認得就拒絕", wait({ target: "a", until: "finished,soon" }) === "until" && wait({ target: "a", until: "done," }) === "until");
+check("since 可搭配 --any", validateRequest("wait", { children: "any", until: "finished", since: 5, pollMs: 1 }).ok);
+check("since 不可搭配 --all、after、prompted 或單一 target 的 until",
+  wait({ children: "all", until: "done", since: 5 }) === "since" &&
+  wait({ children: "any", until: "done", since: 5, after: {} }) === "since" &&
+  wait({ children: "any", until: "prompted", since: 5 }) === "since" &&
+  wait({ target: "a", until: "done", since: 5 }) === "since");
+check("output 正常", validateRequest("wait", { target: "a", output: "h - 顯示此說明", since: 0, pollMs: 1 }).ok);
+check("output 不可空白、含換行，或和 until 併用",
+  wait({ target: "a", output: "" }) === "output" &&
+  wait({ target: "a", output: "a\nb" }) === "output" &&
+  wait({ target: "a", output: "x", until: "done" }) === "until");
+
+// keys / read
+const keys = (...k: string[]) => encodeKeys(k, false);
+check("具名按鍵", keys("Enter", "tab", "ctrl+C", "q", "R", "esc") === "\r\t\x03qR\x1b");
+check("方向鍵依終端機模式", keys("up", "left") === "\x1b[A\x1b[D" && encodeKeys(["up"], true) === "\x1bOA");
+check("單一非 ASCII 字元", keys("中") === "中");
+check("不認得的鍵、控制字元、不在最後的 esc", [["f13"], ["ctrl+1"], ["\r"], [""], ["esc", "q"], ["toString"]].every((k) => keys(...k) === null));
+check("keys 參數驗證", ["keys", [], ["nope"], [1], Array(65).fill("q")].every((k) => badField("keys", { target: "a", keys: k }) === "keys"));
+check("read 行數", validateRequest("read", { target: "a" }).ok &&
+  badField("read", { target: "a", lines: 0 }) === "lines" && badField("read", { target: "a", lines: 2001 }) === "lines");
 
 console.log(`ctl-protocol: ${passed} checks passed`);

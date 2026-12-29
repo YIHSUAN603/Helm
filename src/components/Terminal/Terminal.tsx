@@ -32,6 +32,7 @@ import { attachImeComposition } from "./imeComposition";
 import { trackTerminalInput } from "./trackInput";
 import { initialSessionTracker } from "../../store/initialSession";
 import { registerPromptScreen } from "../../store/promptNotifications";
+import { registerTerminalOutput } from "../../ctl/terminalOutput";
 import { scanRows } from "./scanRows";
 import { joinLogicalLines } from "./replay";
 import { createScanScheduler } from "./scanScheduler";
@@ -306,6 +307,8 @@ function TerminalImpl({
     if (observed) {
       registerScrollbackSource(id, term, () => readNormalBuffer(term), () => writesPending > 0);
     }
+
+    const unregisterOutput = observed ? registerTerminalOutput(id, term) : () => {};
 
     // PTY 尺寸的唯一同步點:任何 fit() 路徑(ResizeObserver、alt-screen 切換、
     // 字型載入/變更、visible/focus refit)只要實際改變格子數就會經 onResize
@@ -634,6 +637,7 @@ function TerminalImpl({
 
     return () => {
       unregisterPromptScreen();
+      unregisterOutput();
       disposed = true;
       if (idleTimer) clearTimeout(idleTimer);
       scans.cancel();

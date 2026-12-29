@@ -3,15 +3,17 @@
 // 三個等級：
 // - 唯讀（list / get / wait / workspaces）：永遠允許 —— 總開關 ctlEnabled 只決定
 //   新開的 PTY 拿不拿得到 token，拿到 token 的就能讀。
-// - 控制（new / split / send / rename / focus / close）：ctlAllowControl。
+// - 控制（new / split / send / keys / rename / focus / close）：ctlAllowControl。
 // - 審批（approve / reject）：ctlAllowApproval。
-// 後兩者在「收到請求時」才讀設定，所以改了立即生效。
+// 另外，讀取終端機內容（read、wait --output）要過 authorizeOutput：ctlAllowRead，而且
+// 只限自己的子孫或以 `new --shared` 開出的終端機。
+// 這些開關都在「收到請求時」才讀設定，所以改了立即生效。
 //
 // 另外一條不受設定影響的規則 self_influence：腳本不能透過 Helm 替自己所屬的
 // agent 按 Approve（見 influence.ts）。
 //
 // send 對「正在等回答」（waiting）的 target 視同審批：對審批選單送一個 Enter 就
-// 選中了預設選項（Claude Code 是 Yes），只看控制開關的話，關掉審批開關也擋不住
+// 選中了預設選項（Claude Code 是 Yes；keys 還能用方向鍵選任何一項），只看控制開關的話，關掉審批開關也擋不住
 // 腳本替 agent 按 Approve。所以這時 send 同時要求審批開關，並套用審批的
 // self_influence 規則。
 import type { CtlCommand, CtlFailure } from "./protocol.ts";
@@ -27,6 +29,8 @@ export const COMMAND_LEVELS: Record<CtlCommand, CtlLevel> = {
   new: "control",
   split: "control",
   send: "control",
+  keys: "control",
+  read: "read",
   rename: "control",
   focus: "control",
   close: "control",
@@ -37,6 +41,7 @@ export const COMMAND_LEVELS: Record<CtlCommand, CtlLevel> = {
 export interface CtlPermissions {
   ctlAllowControl: boolean;
   ctlAllowApproval: boolean;
+  ctlAllowRead: boolean;
 }
 
 /** 授權需要知道的 target 資訊；沒有 target 的指令傳 null。 */
@@ -71,12 +76,13 @@ export function authorize(
     return { code: "disabled", message: APPROVALS_OFF };
   }
   if (!target) return null;
-  // send 進一個正在等回答的 session = 回答它（見檔頭）。
-  const answers = cmd === "send" && target.waiting;
+  const types = cmd === "send" || cmd === "keys";
+  // 對正在等回答的 session 輸入 = 回答它（見檔頭）。
+  const answers = types && target.waiting;
   if (answers && !permissions.ctlAllowApproval) {
     return {
       code: "disabled",
-      message: `The target is waiting for an answer, and sending text would answer it. ${APPROVALS_OFF}`,
+      message: `The target is waiting for an answer, and sending input would answer it. ${APPROVALS_OFF}`,
     };
   }
   if ((level === "approval" || answers) && isSelfInfluenced(influence, callerId, target.id)) {
@@ -85,10 +91,32 @@ export function authorize(
       message: "Cannot answer approvals for yourself or for a session that has influenced the caller",
     };
   }
-  if (cmd === "send" && target.agentId !== null && isSelfInfluenced(influence, callerId, target.id)) {
+  if (types && target.agentId !== null && isSelfInfluenced(influence, callerId, target.id)) {
     return {
       code: "self_influence",
-      message: "Cannot send text to yourself or to a session running an agent that has influenced the caller",
+      message: "Cannot send input to yourself or to a session running an agent that has influenced the caller",
+    };
+  }
+  return null;
+}
+
+/**
+ * 讀取終端機內容（read、wait --output）的授權。allowed：target 是呼叫者的子孫或 shared；
+ * target 已關閉時沒有內容可讀，傳 true。wait --output 只回有沒有出現，但可以一再試探
+ * 而拼出內容，所以規則與 read 相同。
+ */
+export function authorizeOutput(allowed: boolean, permissions: Pick<CtlPermissions, "ctlAllowRead">): CtlFailure | null {
+  if (!permissions.ctlAllowRead) {
+    return {
+      code: "disabled",
+      message:
+        'Reading terminal output is off. Turn on "Allow scripts to read terminal output" in Settings > Agent integrations > Script control',
+    };
+  }
+  if (!allowed) {
+    return {
+      code: "not_descendant",
+      message: "Can only read sessions created by the caller, or sessions opened with new --shared",
     };
   }
   return null;

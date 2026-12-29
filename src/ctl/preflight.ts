@@ -3,10 +3,11 @@
 // 從 handler.ts 拆出來，是為了讓「哪些請求會被擋下」整條路徑都能在 node 裡測：
 // handler 依賴 Zustand store 與 Tauri IPC，載不進測試；這裡只吃一份純資料的
 // 世界快照（PreflightWorld），由 handler 在收到請求時組出來。
-import { authorize, type CtlPermissions } from "./authorize.ts";
+import { authorize, authorizeOutput, type CtlPermissions } from "./authorize.ts";
 import type { InfluenceMap } from "./influence.ts";
 import { targetOf, validateRequest, type CtlFailure, type CtlRequest } from "./protocol.ts";
 import { resolvePrefix, resolveTarget } from "./resolveTarget.ts";
+import { isDescendant } from "./lineage.ts";
 import { nameTakenFailure, validateName } from "./names.ts";
 
 export interface PreflightWorld {
@@ -21,6 +22,10 @@ export interface PreflightWorld {
   names: ReadonlyMap<string, string>;
   /** 最近關掉的 session 的名稱 → id（同 closedIds，給 wait 用名稱續等）。 */
   closedNames: ReadonlyMap<string, string>;
+  /** 子 id → 建立者 id。 */
+  spawnedBy: ReadonlyMap<string, string>;
+  /** 以 `new --shared` 開出的 session。 */
+  sharedIds: ReadonlySet<string>;
 }
 
 export type Preflight =
@@ -82,5 +87,12 @@ export function preflight(cmd: unknown, args: unknown, world: PreflightWorld): P
         };
   const denied = authorize(req.cmd, world.callerId, target, world.permissions, world.influence);
   if (denied) return { ok: false, failure: denied };
+  if (req.cmd === "read" || (req.cmd === "wait" && "output" in req)) {
+    const allowed =
+      targetId === null || gone || world.sharedIds.has(targetId) ||
+      isDescendant(world.spawnedBy, world.callerId, targetId);
+    const unreadable = authorizeOutput(allowed, world.permissions);
+    if (unreadable) return { ok: false, failure: unreadable };
+  }
   return { ok: true, req, targetId, gone };
 }
