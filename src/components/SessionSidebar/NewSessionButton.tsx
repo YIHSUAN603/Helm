@@ -41,12 +41,8 @@ export function NewSessionButton({ workspaceId, regionEntry }: {
         triggerRef={launcherTrigger}
         triggerClass="sidebar-session-launchers"
         menuClass="sidebar-launcher-menu"
-        // worktree 放在 ACP 之前：開啟時的預設焦點仍是第一個 launcher，End 仍到 ACP。
+        // 分隔線以上選「用什麼開」，以下的 worktree 選「在哪裡開」。
         items={[...terminals, {
-          id: "worktree",
-          label: t("worktree.menu"),
-          onSelect: () => useUiStore.getState().setWorktreeWorkspaceId(workspaceId),
-        }, {
           id: "acp",
           label: "ACP",
           backLabel: t("acp.backToLaunchers"),
@@ -59,6 +55,11 @@ export function NewSessionButton({ workspaceId, regionEntry }: {
             label: t("acp.customSetup"),
             onSelect: () => void openExternalUrl(ACP_CUSTOM_SETUP),
           }],
+        }, {
+          id: "worktree",
+          separated: true,
+          label: t("worktree.menu"),
+          onSelect: () => useUiStore.getState().setWorktreeWorkspaceId(workspaceId),
         }]}
       />
       {catalogOpen && <AcpRegistryDialog workspaceId={workspaceId} onClose={(restoreFocus = true) => {

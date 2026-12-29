@@ -24,7 +24,7 @@ export function NewWorktreeDialog({ workspaceId }: { workspaceId: string }) {
   const t = useT();
   const dialog = useRef<HTMLDivElement>(null);
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
-  const [baseDir] = useState(() => worktreeBaseDir(workspaceId));
+  const [baseDir] = useState(() => useUiStore.getState().worktreeDialogBaseDir ?? worktreeBaseDir(workspaceId));
   const [launchers] = useState(listLaunchers);
   const [repo, setRepo] = useState<GitWorktreesResult | "noFolder" | null>(baseDir ? null : "noFolder");
   const [dirty, setDirty] = useState(false);

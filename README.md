@@ -153,7 +153,7 @@ starts new shells there in your home directory.
 
 ### Parallel work with git worktrees
 
-Choose **Open in a new git worktree…** from the launcher menu (▾) or the command palette to start a terminal or ACP agent on its own branch and folder, so several agents can change one repository without stepping on each other. Uncommitted changes are not carried over, and Helm installs nothing and copies no untracked files.
+Choose **New terminal on its own branch (git worktree)…** from the launcher menu (▾), **New worktree…** in the Git panel, or **New Session in git Worktree** in the command palette to start a terminal or ACP agent on its own branch and folder, so several agents can change one repository without stepping on each other. Uncommitted changes are not carried over, and Helm installs nothing and copies no untracked files.
 
 Closing the session never deletes the worktree. Clean up yourself when you are done:
 
