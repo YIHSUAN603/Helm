@@ -40,6 +40,23 @@
   overflow-y: auto;
 }
 
+/* 組字期間顯示真正的 textarea，由輸入法／瀏覽器原生繪製底線、選字反白與游標；
+   xterm 的 composition-view 只有純文字，改為隱形但保留尺寸（xterm 用它量寬度）。 */
+.terminal-pane .composition-view.active {
+  visibility: hidden;
+}
+
+.terminal-pane .xterm-helper-textarea:has(+ .composition-view.active) {
+  /* xterm 以 inline style 設 z-index: -5。 */
+  z-index: 1 !important;
+  opacity: 1;
+  box-sizing: content-box;
+  /* 留給結尾游標的寬度，否則內容會被捲動。 */
+  padding-right: 2px;
+  outline: none;
+  background: var(--term-bg);
+}
+
 .terminal-launch-error {
   position: absolute;
   inset: 0;
