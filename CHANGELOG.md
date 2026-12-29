@@ -4,6 +4,23 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.30.3](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.3) - 2026-12-29
+
+### Added
+
+- **New worktree…** in the Git panel creates a worktree starting from the one selected in the panel.
+
+### Changed
+
+- The new-terminal menu now lists ACP together with the other agents. The worktree entry moved below a divider and is now called **New terminal on its own branch (git worktree)…**.
+- `helm-ctl wait --until done` now fails right away, with the reason when one is available, if the session exits or its agent reports an error (such as a usage limit), instead of waiting until it times out. Use `--until finished` to accept errors as well.
+- `helm-ctl` JSON output for a session now includes `error`, the reason an ACP agent's last turn failed.
+
+### Fixed
+
+- An ACP agent now stays shown as running while it waits for other terminals with `helm-ctl wait`, or keeps working after its turn ends. It shows as done after 15 seconds of quiet.
+- Approval requests an ACP agent makes while it continues working after its turn are now shown to you instead of being cancelled automatically.
+
 ## [0.30.2](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.2) - 2026-12-29
 
 ### Fixed
