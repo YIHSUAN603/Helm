@@ -75,6 +75,21 @@ export async function acpWrite(id, line) {
       window.__permissionAnswer = undefined;
       deliver({ id: "perm-" + prompt, method: "session/request_permission", params: { sessionId, toolCall, options } });
       window.__finishPerm = () => reply({ stopReason: "end_turn" });
+    } else if (prompt === "stream") {
+      // 約 28KB 的回覆，每 16ms 一塊。
+      const part = (i) => `## Part ${i}\\n\\nSome **bold** text with \\`code\\` and [a link](https://example.com/${i}) `
+        + "that keeps going. ".repeat(8) + `\\n\\n- item one\\n- item two\\n\\n| a | b |\\n|---|---|\\n| ${i} | x |\\n\\n`;
+      let rest = Array.from({ length: 100 }, (_, i) => part(i)).join("").slice(0, 30_000) + "\\n\\nSTREAM-END";
+      window.__streamChunks = Math.ceil(rest.length / 200);
+      const timer = setInterval(() => {
+        update({ sessionUpdate: "agent_message_chunk", messageId: "s", content: text(rest.slice(0, 200)) });
+        rest = rest.slice(200);
+        if (!rest) { clearInterval(timer); reply({ stopReason: "end_turn" }); }
+      }, 16);
+    } else if (prompt === "manual") {
+      // 由測試決定每一塊何時送達。
+      window.__push = (value) => update({ sessionUpdate: "agent_message_chunk", messageId: "manual", content: text(value) });
+      window.__end = () => reply({ stopReason: "end_turn" });
     } else {
       update({ sessionUpdate: "agent_message_chunk", messageId: "x" + request.id, content: text("ok " + prompt) });
       reply({ stopReason: "end_turn" });
@@ -95,6 +110,22 @@ export async function resolve(path) { return "/repo/" + path; }
 """
 
 
+def count_markdown_renders(route):
+    """包住 react-markdown 的預設匯出，計算實際解析次數（DOM 沒變的重繪也算）。"""
+    url = route.request.url
+    if url.endswith("&raw"):
+        route.continue_()
+        return
+    route.fulfill(content_type="text/javascript", body=f"""
+import Markdown from "{url}&raw";
+export * from "{url}&raw";
+export default function Counted(props) {{
+  window.__markdownRenders = (window.__markdownRenders || 0) + 1;
+  return Markdown(props);
+}}
+""")
+
+
 def main():
     r = Results()
     with dev_server(), sync_playwright() as p:
@@ -109,6 +140,7 @@ def main():
             ("**/src/ipc/notify.ts", NOTIFY), ("**/src/ipc/background.ts", BACKGROUND), ("**/@tauri-apps_api_path.js*", PATH),
         ]:
             mock(pattern, source)
+        page.route("**/deps/react-markdown.js*", count_markdown_renders)
         boot(page)
         shell_id = page.evaluate("""async () => (await import('/src/store/sessions.ts')).useSessionStore.getState().activeId""")
         page.locator(".sidebar-session-launchers").first.click()
@@ -156,6 +188,78 @@ def main():
         send("plain")
         idle()
         r.eq("no reported tokens means no speed is shown", pane.locator(".acp-tps").count(), 0)
+
+        # ── 長回覆串流：降低 Markdown 重新解析次數，結尾仍完整出現 ──
+        page.evaluate("window.__markdownRenders = 0")
+        send("stream")
+        idle()
+        expect(pane.locator(".acp-markdown").last).to_contain_text("STREAM-END", timeout=2_000)
+        renders = page.evaluate("window.__markdownRenders")
+        # 開發模式的 StrictMode 會讓每次解析計為兩次。
+        chunks = page.evaluate("window.__streamChunks")
+        r.check(f"{chunks} chunks cause far fewer Markdown renders", 0 < renders < 100, str(renders))
+        r.check("the transcript still follows the end", page.evaluate(
+            """() => { const el = document.querySelector('.pane[data-active=true] .acp-transcript');
+            return el.scrollHeight - el.scrollTop - el.clientHeight < 2 }"""))
+
+        # ── 節流中：持續增長的程式碼不上色，複製鈕仍拿到已收到的全部內容 ──
+        send("manual")
+        page.wait_for_function("window.__push !== undefined")
+        early = page.evaluate("""async () => {
+          const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+          window.__push("long text. ".repeat(3000) + "\\n\\n```js\\n");
+          let spans = 0;
+          for (let i = 0; i < 30; i++) {
+            window.__push(`const v${i} = ${i};\\n`);
+            await sleep(50);
+            spans = Math.max(spans, document.querySelectorAll('.pane[data-active=true] code.language-js span').length);
+          }
+          return spans;
+        }""")
+        r.eq("growing code is not highlighted while text is pending", early, 0)
+        stale, copied = page.evaluate("""async () => {
+          Object.defineProperty(navigator, 'clipboard', { configurable: true,
+            value: { writeText: async (value) => { window.__copied = value; } } });
+          const code = () => [...document.querySelectorAll('.pane[data-active=true] code.language-js')].at(-1);
+          const frame = () => new Promise((done) => requestAnimationFrame(done));
+          window.__push("const LAST_A = 1;\\n");
+          const deadline = performance.now() + 5_000;
+          while (!code().textContent.includes("LAST_A")) {
+            if (performance.now() > deadline) throw new Error("LAST_A was never rendered");
+            await frame();
+          }
+          window.__push("const LAST_B = 2;\\n");
+          await frame(); await frame();
+          const stale = !code().textContent.includes("LAST_B");
+          code().closest('.acp-code-block').querySelector('.acp-copy').click();
+          return [stale, window.__copied];
+        }""")
+        r.check("the screen was behind when copying", stale)
+        r.check("the code copy button includes all received text",
+                "const v0 = 0;" in copied and "const LAST_B = 2;" in copied, copied[-80:])
+        page.evaluate("window.__end()")
+        idle()
+        expect(pane.locator("code.language-js span").first).to_be_visible()
+
+        # ── 已閉合的程式碼區塊：後面的文字還在串流也照常上色 ──
+        page.evaluate("window.__push = undefined")
+        send("manual")
+        page.wait_for_function("window.__push !== undefined")
+        closed = page.evaluate("""async () => {
+          const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+          window.__push("long text. ".repeat(3000) + "\\n\\n```js\\nconst closed = 1;\\n```\\n\\n");
+          let spans = 0;
+          for (let i = 0; i < 30; i++) {
+            window.__push("more prose. ");
+            await sleep(50);
+            const code = [...document.querySelectorAll('.pane[data-active=true] code.language-js')].at(-1);
+            if (code?.textContent.includes("closed")) spans = Math.max(spans, code.querySelectorAll('span').length);
+          }
+          return spans;
+        }""")
+        r.check("a closed code block is highlighted while later prose streams", closed > 0, str(closed))
+        page.evaluate("window.__end()")
+        idle()
 
         # ── 執行中的工具不能被藏在收合的組裡 ──
         send("running")
