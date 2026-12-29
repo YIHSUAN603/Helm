@@ -41,6 +41,8 @@ def main() -> int:
         ])
         expect(page.get_by_role("menuitem", name="Shell")).to_be_focused()
         page.keyboard.press("End")
+        expect(page.get_by_role("menuitem", name="在獨立分支開新終端")).to_be_focused()
+        page.keyboard.press("ArrowUp")
         acp_entry = page.get_by_role("menuitem", name="ACP", exact=True)
         expect(acp_entry).to_be_focused()
         page.keyboard.press("Enter")
