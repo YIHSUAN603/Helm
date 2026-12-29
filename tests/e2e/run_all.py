@@ -53,6 +53,7 @@ SUITES = (
     "test_session_status",
     "test_sidebar_layout",
     "test_new_worktree",
+    "test_companion_idle",
     "test_phone_approval",
     "test_phone_chat",
     "test_phone_settings",

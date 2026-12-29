@@ -1,5 +1,5 @@
 /* Companion 甲板。尺寸由元件以 CSS 變數傳入；位置、透明度與目前那一格的
-   background-position 由 CompanionDeck.tsx 的 rAF 迴圈逐幀寫入（見 petMotion.ts）——
+   background-position 由 CompanionDeck.tsx 寫入（見 petMotion.ts）——
    不用 keyframes，換動作時才不會重新起播而閃現。 */
 
 .companion-deck {
@@ -195,7 +195,13 @@
   height: 2px;
   border-radius: 50%;
   background: var(--deck-star);
-  animation: weather-twinkle 3s ease-in-out infinite;
+  /* 分段閃爍：平滑漸變會讓樣式每一幀都重算。 */
+  animation: weather-twinkle 3s steps(3) infinite;
+}
+
+/* 看不見的星星不必閃。用暫停而不是拿掉動畫：淡出途中亮度不會跳。 */
+.companion-weather:not([data-sky="night"]) .weather-stars span {
+  animation-play-state: paused;
 }
 
 @keyframes weather-twinkle {

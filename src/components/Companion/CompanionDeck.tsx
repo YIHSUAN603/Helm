@@ -35,6 +35,7 @@ import {
 import {
   frameColumn,
   initialPetMotion,
+  nextUpdateIn,
   rebaseDeckX,
   stepPetMotion,
   type PetMotionInput,
@@ -61,8 +62,12 @@ const DRAG_THRESHOLD_PX = 4;
 const IDLE_TICK_MS = 5_000;
 /** 游標離寵物多近時牠會轉頭看（px）。 */
 const LOOK_RADIUS = 320;
-/** 一幀最多推進多久：分頁切走再回來時不會一步跨過整個甲板。 */
+/** 連續運動時一幀最多推進多久：卡頓後不會一步跨過整個甲板。 */
 const MAX_STEP_MS = 100;
+
+/** 轉頭格是否蓋掉動畫格：只在已經站定（不是走回停留點的途中）時生效。 */
+const isLooking = (s: PetMotionState, lookIdx: number | null): lookIdx is number =>
+  lookIdx !== null && (s.anim === "idle" || s.anim === "review");
 
 export function CompanionDeck() {
   const data = useCompanionStore((s) => s.data);
@@ -287,8 +292,8 @@ function Deck() {
   const lookIdx = canLook ? look : null;
   const sheet = spriteUrl ?? BUILTIN_PETS[0].src;
 
-  // 逐幀運動：位置與影格都由 rAF 迴圈從當下狀態往前推，直接寫進 DOM（不經
-  // React 重繪）。元素從不因換動作而重新掛載 —— 那正是以前會閃現的原因。
+  // 逐幀運動：位置與影格都從當下狀態往前推，直接寫進 DOM（不經 React 重繪）。
+  // 只有連續變化時才跑 rAF，其餘睡到下一格到期（見 nextUpdateIn）。元素從不因換動作而重新掛載 —— 那正是以前會閃現的原因。
   const hovered = useRef(false);
   const stroke = useRef(initialStroke());
   // 正在播一次性反應（揮手、跳一下）時，游標停在牠身上也照常播：點牠、摸牠
@@ -296,6 +301,9 @@ function Deck() {
   const reacting = !!reaction && reaction.until > now;
   const motionInput = useRef<Omit<PetMotionInput, "paused" | "reduced"> & { lookIdx: number | null; reacting: boolean }>(null);
   const motion = useRef<PetMotionState | null>(null);
+  // 由下面的迴圈填入。settle：把睡著的時間補上（改動 motion 之前要先呼叫）；
+  // wake：輸入變了，立刻重新排程。
+  const loop = useRef({ settle: () => {}, wake: () => {} });
   const paint = useCallback(() => {
     const wrap = wrapRef.current;
     const pet = petRef.current;
@@ -303,8 +311,7 @@ function Deck() {
     const li = motionInput.current?.lookIdx ?? null;
     if (!wrap || !pet || !s) return;
     const { cellWidth, cellHeight } = geo;
-    // 轉頭只在已經站定（不是走回停留點的途中）時生效。
-    const looking = li !== null && (s.anim === "idle" || s.anim === "review");
+    const looking = isLooking(s, li);
     const col = looking ? li % PET_SHEET.cols : frameColumn(s);
     const row = looking ? Math.floor(li / PET_SHEET.cols) : PET_ANIMS[s.anim].row;
     wrap.style.left = `calc((100% - ${cellWidth}px) * ${s.x})`;
@@ -317,31 +324,76 @@ function Deck() {
   useLayoutEffect(() => {
     motionInput.current = { behavior, home: data.deckX, dragX, lookIdx, reacting };
     motion.current ??= initialPetMotion(data.deckX, behavior);
+    loop.current.wake();
     paint();
   });
   useEffect(() => {
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     let raf = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let last = performance.now();
+    // 上一次推進用的輸入：睡著的那段時間是照它過的。
+    let applied: PetMotionInput | null = null;
+    const advance = (input: PetMotionInput, dt: number) => {
+      if (motion.current) motion.current = stepPetMotion(motion.current, input, dt);
+    };
+    const run = (dt: number) => {
+      raf = 0;
+      const next = motionInput.current;
+      if (!next || !motion.current) return;
+      applied = {
+        ...next,
+        paused: hovered.current && !next.reacting,
+        reduced: reduced?.matches ?? false,
+      };
+      advance(applied, dt);
+      paint();
+      if (document.hidden) return;
+      const wait = nextUpdateIn(motion.current, applied);
+      if (wait === 0) raf = requestAnimationFrame(tick);
+      // 轉頭格蓋著時畫面不會變，不排計時器；下次被叫醒時由 settle 補上影格。
+      // +1：計時器略早觸發時，免得為了同一格再醒一次。
+      else if (wait !== null && !isLooking(motion.current, next.lookIdx))
+        timer = setTimeout(wake, wait + 1);
+    };
     const tick = (t: number) => {
       const dt = Math.min(MAX_STEP_MS, Math.max(0, t - last));
       last = t;
-      if (motion.current && motionInput.current) {
-        motion.current = stepPetMotion(
-          motion.current,
-          {
-            ...motionInput.current,
-            paused: hovered.current && !motionInput.current.reacting,
-            reduced: reduced?.matches ?? false,
-          },
-          dt,
-        );
-        paint();
-      }
-      raf = requestAnimationFrame(tick);
+      run(dt);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    const settle = () => {
+      // 背景期間（甲板仍可能被縮放）不推進。
+      if (raf || !applied || document.hidden) return;
+      const now = performance.now();
+      advance(applied, Math.max(0, now - last));
+      last = now;
+    };
+    const wake = () => {
+      // rAF 迴圈下一幀自己會讀到新輸入。
+      if (raf || document.hidden) return;
+      clearTimeout(timer);
+      settle();
+      run(0);
+    };
+    const onVisibility = () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+      raf = 0;
+      // 背景期間不算時間：回來時從離開的樣子接著走。
+      last = performance.now();
+      if (!document.hidden) run(0);
+    };
+    loop.current = { settle, wake };
+    document.addEventListener("visibilitychange", onVisibility);
+    reduced?.addEventListener("change", wake);
+    run(0);
+    return () => {
+      loop.current = { settle: () => {}, wake: () => {} };
+      document.removeEventListener("visibilitychange", onVisibility);
+      reduced?.removeEventListener("change", wake);
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+    };
   }, [paint]);
 
   // 甲板是 Toolbar 裡的 flex: 1 空白：左邊的 fleet chip、右邊的用量表一出現或
@@ -354,11 +406,13 @@ function Deck() {
     let prev = deck.getBoundingClientRect();
     const observer = new ResizeObserver(() => {
       const rect = deck.getBoundingClientRect();
-      const s = motion.current;
       // 拖曳中的位置由游標決定，下一個 pointermove 會自己對齊。
-      if (s && motionInput.current?.dragX === null) {
+      if (motion.current && motionInput.current?.dragX === null) {
+        loop.current.settle();
+        const s = motion.current;
         motion.current = { ...s, x: rebaseDeckX(s.x, prev, rect, geo.cellWidth) };
         paint();
+        loop.current.wake();
       }
       prev = rect;
     });
@@ -459,9 +513,13 @@ function Deck() {
           role="img"
           aria-label={t("companion.ariaLabel", { name: petName })}
           title={petName}
-          onPointerEnter={() => (hovered.current = true)}
+          onPointerEnter={() => {
+            hovered.current = true;
+            loop.current.wake();
+          }}
           onPointerLeave={() => {
             hovered.current = false;
+            loop.current.wake();
             stroke.current = initialStroke();
           }}
           onPointerDown={onPointerDown}
