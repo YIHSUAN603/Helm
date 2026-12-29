@@ -24,8 +24,10 @@ pub const MAX_BODY_BYTES: usize = 64 * 1024;
 /// 單次長輪詢的上限（§11.6）。server 允許到 60 秒，CLI 刻意用一半，
 /// 讓中間的代理或防毒軟體比較不會把閒置連線切斷。
 pub const MAX_POLL_MS: u64 = 30_000;
-/// 非 `wait` 指令的讀取期限：server 等前端最多 5 秒，多留 10 秒餘裕。
+/// `wait` 與 `send` 以外的讀取期限：server 等前端最多 5 秒，多留 10 秒餘裕。
 pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// `send` 的讀取期限：server 等前端最多 30 秒（要等終端機讀完文字才按 Enter）。
+pub const SEND_READ_TIMEOUT: Duration = Duration::from_secs(40);
 /// `wait` 的讀取期限 = pollMs + 這段餘裕（server 自己是 pollMs + 5 秒）。
 pub const WAIT_READ_MARGIN: Duration = Duration::from_secs(10);
 /// `new --prompt` 沒給 `--timeout` 時，前端等 agent 就緒的期限（與前端缺省值一致）。
@@ -572,7 +574,7 @@ fn perform(
                 SendText::Stdin => read_stdin_text(stdin)?,
             };
             let args = json!({ "target": target, "text": text, "enter": enter, "paste": paste });
-            let result = transport.call("send", args, DEFAULT_READ_TIMEOUT)?;
+            let result = transport.call("send", args, SEND_READ_TIMEOUT)?;
             let Some(until) = wait else {
                 return Ok(result);
             };

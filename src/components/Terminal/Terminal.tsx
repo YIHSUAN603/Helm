@@ -32,7 +32,7 @@ import { attachImeComposition } from "./imeComposition";
 import { trackTerminalInput } from "./trackInput";
 import { initialSessionTracker } from "../../store/initialSession";
 import { registerPromptScreen } from "../../store/promptNotifications";
-import { registerTerminalOutput } from "../../ctl/terminalOutput";
+import { noteOutput, registerTerminalOutput } from "../../ctl/terminalOutput";
 import { scanRows } from "./scanRows";
 import { joinLogicalLines } from "./replay";
 import { createScanScheduler } from "./scanScheduler";
@@ -493,6 +493,7 @@ function TerminalImpl({
           writesPending++;
           term.write(bytes, () => { writesPending--; });
           if (!observed) return;
+          noteOutput(id);
           onOutput();
           // 串流解碼供逐行擷取（stream:true 處理跨 chunk 的多位元組字元），
           // 只在需要時做：無 agent 的 session 解碼結果會被 handleStream 丟棄。

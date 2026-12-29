@@ -92,7 +92,7 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
             ctl.rs：用 reqId 找到等待中的 channel → 回 HTTP
 ```
 
-- 一般指令逾時 5 秒：前端沒有回覆（例如正在熱重載或尚未 bootstrap）就回 `unavailable`。
+- 一般指令逾時 5 秒（`send` 30 秒）：前端沒有回覆（例如正在熱重載或尚未 bootstrap）就回 `unavailable`。
 - `wait` 是長輪詢，單次最多等 60 秒；CLI 會帶著上一次的 `after` 自動續等，直到符合條件或 `--timeout` 到期（§4.2）。
 - 同時等待中的請求最多 16 個，超過就回 `busy`，避免失控的腳本把執行緒耗光。
 - body 上限 64 KB，`send` 的文字上限也由此決定。
@@ -169,6 +169,7 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 - **`new` 的 workspace 規則和 UI 的新增 session 一致**：資料夾和 recipe 一樣以快照方式寫入新 session。`new` 算是「明確的新增 session」路徑，所以 recipe 的 `command` 會執行；有給 `--launcher` 時改跑 launcher（同 UI 的規則），加 `--no-recipe` 則完全不跑。`env` 一律套用。
 - **`--cwd` 指到不存在的目錄時直接報錯**，不像還原流程那樣退回 `$HOME`。腳本應該明確失敗，而不是讓 agent 在錯的 repo 裡啟動。
 - **`send`** 和 launcher 走同一條寫入路徑（`ptyWrite`）。`-` 表示從 stdin 讀入；`--enter` 在結尾補 `\r`；`--paste` 會用 bracketed paste（`ESC[200~ … ESC[201~`）包起來，讓多行文字送進 agent TUI 時不會一碰到換行就提前送出。
+  文字與 Enter 分兩次寫入（`src/ctl/typeText.ts`），等終端機 0.4 秒沒有輸出才按 Enter，等待上限隨長度增加、最多 25 秒：Codex 會把緊接在貼上之後的 Enter 當成換行，訊息停在輸入框，而它讀貼上時會一直重繪。這段時間若跳出新的提示就不按 Enter，回 `invalid_state`（文字已打進去）。同一個 session 的多個 `send` 依序執行。很長的內容仍建議放在檔案裡。
 - **`close @self`** 允許執行，但呼叫者會在收到回應之前就被結束，文件要寫清楚這一點。
 
 ### 4.4 審批：`approve`／`reject`
@@ -319,7 +320,7 @@ helm-ctl ──HTTP──▶ ctl.rs：驗 token → 得到 caller session id →
 | `busy` | 503 | 等待中的請求已達 16 個 |
 | `unavailable` | 503 | 前端在期限內沒有回覆 |
 
-- 前端回覆期限：`wait` 為 `args.pollMs + 5000` 毫秒（`pollMs` 上限 60000），其他指令 5000 毫秒。
+- 前端回覆期限：`wait` 為 `args.pollMs + 5000` 毫秒（`pollMs` 上限 60000），`send` 30000 毫秒（等終端機讀完文字才按 Enter），其他指令 5000 毫秒。
 
 ### 11.3 Rust ↔ 前端
 
@@ -443,7 +444,7 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
 **② `new` 帶指令與第一句任務**
 
 - `--command <指令>`：等同臨時的 launcher，走同一條寫入路徑，與 `--launcher` 互斥。
-- `--prompt <文字>`／`--prompt-file <檔案>`：Helm 等 agent 就緒後才送出第一句。在 PTY 中用 bracketed paste 貼上再按 Enter。在 ACP 中，等 adapter 完成 `session/new` 且窗格可接收輸入後送出 `session/prompt`。兩種路徑都支援 `wait --until prompted`。
+- `--prompt <文字>`／`--prompt-file <檔案>`：Helm 等 agent 就緒後才送出第一句。在 PTY 中用 bracketed paste 貼上，等終端機安靜後再按 Enter（同 §4.3 的 `send`）。在 ACP 中，等 adapter 完成 `session/new` 且窗格可接收輸入後送出 `session/prompt`。兩種路徑都支援 `wait --until prompted`。
 - **`new` 請求不等 agent 就緒**（2026-12-18 決定）：Rust 給一般指令的回覆期限只有 5 秒（§11.2），agent 啟動常常更久；改成讓請求長時間占著等待名額也不划算。所以 `new` 立刻回傳，前端另外掛一個「送第一句」的工作，狀態放在 `PublicSession.firstMessage`（`pending` → `sent` 或 `expired`）。CLI 接著用 `wait <id> --until prompted` 長輪詢，最後輸出 `{ id, name, firstMessageSent }`。
 - 在 PTY 中，就緒訊號是 OSC 7501 的 `state=idle`（`firstMessage.ts` 的 `isReadyForFirstMessage`）。例如 Claude Code 的「trust this folder」回報為 `blocked`，會等使用者處理後再送。Codex 的 PTY 模式若未回報 OSC 7501 會逾時，Codex ACP 則可以透過 `session/new` 就緒。
 - 在 `--timeout`（缺省 120 秒，上限 30 分鐘）內沒等到就緒，或 session 先結束時為 `expired`，`firstMessageSent: false`。exit code 仍是 0（session 確實開好了），沒有 `--json` 時另在 stderr 印出提醒，由腳本決定要不要通知使用者。session 若在 CLI 查到結果前就關閉，第一句即使已送出也會回報 `false`，所以腳本不能只憑 `false` 就重送。

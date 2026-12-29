@@ -6,18 +6,17 @@
 import { useSessionStore } from "../store/sessions";
 import { getAcpView, sendAcpPrompt } from "../acp/runtime";
 import { getProgramStatus } from "../store/scanState";
-import { ptyWrite } from "../ipc/pty";
-import { encodeSendData } from "./protocol";
 import { isReadyForFirstMessage } from "./firstMessage";
 import { sendAuditEntry } from "./auditFormat";
 import { recordCtlAudit } from "./audit";
 import { recordSendInfluence, setFirstMessage } from "./runtime";
+import { typeText } from "./typeText";
 
 const CHECK_INTERVAL_MS = 250;
 
 /**
  * 掛上工作並立刻把狀態設成 pending。agent 回報 idle 時以 bracketed paste 送出
- * `text` 再按 Enter（和 `send --paste --enter` 同一組位元組）；逾時、PTY 結束或
+ * `text` 再按 Enter（和 `send --paste --enter` 同一條路徑）；逾時、PTY 結束或
  * session 被關掉時設成 expired。
  */
 export function startFirstMessageJob(
@@ -59,14 +58,14 @@ export function startFirstMessageJob(
 
 async function send(callerId: string, sessionId: string, title: string, text: string, acp: boolean): Promise<void> {
   try {
-    // isUserInput = true：和 send 一樣等同使用者打字（§10）。
     if (acp) {
       if (!sendAcpPrompt(sessionId, text).ok) {
         setFirstMessage(sessionId, "expired");
         return;
       }
-    } else {
-      await ptyWrite(sessionId, encodeSendData(text, true, true), true);
+    } else if ((await typeText(sessionId, text, true, true)) !== "ok") {
+      setFirstMessage(sessionId, "expired");
+      return;
     }
   } catch (e) {
     console.error("[helm-ctl] first message write failed:", e);

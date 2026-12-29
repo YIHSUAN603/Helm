@@ -455,12 +455,18 @@ export const PASTE_END = "\x1b[201~";
 /**
  * `send` 實際寫進 PTY 的位元組。paste 時先拿掉文字裡夾帶的起訖序列 —— 否則一段
  * 內含 `ESC[201~` 的文字會提早結束 bracketed paste，後半段被當成逐字輸入，
- * 換行就直接送出了（xterm 自己貼上時也做同樣的清理）。enter 的 `\r` 放在貼上
- * 區段之外，才會被 TUI 當成真正的 Enter。
+ * 換行就直接送出了（xterm 自己貼上時也做同樣的清理）。Enter 另外寫入（typeText.ts）。
  */
-export function encodeSendData(text: string, paste: boolean, enter: boolean): string {
-  const body = paste
+export function encodeSendData(text: string, paste: boolean): string {
+  return paste
     ? `${PASTE_START}${text.split(PASTE_START).join("").split(PASTE_END).join("")}${PASTE_END}`
     : text;
-  return enter ? `${body}\r` : body;
+}
+
+/**
+ * 寫入文字後最多等多久就按 Enter（見 typeText.ts）。目標正在工作時會一直重繪，等不到
+ * 安靜，所以要有上限；25 秒低於 Rust 給 send 的回覆期限（ctl.rs 的 SEND_MAX_MS）。
+ */
+export function enterMaxWaitMs(text: string): number {
+  return Math.min(1500 + text.length * 4, 25_000);
 }

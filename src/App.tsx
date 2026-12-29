@@ -114,6 +114,7 @@ import {
   deriveProgramSignal,
   matchesProgram,
   programScanSignal,
+  idleStatus,
   programScanVerdict,
 } from "./agents/programStatus";
 import type { ProgramStatus } from "./components/Terminal/osc7501";
@@ -460,7 +461,7 @@ function handleProgramStatus(id: string, status: ProgramStatus) {
       store.setAgentState(id, sig.action);
       return;
     case "idle":
-      setProgramStatus(id, { state: "idle" });
+      setProgramStatus(id, idleStatus(getProgramStatus(id)));
       return;
   }
 }

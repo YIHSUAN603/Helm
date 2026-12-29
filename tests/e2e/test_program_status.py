@@ -84,7 +84,12 @@ def main():
         # 2. An app=claude-code report identifies an undetected session.
         emit("7501;state=idle:app=claude-code")
         r.eq("report detects the claude-code agent", session()["agentId"], "claude-code")
-        r.eq("idle is recorded", program_status(), {"state": "idle"})
+        r.eq("idle is recorded", program_status(), {"state": "idle", "startup": True})
+
+        # An empty composer right after launch is not a finished turn.
+        page.evaluate(f"window.__ptyEmit({sid!r}, '{ESC}[2J{ESC}[H? for shortcuts\\r\\n')")
+        page.wait_for_timeout(1300)
+        r.eq("composer at startup is not done", session()["agentState"], None)
 
         # 3. working -> thinking.
         emit("7501;state=working:app=claude-code")
@@ -141,6 +146,12 @@ def main():
         page.evaluate(f"window.__ptyEmit({sid!r}, '{ESC}[1;1H ')")
         page.wait_for_timeout(2000)
         r.eq("bullet gone past the hold -> thinking", session()["agentState"], "thinking")
+
+        # The same composer after real work is a finished turn.
+        emit("7501;state=idle:app=claude-code")
+        page.evaluate(f"window.__ptyEmit({sid!r}, '{ESC}[2J{ESC}[H? for shortcuts\\r\\n')")
+        page.wait_for_timeout(1300)
+        r.eq("composer after work -> done", session()["agentState"], "done")
 
         # 10. clear hands control back to scanning.
         emit("7501;state=clear")

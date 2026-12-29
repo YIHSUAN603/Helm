@@ -22,6 +22,13 @@ export interface ActiveProgramStatus {
   state: Exclude<ProgramState, "clear">;
   /** blocked 時的提示類型。 */
   kind?: PromptKind;
+  /** idle 時：程式啟動後還沒開始過任何工作。 */
+  startup?: boolean;
+}
+
+/** 收到 idle 時要記錄的狀態；`previous` 是這個程式上一次的回報（剛啟動時沒有）。 */
+export function idleStatus(previous: ActiveProgramStatus | undefined): ActiveProgramStatus {
+  return !previous || previous.startup ? { state: "idle", startup: true } : { state: "idle" };
 }
 
 /** 一則回報對 store 的直接作用。 */
@@ -129,6 +136,7 @@ export function programScanVerdict(
     case "error":
       return waiting ? "apply" : "skip";
     case "idle":
-      return "apply";
+      // 剛啟動就停在輸入框不是「完成」：Codex 啟動時會因此先誤報一次 done。
+      return program.startup && derived === "done" ? "skip" : "apply";
   }
 }

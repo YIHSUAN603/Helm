@@ -7,6 +7,7 @@ import {
   deriveProgramSignal,
   matchesProgram,
   programScanSignal,
+  idleStatus,
   programScanVerdict,
 } from "../src/agents/programStatus.ts";
 import type { AgentProfile } from "../src/agents/types.ts";
@@ -150,4 +151,13 @@ test("after done or error, only a detected question may override", () => {
 test("idle leaves scans in charge", () => {
   assert.strictEqual(programScanVerdict({ state: "idle" }, "done"), "apply");
   assert.strictEqual(programScanVerdict({ state: "idle" }, "waiting"), "apply");
+});
+
+test("idle at startup is not a finished turn", () => {
+  const start = idleStatus(undefined);
+  assert.strictEqual(programScanVerdict(start, "done"), "skip");
+  assert.strictEqual(programScanVerdict(start, "waiting"), "apply");
+  assert.strictEqual(programScanVerdict(idleStatus(start), "done"), "skip");
+  assert.strictEqual(programScanVerdict(idleStatus({ state: "working" }), "done"), "apply");
+  assert.strictEqual(programScanVerdict(idleStatus({ state: "blocked" }), "done"), "apply");
 });

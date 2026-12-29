@@ -4,6 +4,7 @@ import assert from "node:assert";
 import {
   WAIT_POLL_MAX_MS,
   encodeSendData,
+  enterMaxWaitMs,
   isAbsolutePath,
   targetOf,
   validateRequest,
@@ -154,15 +155,15 @@ check("C: 不帶分隔符不算絕對", !isAbsolutePath("C:repo"));
 check("相對路徑", !isAbsolutePath("repo/sub"));
 
 // encodeSendData
-check("原樣文字", encodeSendData("ls", false, false) === "ls");
-check("enter 補 \\r", encodeSendData("ls", false, true) === "ls\r");
-check("paste 包 bracketed paste", encodeSendData("a\nb", true, false) === "\x1b[200~a\nb\x1b[201~");
-check("paste + enter：\\r 在貼上區段之外", encodeSendData("x", true, true) === "\x1b[200~x\x1b[201~\r");
+check("原樣文字", encodeSendData("ls", false) === "ls");
+check("paste 包 bracketed paste", encodeSendData("a\nb", true) === "\x1b[200~a\nb\x1b[201~");
+check("按 Enter 前的等待上限隨長度增加", enterMaxWaitMs("x".repeat(4130)) > 10_000 && enterMaxWaitMs("x") < 2000);
+check("等待上限不超過 Rust 的回覆期限", enterMaxWaitMs("x".repeat(100_000)) <= 25_000);
 check(
   "paste 時清掉文字夾帶的起訖序列（不能提早結束貼上）",
-  encodeSendData("a\x1b[201~rm -rf\n\x1b[200~b", true, false) === "\x1b[200~arm -rf\nb\x1b[201~",
+  encodeSendData("a\x1b[201~rm -rf\n\x1b[200~b", true) === "\x1b[200~arm -rf\nb\x1b[201~",
 );
-check("非 paste 不動文字", encodeSendData("a\x1b[201~", false, false) === "a\x1b[201~");
+check("非 paste 不動文字", encodeSendData("a\x1b[201~", false) === "a\x1b[201~");
 
 // 多個條件、--since、--output
 const wait = (args: Record<string, unknown>) => badField("wait", { pollMs: 1, ...args });
