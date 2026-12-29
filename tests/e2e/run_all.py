@@ -27,6 +27,7 @@ SUITES = (
     "test_ctl",
     "test_pane_sizing",
     "test_terminal_restore",
+    "test_terminal_ime",
     "test_workspace_folder",
     "test_program_status",
     "test_acp_session",

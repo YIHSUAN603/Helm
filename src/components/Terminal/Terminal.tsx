@@ -28,6 +28,7 @@ import { decodeOsc7501, OSC7501_PROBE_REPLY, type ProgramStatus } from "./osc750
 import { attachRenderer, repaintAfterFontChange } from "./renderer";
 import { buildTermOptions } from "./termOptions";
 import { canFit } from "./fitGuard";
+import { attachImeComposition } from "./imeComposition";
 import { trackTerminalInput } from "./trackInput";
 import { initialSessionTracker } from "../../store/initialSession";
 import { registerPromptScreen } from "../../store/promptNotifications";
@@ -257,6 +258,7 @@ function TerminalImpl({
       /* keep xterm's built-in v6 width tables */
     }
     term.open(container);
+    const detachIme = attachImeComposition(term);
     const renderer = attachRenderer(term);
     const searchAddonInstance = new SearchAddon();
     term.loadAddon(searchAddonInstance);
@@ -647,6 +649,7 @@ function TerminalImpl({
       bufferDisposable.dispose();
       dataDisposable.dispose();
       stopTrackingInput();
+      detachIme();
       unlistenExit?.();
       void ptyKill(id);
       disposeTerminal();
