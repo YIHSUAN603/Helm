@@ -199,6 +199,7 @@ pub fn format_session_detail(session: &Value) -> String {
         ("stateSince", scalar(session.get("stateSince"))),
         ("stateSeq", scalar(session.get("stateSeq"))),
         ("stalled", scalar(session.get("stalled"))),
+        ("error", scalar(session.get("error"))),
         ("active", scalar(session.get("active"))),
         ("restored", scalar(session.get("restored"))),
         ("prompt", prompt),
@@ -220,6 +221,25 @@ pub fn format_wait_state(result: &Value) -> String {
         None | Some(Value::Null) => "exit\n".into(),
         Some(session) => format!("{}\n", scalar(session.get("state"))),
     }
+}
+
+/// `wait` 等到的 session 裡，以錯誤結束的原因（印到 stderr，stdout 的狀態格式不變）。
+/// 非 ASCII 字元換成 `?`（理由同 `human_error_message`）；完整文字在 `--json` 的 `error`。
+pub fn format_wait_errors(result: &Value) -> String {
+    let changed = result.get("changed").and_then(Value::as_array);
+    result
+        .get("session")
+        .into_iter()
+        .chain(changed.into_iter().flatten())
+        .filter_map(|s| Some((s, str_field(s, "error")?)))
+        .map(|(s, error)| {
+            let error: String = sanitize(error)
+                .chars()
+                .map(|c| if c.is_ascii() { c } else { '?' })
+                .collect();
+            format!("helm-ctl: {}: {error}\n", scalar(s.get("id")))
+        })
+        .collect()
 }
 
 /// `wait --children` 等到之後印出的狀態：每個符合的子 session 一行
@@ -256,6 +276,7 @@ pub fn fallback_error_message(code: &str) -> &'static str {
         "not_found" => "no matching session",
         "ambiguous" => "more than one session matches",
         "gone" => "the session is gone",
+        "failed" => "the session stopped before it was done",
         "disabled" => "this action is disabled in Helm settings",
         "self_influence" => "a session cannot control itself or a session that controls it",
         "not_approval" => "the pending prompt is not an approval",
@@ -301,6 +322,24 @@ pub fn format_error_text(code: &str, message: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn wait_errors_list_only_failed_sessions() {
+        let error = "You've hit your limit \u{b7} resets 3pm\nretry";
+        let one =
+            json!({ "matched": true, "session": { "id": "a", "state": "error", "error": error } });
+        assert_eq!(
+            format_wait_errors(&one),
+            "helm-ctl: a: You've hit your limit ? resets 3pm retry\n"
+        );
+        let many = json!({ "changed": [
+            { "id": "a", "state": "done", "error": null },
+            { "id": "b", "state": "error", "error": "boom" },
+        ] });
+        assert_eq!(format_wait_errors(&many), "helm-ctl: b: boom\n");
+        assert_eq!(format_wait_errors(&json!({ "session": null })), "");
+        assert_eq!(exit_code_for("failed"), 1);
+    }
 
     #[test]
     fn exit_codes_follow_contract() {
@@ -438,6 +477,7 @@ mod tests {
             "stateSince: 1734400000000",
             "stateSeq: 42",
             "stalled: false",
+            "error: -",
             "active: false",
             "restored: true",
             "prompt: [approval #7] Bash: npm test",

@@ -4,7 +4,8 @@
 // 不變量：每個請求一定得到回覆。任何例外都轉成 ok:false 回去 —— 前端不回，Rust
 // 只能等到期限才回 unavailable，腳本會誤以為 Helm 沒在跑。
 import { useSessionStore, type Session } from "../store/sessions";
-import { sendAcpPrompt } from "../acp/runtime";
+import { acpTurnError, holdAcpWait, sendAcpPrompt } from "../acp/runtime";
+import { getProgramStatus } from "../store/scanState";
 import { useSettingsStore } from "../store/settings";
 import { useWorkspaceStore } from "../store/workspaces";
 import { useLayoutStore } from "../store/layout";
@@ -25,7 +26,7 @@ import { checkApprovalState } from "./authorize";
 import { findLauncher, findWorkspace } from "./lookup";
 import { notFoundFailure } from "./resolveTarget";
 import { toPublicSession, type PublicSession } from "./sessionView";
-import { evaluateChildren, matchesWait, type WaitView } from "./waitFor";
+import { cannotFinish, evaluateChildren, matchesWait, type WaitView } from "./waitFor";
 import { sendAuditEntry } from "./auditFormat";
 import { recordCtlAudit } from "./audit";
 import { nameTakenFailure } from "./names";
@@ -75,6 +76,7 @@ function viewOf(s: Session): PublicSession {
     name: nameOf(s.id),
     spawnedBy: spawnedByOf(s.id),
     firstMessage: firstMessageOf(s.id),
+    error: acpTurnError(s.id) ?? null,
   });
 }
 
@@ -110,7 +112,9 @@ async function execute(callerId: string, cmd: unknown, args: unknown): Promise<C
   const { req, targetId } = pre;
 
   if (req.cmd === "wait") {
-    return "children" in req ? runWaitChildren(req, callerId) : runWait(req, targetId!, pre.gone);
+    // 等 worker 的期間呼叫者仍算工作中。等自己時不算，否則永遠等不到 done。
+    const release = targetId === callerId ? () => {} : holdAcpWait(callerId);
+    return ("children" in req ? runWaitChildren(req, callerId) : runWait(req, targetId!, pre.gone)).finally(release);
   }
   if (req.cmd === "list") return runList(req.workspace, req.children, callerId);
   if (req.cmd === "workspaces") {
@@ -334,8 +338,20 @@ function waitViewOf(s: Session): WaitView {
     stateSeq: book.seq,
     lastEntered: book.lastEntered,
     exited: s.status === "exited",
+    failed: s.agentState === "error" && (s.kind === "acp" || getProgramStatus(s.id)?.state === "error"),
     firstMessage: firstMessageOf(s.id),
   };
+}
+
+/** `wait --until done` 等不到了。訊息只能用 ASCII（見 §11.5）；完整原因在 `get --json` 的 error。 */
+function failedResponse(failed: readonly Session[]): CtlResponse {
+  const details = failed.map((s) => {
+    const label = nameOf(s.id) ?? s.id;
+    if (s.status === "exited") return `Session ${label} exited before it was done`;
+    const reason = acpTurnError(s.id)?.replace(/\s+/g, " ").replace(/[^\x20-\x7e]+/g, "?");
+    return `Session ${label} stopped with an error${reason ? `: ${reason}` : ""}`;
+  });
+  return fail({ code: "failed", message: details.join("; ") });
 }
 
 /**
@@ -398,9 +414,10 @@ function runWait(
       if (!sess) return goneResponse(lastSeq);
       const view = waitViewOf(sess);
       lastSeq = view.stateSeq;
-      return matchesWait(req.until, view, req.after)
-        ? ok({ matched: true, session: viewOf(sess), stateSeq: view.stateSeq })
-        : null;
+      if (matchesWait(req.until, view, req.after)) {
+        return ok({ matched: true, session: viewOf(sess), stateSeq: view.stateSeq });
+      }
+      return cannotFinish(req.until, view, req.after) ? failedResponse([sess]) : null;
     },
     () => {
       const sess = findSession(targetId);
@@ -462,6 +479,9 @@ function runWaitChildren(
     () => {
       const v = evaluate();
       if (v.verdict.matched) return response(true, v);
+      if (v.verdict.impossible && v.verdict.failedIds.length > 0) {
+        return failedResponse(v.verdict.failedIds.map((id) => v.sessions.get(id)!));
+      }
       if (v.verdict.impossible) {
         return fail({
           code: "gone",

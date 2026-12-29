@@ -106,6 +106,8 @@ export interface QueuedPrompt extends AcpPromptPayload {
 interface AcpViewState {
   phase: "idle" | "starting" | "ready" | "exited";
   busy: boolean;
+  /** 回合已結束，但 agent 還在等 worker 或自己接著做；不影響送出（busy 才會）。 */
+  working?: boolean;
   queued?: QueuedPrompt;
   /** 轉接器的 promptCapabilities.embeddedContext：可以直接送 embedded resource。 */
   embeddedContext?: boolean;
@@ -199,6 +201,12 @@ interface Controller {
   elicitations: ElicitationQueue;
   /** 目前寫進 session store 的提問；換掉或答完時要先清掉 waiting。 */
   shownQuestion?: ElicitationView;
+  /** 這個 pane 進行中的 `helm-ctl wait` 數。 */
+  waits: number;
+  /** 回合結束後才開始、還沒完成的工具。 */
+  lateTools: Set<string>;
+  /** 回合結束後最近一次活動的倒數；到期才算真的完成。 */
+  quietTimer?: ReturnType<typeof setTimeout>;
   /** 啟動期間有效：使用者回答提問後重新計算啟動逾時。 */
   extendStartup?: (minimumMs: number) => void;
 }
@@ -215,6 +223,8 @@ const CANCELLED = { outcome: "cancelled" } as const;
 const STARTUP_TIMEOUT_MS = 30_000;
 const REGISTRY_STARTUP_TIMEOUT_MS = 120_000;
 const AUTHENTICATION_TIMEOUT_MS = 5 * 60_000;
+/** shortcut: ACP v1 不通知自主回合的結束，只能以安靜多久判斷；協定提供 session 狀態後改用它。 */
+const LATE_QUIET_MS = 15_000;
 const MAX_PENDING_PERMISSIONS = 64;
 const PERMISSION_DETAILS_MAX = 16_000;
 
@@ -259,8 +269,67 @@ function stopAcpHeartbeat(id: string): void {
   useSessionStore.getState().clearStalled(id);
 }
 
+/** 只看正常結束的回合：取消與錯誤要照實顯示，不能被背景的等待蓋掉。 */
+function isWorking({ turn, waits, lateTools, quietTimer }: Controller): boolean {
+  return turn.phase === "done" && (waits > 0 || lateTools.size > 0 || quietTimer !== undefined);
+}
+
+function restartQuietTimer(controller: Controller): void {
+  clearTimeout(controller.quietTimer);
+  controller.quietTimer = setTimeout(() => {
+    controller.quietTimer = undefined;
+    if (controllers.get(controller.id) === controller && controller.view.phase === "ready") syncTurn(controller);
+  }, LATE_QUIET_MS);
+}
+
+/**
+ * 回合結束後 agent 自己接著做（例如背景的 `helm-ctl wait` 結束後）。工具更新只認這段期間
+ * 開始的工具：上一輪背景指令的後續更新不是新的工作。
+ */
+function noteLateActivity(controller: Controller, update: SessionUpdate): void {
+  if (controller.turn.phase !== "done") return;
+  switch (update.sessionUpdate) {
+    case "agent_message_chunk":
+    case "agent_thought_chunk":
+      break;
+    case "tool_call":
+    case "tool_call_update":
+      if (update.sessionUpdate === "tool_call_update" && !controller.lateTools.has(update.toolCallId)) return;
+      if (update.status === "completed" || update.status === "failed") controller.lateTools.delete(update.toolCallId);
+      else controller.lateTools.add(update.toolCallId);
+      break;
+    default:
+      return;
+  }
+  restartQuietTimer(controller);
+  if (!controller.view.working) syncTurn(controller);
+}
+
+/** helm-ctl 開始等待時呼叫，結束時呼叫回傳的函式。不是 ACP pane 時沒有作用。 */
+export function holdAcpWait(id: string): () => void {
+  const controller = controllers.get(id);
+  if (!controller) return () => {};
+  controller.waits += 1;
+  if (controller.turn.phase === "done") syncTurn(controller);
+  return () => {
+    controller.waits -= 1;
+    // CLI 的下一次長輪詢，或 agent 收到結果後接著做，都要一點時間。
+    if (controllers.get(id) === controller && controller.turn.phase === "done") restartQuietTimer(controller);
+  };
+}
+
+/** 上一輪以錯誤結束的原因（例如額度用盡）；沒有錯誤時是 undefined。 */
+export function acpTurnError(id: string): string | undefined {
+  return controllers.get(id)?.turn.errorMessage;
+}
+
 function syncTurn(controller: Controller, event?: TurnEvent): void {
   if (event) controller.turn = reduceTurn(controller.turn, event);
+  if (event?.type === "prompt-sent") {
+    clearTimeout(controller.quietTimer);
+    controller.quietTimer = undefined;
+    controller.lateTools.clear();
+  }
   if (event?.type === "prompt-sent" || event?.type === "prompt-finished" || event?.type === "prompt-failed") {
     // 回合的開始與結束會清空審批，但背景子 agent 的請求還在等使用者。
     for (const { rpcId } of controller.permissions) {
@@ -280,11 +349,13 @@ function syncTurn(controller: Controller, event?: TurnEvent): void {
     const turnStartedAt = busy ? controller.view.turnStartedAt ?? Date.now() : undefined;
     publish(controller, { busy, permission, turnStartedAt });
   }
+  const working = isWorking(controller);
+  if (!!controller.view.working !== working) publish(controller, { working });
   // 送出、審批回覆與作答後重新起算；回合結束、進入審批或阻塞型提問則停止倒數。
   if (busy && !permission && !controller.elicitations.blocking) beatAcp(controller);
   else stopAcpHeartbeat(controller.id);
   const store = useSessionStore.getState();
-  const state = deriveAcpAgentState(controller.turn);
+  const state = deriveAcpAgentState(controller.turn, working);
   const question = state === "waiting" && permission ? undefined : controller.elicitations.blocking;
   if (controller.shownQuestion && controller.shownQuestion !== question) {
     // 先離開 waiting，下一個提問或審批才會重新觸發通知。
@@ -411,6 +482,7 @@ function receiveUpdate(controller: Controller, sessionId: string, update: Sessio
     replay.truncated ||= droppedOldest(previous.entries, replay.transcript.entries);
   } else {
     updateSession(controller, update);
+    noteLateActivity(controller, update);
   }
 }
 
@@ -423,9 +495,10 @@ function requestPermission(
   // 子 agent 的紀錄補上的 rawInput 可能是舊的，只有請求自己帶的才算完整內容。
   const ownInput = request.toolCall.rawInput;
   const from = subagentLabel(controller, request.sessionId);
-  // 主 session 在回合外的請求只有在有子 agent 時才收：背景子 agent 回報後，它會在回合外接著處理。
+  // 主 session 在回合外的請求：回合正常結束後它可能自己接著做（背景等待或子 agent 回報後）。
+  // 取消或出錯後的請求屬於已停止的工作，不收。
   const accepted = from !== undefined ||
-    (request.sessionId === controller.sessionId && (controller.view.busy || subagents.hasChildren));
+    (request.sessionId === controller.sessionId && (controller.view.busy || controller.turn.phase === "done" || subagents.hasChildren));
   if (signal.aborted || controller.view.phase !== "ready" || !accepted || controller.permissions.length >= MAX_PENDING_PERMISSIONS) {
     return Promise.resolve(CANCELLED);
   }
@@ -480,6 +553,8 @@ function requestPermission(
           clearNotifyDedupe(controller.id);
         }
         if (controller.view.phase === "ready" && controllers.get(controller.id) === controller) {
+          // 回合外的審批答完，agent 會接著做，不能先閃一次完成。
+          if (from === undefined && controller.turn.phase === "done") restartQuietTimer(controller);
           syncTurn(controller, { type: "permission-resolved", id });
           // 回合外的審批（子 agent）也會擋住送出，答完要放行排隊的訊息。
           if (!controller.view.busy) scheduleQueueFlush(controller);
@@ -545,7 +620,7 @@ async function endProcess(controller: Controller, error: unknown): Promise<void>
   controller.sent = undefined;
   // 轉接器已結束：排隊的訊息沒有地方送，直接丟棄。
   publish(controller, {
-    phase: "exited", busy: false, configPending: false, permission: undefined, turnStartedAt: undefined, queued: undefined,
+    phase: "exited", busy: false, working: false, configPending: false, permission: undefined, turnStartedAt: undefined, queued: undefined,
     restore: undefined, suggestions: undefined,
   });
   controller.client.dispose(message);
@@ -842,7 +917,7 @@ function startController(
   const controller: Controller = {
     id, client, subagents, key, agent, revision: conversation.revision, seenRevision, localRevision, previousAgent, loginMethodId,
     view: { ...blank, transcript: { ...createTranscript(), entries }, subagents: subagents.tree },
-    turn: initialTurnState, permissions: [], setupUpdates: [],
+    turn: initialTurnState, permissions: [], waits: 0, lateTools: new Set(), setupUpdates: [],
     elicitations: new ElicitationQueue(() => elicitationsChanged(controller)),
   };
   controllers.set(id, controller);
@@ -1155,12 +1230,15 @@ export async function clearAcpConversation(id: string): Promise<boolean> {
       };
     }
     controller.turn = initialTurnState;
+    clearTimeout(controller.quietTimer);
+    controller.quietTimer = undefined;
+    controller.lateTools.clear();
     paneTerminals(id).clear();
     const store = useSessionStore.getState();
     store.setAcpSessionId(id, result.sessionId);
     store.resetAcpConversation(id, { ...EMPTY_CONVERSATION, activeKey: controller.key, revision: controller.revision });
     store.clearApproval(id);
-    publish(controller, { transcript, notices: [], sessionNotices: [], connection: "new", turnStartedAt: undefined, replayGap: undefined });
+    publish(controller, { transcript, working: false, notices: [], sessionNotices: [], connection: "new", turnStartedAt: undefined, replayGap: undefined });
     for (const { sessionId, update } of early) if (update.sessionUpdate === "notice") receiveUpdate(controller, sessionId, update);
     controller.elicitations.keepSession(result.sessionId);
     persistConversation(controller);
@@ -1418,6 +1496,7 @@ export function chooseAcpPermission({ sessionId, promptId, index }: PromptSelect
 }
 
 function disposeController(controller: Controller): Promise<void> {
+  clearTimeout(controller.quietTimer);
   stopAcpHeartbeat(controller.id);
   if (controller.cleanup) return controller.cleanup;
   controller.client.dispose();

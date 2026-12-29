@@ -68,6 +68,14 @@ check("process exit interrupts only a turn that was in progress", () => {
   assert.equal(reduceTurn(done, { type: "process-exited" }).phase, "idle");
 });
 
+check("work after a finished turn shows as busy, but never hides an error or a cancel", () => {
+  const end = (stopReason: "end_turn" | "cancelled" | "refusal") => reduceTurn(started, { type: "prompt-finished", stopReason });
+  assert.equal(deriveAcpAgentState(end("end_turn"), true), "thinking");
+  assert.equal(deriveAcpAgentState(end("cancelled"), true), undefined);
+  assert.equal(deriveAcpAgentState(end("refusal"), true), "error");
+  assert.equal(deriveAcpAgentState(reduceTurn(end("end_turn"), { type: "permission-requested", id: 1 }), true), "waiting");
+});
+
 check("finishes an unknown stop reason with a displayable error", () => {
   const state = reduceTurn(started, { type: "prompt-finished", stopReason: "unknown" });
   assert.equal(deriveAcpAgentState(state), "error");

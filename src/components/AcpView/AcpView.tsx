@@ -285,7 +285,7 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
   const adapter = command.split(/[\\/]/).pop() || command;
   const agentName = getAgentName(session) || adapter || t("acp.role.agent");
   const asking = view.elicitations?.some(({ request }) => request.blocking);
-  const status = view.permission ? "approval" : asking ? "question" : view.busy ? "running" : view.phase;
+  const status = view.permission ? "approval" : asking ? "question" : view.busy || view.working ? "running" : view.phase;
   const statusKey = status === "approval" || status === "question" || status === "running" ? "acp." + status : "acp.phase." + status;
   const statusLabel = t(statusKey);
   const storedHistory = session?.acpConversation?.history;

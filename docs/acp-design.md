@@ -121,7 +121,7 @@
 - **登記**：`subagent_update` 外層的 `sessionId` 是親代。只有主 session 或已登記的 child 能宣告新的 child；換親代、成環、深度超過 16 都拒收。沒登記的 session，更新丟棄、權限請求回 `cancelled`、提問拒絕。
 - **狀態**：`session/load` 回應之前的 state 與 capabilities 是歷史，不當成現況。行程結束後，沒結束的 child 顯示「狀態不明」，不推測結果。
 - **不影響主 session**：child 的 usage、plan、標題只留在它自己的紀錄；燈號仍依主回合。例外：變更檔案計入 session（相對路徑以 child 的 cwd 解析，重播不計）、任何更新都算停滯偵測的心跳、審批與提問會讓 session 進入 `waiting`。
-- **審批**：和主 session 同一套規則，標題帶來源（動作在前、來源在後）。child 的請求不隨主回合結束而取消；child 回報 `idle` + `cancelled` 時才收掉。有 child 時，主 session 在回合外的權限請求也會受理（它可能正在處理背景 child 的結果）。
+- **審批**：和主 session 同一套規則，標題帶來源（動作在前、來源在後）。child 的請求不隨主回合結束而取消；child 回報 `idle` + `cancelled` 時才收掉。主 session 在回合外的權限請求，在回合正常結束後或有 child 時也會受理（它可能自己接著處理背景工作的結果）；沒有 child 時，取消或出錯後的請求一律回「已取消」。
 - **取消**：`session/cancel` 只送給宣告了 `capabilities.cancel` 的 child。`/clear` 會取消能取消的 child。
 - **上限**：256 個 child、每個 100 筆與約 8 MB、全部約 32 MB。超量先清最久沒動靜的已停止者；全部都在執行時拒收新的。
 - **不寫進歷史**：重新載入時由 `session/load` 的重播，依相鄰訊息把卡片放回原位（`placeReplayedSubagents`）。
@@ -218,10 +218,12 @@ acp?: {
 | 有任何 `tool_call` 為 `pending`／`in_progress` | `tool` |
 | 有待回覆的 `request_permission` | `waiting`（kind `approval`） |
 | 有待回答的阻塞型 `elicitation/create`（不限回合中） | `waiting`（kind `question`）；同時有審批時審批優先 |
-| `stopReason: end_turn` | `done` |
+| `stopReason: end_turn` | `done`；agent 還在工作時維持 `thinking`（見下） |
 | `stopReason: cancelled` | 清除狀態（使用者自己取消，不發完成通知） |
 | `refusal`／`max_tokens`／`max_turn_requests`、JSON-RPC error | `error` |
 | 行程結束且這一輪仍在進行 | `markInterrupted`（同 PTY 的 `onExit`） |
+
+**回合結束後仍在工作**（`runtime.ts` 的 `isWorking`）：這個 pane 有進行中的 `helm-ctl wait`，或 agent 在回合外自己接著輸出或執行工具（背景等待結束後常見），就維持 `thinking`，安靜 15 秒後才算 `done`。ACP v1 沒有 session 狀態，也不通知自主回合的結束，所以只能看安靜多久。不宣告轉接器的 `_meta.jetbrains.air` `asyncTasks`：只要有這個物件，轉接器就把 client 當成 JetBrains AIR，不再送 `rawInput`、`toolName` 與 `parentToolUseId`，審批內容與 Worker 狀態列都會壞。取消與錯誤照實顯示；一般背景指令（例如 dev server）不算工作中。`busy` 不變，使用者仍可直接送出。
 
 `waiting` 優先於其他狀態；權限請求回覆後依剩下的 tool call 重新推導。不需要 `TOOL_HOLD_MS`、`programScanVerdict` 等掃描補丁，也不執行 `onScan`／`onTitle`。通知走 `detectAgentEvent` 的邊緣判斷，所以 `done`／`error`／`stalled`／`interrupted` 與 PTY session 行為一致。`stalled` 的心跳由 ACP runtime 自己記（送出 prompt、`session/update`、權限請求與回覆後）；等待審批期間停止倒數，避免把使用者的沉默當成 agent 卡住。
 

@@ -51,6 +51,7 @@ const ctx = {
   name: "worker-1",
   spawnedBy: "s0",
   firstMessage: "pending" as const,
+  error: "Error: limit",
 };
 
 const view = toPublicSession(full, ctx);
@@ -62,7 +63,7 @@ check(
     JSON.stringify(
       [
         "id", "kind", "name", "spawnedBy", "firstMessage", "title", "active", "restored", "workspace", "cwd", "agent", "state",
-        "stateSince", "stateSeq", "stalled", "prompt", "usage",
+        "stateSince", "stateSeq", "stalled", "error", "prompt", "usage",
       ].sort(),
     ),
 );
@@ -80,6 +81,7 @@ check(
   view.name === "worker-1" && view.spawnedBy === "s0" && view.firstMessage === "pending",
 );
 check("restored", view.restored === true);
+check("error 是 ACP 錯誤原因", view.error === "Error: limit");
 check("workspace 名稱", view.workspace.id === "w1" && view.workspace.name === "api-ws");
 check("agent", view.agent?.id === "claude-code" && view.agent.label === "Claude Code");
 check("state / stateSince / stateSeq", view.state === "waiting" && view.stateSince === 1734400000000 && view.stateSeq === 42);
@@ -88,7 +90,7 @@ check("usage", view.usage.cost === 0.42 && view.usage.tokensIn === 1200 && view.
 
 const bare = toPublicSession(
   { id: "s2", title: "sh", workspaceId: "gone-ws", agentId: null },
-  { activeId: "s1", workspaces: [], stateSeq: 0, promptSeq: 0, name: null, spawnedBy: null, firstMessage: null },
+  { activeId: "s1", workspaces: [], stateSeq: 0, promptSeq: 0, name: null, spawnedBy: null, firstMessage: null, error: null },
 );
 check("沒有名稱與建立者 → null", bare.name === null && bare.spawnedBy === null);
 check("無 agent → agent null", bare.agent === null);

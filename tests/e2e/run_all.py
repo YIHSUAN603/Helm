@@ -39,6 +39,7 @@ SUITES = (
     "test_acp_elicitation",
     "test_acp_history",
     "test_acp_subagents",
+    "test_acp_workers",
     "test_acp_terminal",
     "test_notification_actions",
     "test_toolbar_usage",
