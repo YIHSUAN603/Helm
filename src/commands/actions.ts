@@ -391,7 +391,7 @@ export interface RemoteApproval {
   optionId?: string;
   /** 送出前最後一次確認仍是同一個審批；必須是同步的。 */
   stillValid: () => boolean;
-  /** 回傳 true 之後才會呼叫一次：回應是否真的寫進 PTY。 */
+  /** 回傳 true 之後才會呼叫一次：回應是否已排進 PTY 的寫入佇列。 */
   onWritten: (ok: boolean) => void;
 }
 

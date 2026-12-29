@@ -34,13 +34,8 @@ import {
   relativeAge,
   serializeSnapshot,
   type ScrollbackSnapshot,
+  type SnapshotRow,
 } from "./replay";
-
-/** buffer.normal 的一列：邏輯行的重接（isWrapped）留給擷取端處理。 */
-export interface BufferLine {
-  text: string;
-  wrapped: boolean;
-}
 
 /**
  * 輪詢間隔 = idle debounce 的解析度。指紋只讀三、四個數字（見
@@ -62,7 +57,7 @@ const SWEEP_MS = 15_000;
 interface Source {
   term: XTerm;
   revision: number;
-  read?: () => BufferLine[];
+  read?: (skip: number) => SnapshotRow[];
   hasPendingWrites?: () => boolean;
 }
 const sources = new Map<string, Source>();
@@ -189,7 +184,7 @@ async function readSnapshot(sessionId: string): Promise<ScrollbackSnapshot | nul
 export function registerScrollbackSource(
   sessionId: string,
   term: XTerm,
-  read: () => BufferLine[],
+  read: (skip: number) => SnapshotRow[],
   hasPendingWrites: () => boolean,
 ): void {
   const source = { term, read, hasPendingWrites, revision: 0 };
@@ -279,7 +274,7 @@ async function persistPane(sessionId: string): Promise<void> {
   if (!read || source.revision === 0) return;
   let lines: string[];
   try {
-    const fresh = buildSnapshotLines(read(), replaySkipRows(sessionId));
+    const fresh = buildSnapshotLines(read(replaySkipRows(sessionId)));
     // 沒有新內容 → 沿用重播進來的舊歷史（全螢幕 agent 的 normal buffer 可能是空
     // 的）；連舊歷史都沒有就什麼都不做，**尤其不刪檔**。
     // 有新內容時也不能只存新內容：重啟後 shell 的第一行提示字元就會把舊歷史整份

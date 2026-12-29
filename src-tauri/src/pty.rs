@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::Deserialize;
@@ -12,13 +14,94 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::ctl::CtlState;
 
+/// 每條 PTY 最多接受 4 MiB 尚未寫完的輸入（含正在寫的那一批），容納大段貼上。
+const INPUT_LIMIT: usize = 4 * 1024 * 1024;
+
+#[derive(Default)]
+struct InputQueue {
+    bytes: Vec<u8>,
+    pending: usize,
+    stopped: bool,
+    error: Option<String>,
+}
+
+/// 同步指令只負責依序入列。每條 PTY 只有一個寫入者，且寫入時不持有任何鎖。
+struct PtyWriter {
+    queue: Arc<(Mutex<InputQueue>, Condvar)>,
+    // Unix 的 portable-pty writer 在 drop 時會送換行和 EOT。即使寫入失敗，也要
+    // 把它留在執行緒的回傳值裡，等子行程結束才跟著 session 釋放。
+    _worker: std::thread::JoinHandle<Box<dyn Write + Send>>,
+}
+
+impl PtyWriter {
+    fn start(mut writer: Box<dyn Write + Send>) -> Self {
+        let queue = Arc::new((Mutex::new(InputQueue::default()), Condvar::new()));
+        let worker_queue = Arc::clone(&queue);
+        let worker = std::thread::spawn(move || {
+            let (lock, ready) = &*worker_queue;
+            let mut input = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                while input.bytes.is_empty() && !input.stopped {
+                    input = ready.wait(input).unwrap_or_else(|e| e.into_inner());
+                }
+                if input.stopped {
+                    break;
+                }
+                let bytes = std::mem::take(&mut input.bytes);
+                drop(input);
+                let result = writer.write_all(&bytes).and_then(|()| writer.flush());
+                input = lock.lock().unwrap_or_else(|e| e.into_inner());
+                input.pending -= bytes.len();
+                if let Err(e) = result {
+                    input.error = Some(format!("write failed: {e}"));
+                    input.bytes = Vec::new();
+                    break;
+                }
+            }
+            writer
+        });
+        Self {
+            queue,
+            _worker: worker,
+        }
+    }
+
+    fn enqueue(&self, data: &[u8]) -> Result<(), String> {
+        let (lock, ready) = &*self.queue;
+        let mut input = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(error) = &input.error {
+            return Err(error.clone());
+        }
+        if input.stopped {
+            return Err("pty writer stopped".into());
+        }
+        if data.len() > INPUT_LIMIT - input.pending {
+            return Err("pty input queue full".into());
+        }
+        input.pending += data.len();
+        input.bytes.extend_from_slice(data);
+        ready.notify_one();
+        Ok(())
+    }
+
+    fn stop(&self) {
+        let (lock, ready) = &*self.queue;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).stopped = true;
+        ready.notify_one();
+    }
+}
+
+impl Drop for PtyWriter {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// 單一 PTY session 在 Rust 端持有的資源。
 struct PtySession {
     master: Box<dyn MasterPty + Send>,
-    // Per-session 鎖：PTY master 的 write 在子行程不排空輸入時會阻塞，
-    // 不能在全域 map 鎖內執行，否則一個 session 卡住所有指令。
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    // 保留 child 以便日後查詢/終止；drop 時會嘗試結束子行程。
+    writer: PtyWriter,
+    // 保留 child 以便日後查詢或終止。
     child: Box<dyn portable_pty::Child + Send + Sync>,
     // 這條 PTY 的 HELM_CTL_TOKEN（沒有啟用 helm-ctl 時為 None）；pty_kill 時用來
     // 註銷，見 CtlState::unregister_if。
@@ -141,8 +224,16 @@ fn lock_sessions(sessions: &Mutex<Registry<PtySession>>) -> MutexGuard<'_, Regis
 
 /// 終止並回收子行程（kill 後 wait 避免殭屍；已結束的 child kill 失敗無害）。
 fn reap(mut session: PtySession) {
+    // 不等寫入執行緒：先讓子行程關掉 slave，阻塞中的寫入才能返回。
+    // Windows 還要釋放 master 關閉 ConPTY，讀取執行緒此時仍可排空輸出。
+    session.writer.stop();
     let _ = session.child.kill();
     let _ = session.child.wait();
+}
+
+/// portable-pty 的 kill 會等候 SIGHUP 生效，不能在 Tauri 主執行緒執行。
+fn reap_in_background(session: PtySession) {
+    std::thread::spawn(move || reap(session));
 }
 
 /// 讀到 EOF 之後取得子行程自己的結束碼。EOF 常比行程真正結束早一點點，所以最多等
@@ -340,6 +431,43 @@ pub(crate) fn default_shell_command() -> (String, Vec<String>) {
     ("/bin/zsh".to_string(), vec![])
 }
 
+/// 未滿一批時，兩次送出的最短間隔。
+const OUTPUT_BATCH_WINDOW: Duration = Duration::from_millis(8);
+/// 合併的上限。Tauri 對 1024 bytes 以上的訊息改走非同步 fetch，最後一批可能比
+/// exit 事件晚到；前端每則訊息也只解析最後 200 行。兩者都要求單批保持小。
+const OUTPUT_BATCH_MAX: usize = 1023;
+
+/// 合併 PTY 輸出再送。macOS 的 PTY 一次常只讀得到幾十 bytes，而每則 Channel
+/// 訊息都是一次 webview eval，逐塊送會在大量輸出時產生數十萬次 eval。
+/// 安靜之後的第一塊立刻送出，打字回顯不會變慢；本來就超過上限的一塊原樣送出。
+/// 讀取端結束且佇列送完，或 `send` 回 false（webview 已不在）時返回。
+fn forward_output(rx: &Receiver<Vec<u8>>, mut send: impl FnMut(Vec<u8>) -> bool) {
+    let mut last_sent: Option<Instant> = None;
+    // 裝不進上一批的那一塊。
+    let mut carried: Option<Vec<u8>> = None;
+    while let Some(mut batch) = carried.take().or_else(|| rx.recv().ok()) {
+        if let Some(deadline) = last_sent.map(|at| at + OUTPUT_BATCH_WINDOW) {
+            while batch.len() < OUTPUT_BATCH_MAX {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(left) {
+                    Ok(chunk) if batch.len() + chunk.len() <= OUTPUT_BATCH_MAX => {
+                        batch.extend_from_slice(&chunk)
+                    }
+                    Ok(chunk) => {
+                        carried = Some(chunk);
+                        break;
+                    }
+                    Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }
+        if !send(batch) {
+            return;
+        }
+        last_sent = Some(Instant::now());
+    }
+}
+
 /// 建立一條新的 PTY 並啟動 shell，同時開一條讀取執行緒把輸出串流到前端。
 /// Output goes through the invoke Channel as raw bytes (no base64, no JSON,
 /// ordered delivery); only the once-per-lifetime exit stays on an event
@@ -507,7 +635,7 @@ pub fn pty_spawn(
 
     let session = PtySession {
         master: pair.master,
-        writer: Arc::new(Mutex::new(writer)),
+        writer: PtyWriter::start(writer),
         child,
         ctl_token: ctl_token.clone(),
         hook_token: hook_token.clone(),
@@ -523,12 +651,10 @@ pub fn pty_spawn(
         if let Some(token) = &old.hook_token {
             hook_tokens.unregister_if(&options.id, token);
         }
-        reap(old);
+        reap_in_background(old);
     }
 
-    // 讀取執行緒：把 PTY 輸出串流給前端。
-    // 64KB reads keep the message rate bounded under floods (the kernel PTY
-    // buffer batches producer writes between reads).
+    // 讀取執行緒只負責讀，另一條執行緒合併後送給前端（見 forward_output）。
     let id = options.id.clone();
     let exit_status = Arc::new(Mutex::new(None::<u32>));
     #[cfg(windows)]
@@ -562,22 +688,26 @@ pub fn pty_spawn(
     }
     std::thread::spawn(move || {
         let exit_event = format!("pty://exit/{id}");
-        let mut buf = vec![0u8; 65536];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => break, // EOF：子行程結束
-                Ok(n) => {
-                    // Send failure means the webview side is gone; stop reading.
-                    if on_output
-                        .send(InvokeResponseBody::Raw(buf[..n].to_vec()))
-                        .is_err()
-                    {
-                        break;
+        // 有界佇列：前端送不動時讓讀取端停下來，記憶體不會無限成長。
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 65536];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break, // EOF：子行程結束
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
                     }
                 }
-                Err(_) => break,
             }
-        }
+        });
+        // 佇列送完才會返回，exit 事件在最後一段輸出之後才送出。只保證 Rust 端的順序：
+        // 單次就讀到 1024 bytes 以上時走非同步 fetch，前端仍可能先收到 exit。
+        forward_output(&rx, |batch| {
+            on_output.send(InvokeResponseBody::Raw(batch)).is_ok()
+        });
         // 讀取結束（EOF / 讀取錯誤 / 前端斷線）：從表裡移除並回收子行程，
         // 否則自然結束的 shell 會留下殭屍子行程、fd 洩漏在表裡直到 pty_kill。
         // 只動屬於自己這一代的那筆：pty_kill 先移除、或同一個 id 已重新 spawn 時
@@ -613,28 +743,14 @@ pub fn pty_spawn(
     Ok(())
 }
 
-/// 將鍵盤輸入寫入指定 PTY。
+/// 成功只代表已依序入列，實際寫入失敗會在後續呼叫回報。
 #[tauri::command]
 pub fn pty_write(state: State<'_, PtyManager>, id: String, data: String) -> Result<(), String> {
-    // map 鎖只用來取出該 session 的 writer Arc；可能阻塞的 write/flush 在
-    // 鎖外執行，一個 session 的阻塞寫入不會卡住其他 session 的指令。
-    let writer = {
-        let sessions = lock_sessions(&state.sessions);
-        Arc::clone(
-            &sessions
-                .get(&id)
-                .ok_or_else(|| format!("no pty session: {id}"))?
-                .writer,
-        )
-    };
-    // 同 session 寫入由 writer 鎖序列化（保持鍵入順序）；容忍 poisoning，
-    // 理由同 lock_sessions。
-    let mut writer = writer.lock().unwrap_or_else(|e| e.into_inner());
-    writer
-        .write_all(data.as_bytes())
-        .map_err(|e| format!("write failed: {e}"))?;
-    writer.flush().map_err(|e| format!("flush failed: {e}"))?;
-    Ok(())
+    lock_sessions(&state.sessions)
+        .get(&id)
+        .ok_or_else(|| format!("no pty session: {id}"))?
+        .writer
+        .enqueue(data.as_bytes())
 }
 
 /// 調整 PTY 視窗大小（前端 fit addon 觸發）。
@@ -679,7 +795,7 @@ pub fn pty_kill(
         if let Some(token) = &session.hook_token {
             hook.tokens().unregister_if(&id, token);
         }
-        reap(session);
+        reap_in_background(session);
     }
     Ok(())
 }
@@ -695,6 +811,286 @@ pub(crate) fn dirs_home() -> Option<String> {
 mod tests {
     use super::*;
     use portable_pty::{native_pty_system, PtySize};
+
+    // 連入列、回收或真實 PTY 的 read 卡住都必須讓測試逾時失敗。
+    fn with_timeout(test: impl FnOnce() + Send + 'static) {
+        let (done, finished) = sync_channel(1);
+        std::thread::spawn(move || {
+            test();
+            done.send(()).unwrap();
+        });
+        finished.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    struct TestWriter<F>(F);
+
+    impl<F: FnMut(&[u8]) -> std::io::Result<usize>> Write for TestWriter<F> {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            (self.0)(data)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn small_writes_keep_call_order_even_with_short_writes() {
+        with_timeout(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let writer = PtyWriter::start(Box::new(TestWriter(move |bytes: &[u8]| {
+                let n = bytes.len().min(7);
+                tx.send(bytes[..n].to_vec()).unwrap();
+                Ok(n)
+            })));
+            let mut expected = Vec::new();
+            for i in 0..20_000u32 {
+                writer.enqueue(&i.to_le_bytes()).unwrap();
+                expected.extend_from_slice(&i.to_le_bytes());
+            }
+            let mut actual = Vec::new();
+            while actual.len() < expected.len() {
+                actual.extend(rx.recv().unwrap());
+            }
+            assert_eq!(actual, expected);
+        });
+    }
+
+    #[test]
+    fn draining_input_restores_the_byte_budget() {
+        with_timeout(|| {
+            let (tx, rx) = sync_channel(1);
+            let writer = PtyWriter::start(Box::new(TestWriter(move |bytes: &[u8]| {
+                tx.send(bytes.len()).unwrap();
+                Ok(bytes.len())
+            })));
+            writer.enqueue(&vec![b'x'; INPUT_LIMIT]).unwrap();
+            assert_eq!(rx.recv().unwrap(), INPUT_LIMIT);
+
+            // 收到通知時 write 可能還沒返回，等寫入執行緒歸還額度再入列。
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while let Err(error) = writer.enqueue(b"y") {
+                assert_eq!(error, "pty input queue full");
+                assert!(Instant::now() < deadline, "排空後仍未歸還額度");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(rx.recv().unwrap(), 1);
+        });
+    }
+
+    #[test]
+    fn write_failure_rejects_later_input_and_retains_writer_until_teardown() {
+        with_timeout(|| {
+            let (tx, rx) = sync_channel(1);
+            let writer = PtyWriter::start(Box::new(TestWriter(move |_: &[u8]| {
+                tx.send(()).unwrap();
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            })));
+            writer.enqueue(b"a").unwrap();
+            rx.recv().unwrap();
+            while !writer._worker.is_finished() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(writer.enqueue(b"b").is_err());
+            assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+            drop(writer);
+            assert!(rx.recv().is_err());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blocked_pty_write_is_bounded_and_kill_releases_writer() {
+        with_timeout(|| {
+            let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+            let mut cmd = CommandBuilder::new("/bin/sh");
+            // 即使測試失敗，子行程也會自己結束。
+            cmd.args(["-c", "stty raw -echo && printf ready && exec sleep 10"]);
+            let child = pair.slave.spawn_command(cmd).unwrap();
+            drop(pair.slave);
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            let mut ready = [0; 5];
+            reader.read_exact(&mut ready).unwrap();
+            assert_eq!(&ready, b"ready");
+
+            let mut master_writer = pair.master.take_writer().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let writer = PtyWriter::start(Box::new(TestWriter(move |bytes: &[u8]| {
+                tx.send(()).unwrap();
+                master_writer.write(bytes)
+            })));
+            let session = PtySession {
+                master: pair.master,
+                writer,
+                child,
+                ctl_token: None,
+                hook_token: None,
+            };
+            session
+                .writer
+                .enqueue(&vec![b'x'; INPUT_LIMIT - 1])
+                .unwrap();
+            rx.recv().unwrap();
+            // 寫入者已取走整批，子行程不讀，仍要能立刻入列剩下的一個 byte。
+            session.writer.enqueue(b"y").unwrap();
+            assert!(session.writer.enqueue(b"z").is_err());
+            reap_in_background(session);
+            // 短寫可能會再試，直到 writer 連同 tx 一起釋放。
+            while rx.recv().is_ok() {}
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn natural_exit_releases_blocked_pty_writer_on_session_drop() {
+        with_timeout(|| {
+            let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+            let mut cmd = CommandBuilder::new("/bin/sh");
+            cmd.args(["-c", "stty raw -echo && printf ready && exec sleep 1"]);
+            let child = pair.slave.spawn_command(cmd).unwrap();
+            drop(pair.slave);
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            let mut ready = [0; 5];
+            reader.read_exact(&mut ready).unwrap();
+            assert_eq!(&ready, b"ready");
+
+            let mut master_writer = pair.master.take_writer().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let writer = PtyWriter::start(Box::new(TestWriter(move |bytes: &[u8]| {
+                tx.send(()).unwrap();
+                master_writer.write(bytes)
+            })));
+            let mut session = PtySession {
+                master: pair.master,
+                writer,
+                child,
+                ctl_token: None,
+                hook_token: None,
+            };
+            session.writer.enqueue(&vec![b'x'; INPUT_LIMIT]).unwrap();
+            rx.recv().unwrap();
+            assert!(session.child.try_wait().unwrap().is_none());
+
+            // 比照讀取端，等 EOF 後取得自然結束碼，直接釋放 session，不主動 kill。
+            assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+            drop(reader);
+            assert_eq!(natural_exit_code(session.child.as_mut()), Some(0));
+            drop(session);
+            // 短寫可能會再試，直到 writer 連同 tx 一起釋放。
+            while rx.recv().is_ok() {}
+        });
+    }
+
+    #[test]
+    fn output_is_batched_in_order_without_loss() {
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        let writer = std::thread::spawn(move || {
+            for i in 0..20_000u32 {
+                tx.send(i.to_le_bytes().to_vec()).unwrap();
+            }
+        });
+        let mut batches: Vec<Vec<u8>> = Vec::new();
+        forward_output(&rx, |b| {
+            batches.push(b);
+            true
+        });
+        writer.join().unwrap();
+        let expected: Vec<u8> = (0..20_000u32).flat_map(u32::to_le_bytes).collect();
+        assert_eq!(batches.concat(), expected);
+        assert!(batches.len() < 2_000, "{} batches", batches.len());
+        assert!(batches.iter().all(|b| b.len() <= OUTPUT_BATCH_MAX));
+    }
+
+    // 裝不下的一塊留到下一批、超過上限的一塊原樣送出，最後一塊也不能遺失。
+    #[test]
+    fn chunks_that_do_not_fit_are_carried_over() {
+        let sizes = [1, 1000, 1000, 5000, 10, 1020];
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        let mut expected = Vec::new();
+        for (i, size) in sizes.iter().enumerate() {
+            let chunk = vec![i as u8; *size];
+            expected.extend_from_slice(&chunk);
+            tx.send(chunk).unwrap();
+        }
+        drop(tx);
+        let mut batches: Vec<Vec<u8>> = Vec::new();
+        forward_output(&rx, |b| {
+            batches.push(b);
+            true
+        });
+        assert_eq!(batches.concat(), expected);
+        assert!(batches
+            .iter()
+            .all(|b| b.len() <= OUTPUT_BATCH_MAX || b.len() == 5000));
+    }
+
+    // 讀取端還開著、之後也沒有輸出：第一塊必須已經送出，不能等下一塊。
+    #[test]
+    fn first_chunk_is_sent_without_waiting_for_more() {
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        let (sent_tx, sent_rx) = std::sync::mpsc::channel();
+        let sender = std::thread::spawn(move || forward_output(&rx, |b| sent_tx.send(b).is_ok()));
+        for chunk in [b"a", b"b"] {
+            tx.send(chunk.to_vec()).unwrap();
+            assert_eq!(sent_rx.recv_timeout(Duration::from_secs(5)).unwrap(), chunk);
+        }
+        drop(tx);
+        sender.join().unwrap();
+    }
+
+    #[test]
+    fn forwarding_stops_when_the_webview_is_gone() {
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        tx.send(b"a".to_vec()).unwrap();
+        tx.send(b"b".to_vec()).unwrap();
+        let mut calls = 0;
+        forward_output(&rx, |_| {
+            calls += 1;
+            false
+        });
+        assert_eq!(calls, 1);
+        drop(rx);
+        assert!(tx.send(b"c".to_vec()).is_err());
+    }
+
+    // 用真正的 PTY 量合併效果：cargo test pty_flood -- --ignored --nocapture
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "measurement"]
+    fn pty_flood_message_count() {
+        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "seq 1 300000"]);
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        let started = Instant::now();
+        let reads = std::thread::spawn(move || {
+            let (mut buf, mut reads, mut raw) = (vec![0u8; 65536], 0, Vec::new());
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                reads += 1;
+                raw.extend_from_slice(&buf[..n]);
+                tx.send(buf[..n].to_vec()).unwrap();
+            }
+            (reads, raw)
+        });
+        let (mut messages, mut sent) = (0, Vec::new());
+        forward_output(&rx, |b| {
+            messages += 1;
+            sent.extend_from_slice(&b);
+            true
+        });
+        child.wait().unwrap();
+        let (reads, raw) = reads.join().unwrap();
+        println!(
+            "{} bytes, {reads} reads, {messages} messages, {:?}",
+            sent.len(),
+            started.elapsed()
+        );
+        // 和實際讀到的內容比，不比固定長度：高負載時從 PTY 讀到的總量偶爾會多幾個 byte。
+        assert!(sent == raw);
+    }
 
     // 第 1 代在等結束碼時，第 2 代 spawn 又結束：第 1 代不能再 emit，否則前端會
     // 拿它的結束碼 0 關掉執行失敗的窗格。

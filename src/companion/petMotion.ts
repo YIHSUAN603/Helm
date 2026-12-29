@@ -126,6 +126,28 @@ export function stepPetMotion(s: PetMotionState, input: PetMotionInput, dt: numb
   return { x, dir, anim, frame, motion, opacity };
 }
 
+/**
+ * 距離下一次畫面會變還有多久；s 是以同一份 input 推進過的狀態。
+ * 0 = 正在連續變化（位置、透明度、拖曳），下一幀就要更新；null = 輸入沒變就
+ * 永遠不會變；其他 = 下一格影格到期的毫秒數。
+ *
+ * 回傳非 0 時，拿同一份 input 推進再久也只有影格會動，呼叫端睡醒後可以把整段
+ * 經過時間一次補上，不必夾上限。
+ */
+export function nextUpdateIn(s: PetMotionState, input: PetMotionInput): number | null {
+  if (input.dragX !== null) return 0;
+  if (s.opacity !== (s.motion === "hidden" || s.motion === "exit" ? 0 : 1)) return 0;
+  if (!input.reduced) {
+    // exit 淡完後 x 仍在往外走，整段都算連續，免得睡醒一次補太多。
+    if (s.motion === "stroll" || s.motion === "exit") return 0;
+    if ((s.motion === "stay" || s.motion === "enter") && s.x !== input.home) return 0;
+  }
+  if (s.motion === "hidden" || s.motion === "exit" || input.reduced || input.paused) return null;
+  if (s.motion === "hold-last" && s.frame >= PET_ANIMS[s.anim].frames - 1) return null;
+  const speed = input.behavior.speed > 0 ? input.behavior.speed : 1;
+  return ((Math.floor(s.frame) + 1 - s.frame) * FRAME_MS) / speed;
+}
+
 /** 這一刻要顯示的格（欄號）。 */
 export function frameColumn(s: PetMotionState): number {
   return Math.floor(s.frame) % PET_ANIMS[s.anim].frames;
