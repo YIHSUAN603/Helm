@@ -1,4 +1,4 @@
-import { Component, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, createRef, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cleanAcpText } from "../../acp/decode";
 import { replySegments, replyText, type ReplySegment } from "../../acp/replyCopy";
 import { changedFilesFromTool, isSubagent, type ShellEntry, type ToolEntry as ToolEntryData, type TranscriptEntry } from "../../acp/transcript";
@@ -17,6 +17,7 @@ const AcpMarkdown = lazy(() => import("./AcpMarkdown"));
 // A missing chunk or a malformed, deeply nested reply must not take down the pane.
 export class MessageText extends Component<{ text: string }> {
   state = { failed: false };
+  root = createRef<HTMLDivElement>();
 
   static getDerivedStateFromError() {
     return { failed: true };
@@ -26,8 +27,8 @@ export class MessageText extends Component<{ text: string }> {
     const text = cleanAcpText(this.props.text);
     const plain = <div className="acp-plain">{text}</div>;
     if (this.state.failed) return plain;
-    return <div className="acp-markdown">
-      <Suspense fallback={plain}><AcpMarkdown text={text} /></Suspense>
+    return <div className="acp-markdown" ref={this.root}>
+      <Suspense fallback={plain}><AcpMarkdown text={text} root={this.root} /></Suspense>
     </div>;
   }
 }
