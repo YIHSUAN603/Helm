@@ -133,7 +133,7 @@ export function readSnapshotRows(
  * 擷取到的物理列 → 可以寫進檔案的邏輯行。
  *
  * @param skip 跳過開頭幾列。重播過的 pane 的 buffer 前段就是上次的記錄，不跳
- *   會讓每次重啟都把歷史包一層新框線疊上去。
+ *   會讓每次重啟都把歷史包一層新框線疊上去。readSnapshotRows 已經跳過的不要再傳。
  */
 export function buildSnapshotLines(rows: readonly SnapshotRow[], skip = 0): string[] {
   const start = Math.min(Math.max(0, Math.floor(skip)), rows.length);

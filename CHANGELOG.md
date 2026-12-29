@@ -9,6 +9,13 @@ This file was assembled from the published [GitHub Releases](https://github.com/
 ### Performance
 
 - Terminals that print a lot of output quickly put much less load on the app. Output that arrives within a few milliseconds is now delivered to the window together instead of in a separate message for every few bytes. Typing is not delayed.
+- Long agent replies in ACP panes stream more smoothly. The formatted text is refreshed less often as the reply grows, and always catches up when it ends.
+- The companion pet uses much less CPU while it stands still. The stars at night now twinkle in steps.
+- Saving a terminal's screen no longer reads its whole scrollback.
+
+### Fixed
+
+- Pasting a large text while the program in the terminal is not reading input no longer freezes the whole app. Closing a terminal no longer briefly blocks the window either.
 
 ## [0.30.6](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.6) - 2026-12-29
 
