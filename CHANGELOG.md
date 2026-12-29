@@ -4,7 +4,7 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
-## [Unreleased]
+## [0.30.7](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.7) - 2026-12-29
 
 ### Performance
 
