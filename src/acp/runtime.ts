@@ -495,9 +495,10 @@ function requestPermission(
   // 子 agent 的紀錄補上的 rawInput 可能是舊的，只有請求自己帶的才算完整內容。
   const ownInput = request.toolCall.rawInput;
   const from = subagentLabel(controller, request.sessionId);
-  // 主 session 在回合外的請求只有在有子 agent 時才收：背景子 agent 回報後，它會在回合外接著處理。
+  // 主 session 在回合外的請求：回合正常結束後它可能自己接著做（背景等待或子 agent 回報後）。
+  // 取消或出錯後的請求屬於已停止的工作，不收。
   const accepted = from !== undefined ||
-    (request.sessionId === controller.sessionId && (controller.view.busy || subagents.hasChildren));
+    (request.sessionId === controller.sessionId && (controller.view.busy || controller.turn.phase === "done" || subagents.hasChildren));
   if (signal.aborted || controller.view.phase !== "ready" || !accepted || controller.permissions.length >= MAX_PENDING_PERMISSIONS) {
     return Promise.resolve(CANCELLED);
   }
@@ -552,6 +553,8 @@ function requestPermission(
           clearNotifyDedupe(controller.id);
         }
         if (controller.view.phase === "ready" && controllers.get(controller.id) === controller) {
+          // 回合外的審批答完，agent 會接著做，不能先閃一次完成。
+          if (from === undefined && controller.turn.phase === "done") restartQuietTimer(controller);
           syncTurn(controller, { type: "permission-resolved", id });
           // 回合外的審批（子 agent）也會擋住送出，答完要放行排隊的訊息。
           if (!controller.view.busy) scheduleQueueFlush(controller);

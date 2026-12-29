@@ -93,6 +93,31 @@ def main():
         own = ctl(acp_id, {"target": "@self", "until": "done", "pollMs": 1000})
         r.check("waiting for itself does not block itself", reply(own)["result"]["matched"] is True)
 
+        # ── 回合外的審批要問使用者，不能自動取消 ──
+        def ask(req_id):
+            page.evaluate("(id) => window.__permission(id, null, { toolCallId: id, title: 'Run tests', rawInput: { command: 'npm test' } })", req_id)
+
+        def answer(req_id):
+            page.wait_for_function("(id) => window.__answers[id]", arg=req_id)
+            return page.evaluate("(id) => window.__answers[id]", req_id)
+
+        permission = pane.locator(".acp-permission")
+        ask("late-permission")
+        expect(permission).to_have_count(1)
+        r.eq("an approval after the turn waits for the user", state(), "waiting")
+        page.clock.fast_forward(QUIET_MS * 2)
+        permission.get_by_role("button", name="Allow once").click()
+        r.eq("and is answered with the user's choice", answer("late-permission"),
+             [{"outcome": {"outcome": "selected", "optionId": "once"}}])
+        r.eq("the agent is running again after the answer", state(), "thinking")
+        send("cancel me")
+        page.evaluate("window.__finish('cancelled')")
+        expect(status).to_have_attribute("data-state", "ready")
+        ask("stopped-permission")
+        r.eq("a request after a cancelled turn is still refused", answer("stopped-permission"),
+             [{"outcome": {"outcome": "cancelled"}}])
+        expect(permission).to_have_count(0)
+
         # ── ACP worker 額度用盡 ──
         send("hit the limit")
         waiting = ctl(shell_id, {"target": acp_id, "until": "done", "pollMs": 30000})

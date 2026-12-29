@@ -121,7 +121,7 @@
 - **登記**：`subagent_update` 外層的 `sessionId` 是親代。只有主 session 或已登記的 child 能宣告新的 child；換親代、成環、深度超過 16 都拒收。沒登記的 session，更新丟棄、權限請求回 `cancelled`、提問拒絕。
 - **狀態**：`session/load` 回應之前的 state 與 capabilities 是歷史，不當成現況。行程結束後，沒結束的 child 顯示「狀態不明」，不推測結果。
 - **不影響主 session**：child 的 usage、plan、標題只留在它自己的紀錄；燈號仍依主回合。例外：變更檔案計入 session（相對路徑以 child 的 cwd 解析，重播不計）、任何更新都算停滯偵測的心跳、審批與提問會讓 session 進入 `waiting`。
-- **審批**：和主 session 同一套規則，標題帶來源（動作在前、來源在後）。child 的請求不隨主回合結束而取消；child 回報 `idle` + `cancelled` 時才收掉。有 child 時，主 session 在回合外的權限請求也會受理（它可能正在處理背景 child 的結果）。
+- **審批**：和主 session 同一套規則，標題帶來源（動作在前、來源在後）。child 的請求不隨主回合結束而取消；child 回報 `idle` + `cancelled` 時才收掉。主 session 在回合外的權限請求，在回合正常結束後或有 child 時也會受理（它可能自己接著處理背景工作的結果）；沒有 child 時，取消或出錯後的請求一律回「已取消」。
 - **取消**：`session/cancel` 只送給宣告了 `capabilities.cancel` 的 child。`/clear` 會取消能取消的 child。
 - **上限**：256 個 child、每個 100 筆與約 8 MB、全部約 32 MB。超量先清最久沒動靜的已停止者；全部都在執行時拒收新的。
 - **不寫進歷史**：重新載入時由 `session/load` 的重播，依相鄰訊息把卡片放回原位（`placeReplayedSubagents`）。
