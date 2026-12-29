@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { handleDismissKey } from "../../focus/focusUtils";
 import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 import { AgentMark } from "../AgentMark/AgentMark";
@@ -11,6 +11,8 @@ interface SidebarMenuItem {
   children?: SidebarMenuItem[];
   backLabel?: string;
   danger?: boolean;
+  /** 在這一項上方畫分隔線。 */
+  separated?: boolean;
   mode?: string;
   agentId?: string | null;
 }
@@ -123,9 +125,10 @@ export function SidebarMenu({
         <div ref={menuRef} id={id} role="menu" className={`sidebar-menu-options ${menuClass}`} aria-label={section?.label ?? label}>
           {section && <button role="menuitem" type="button" tabIndex={-1}
             onClick={() => setSectionId(undefined)}>{section.backLabel ?? label}</button>}
-          {shownItems.map(({ id, label, onSelect, danger, agentId, mode, children }) => (
+          {shownItems.map(({ id, label, onSelect, danger, agentId, mode, children, separated }) => (
+            <Fragment key={id}>
+            {separated && <hr />}
             <button
-              key={id}
               type="button"
               role="menuitem"
               aria-label={mode ? label : undefined}
@@ -148,6 +151,7 @@ export function SidebarMenu({
                 <span className="sidebar-mode">{mode}</span>
               </> : label}
             </button>
+            </Fragment>
           ))}
         </div>
       )}

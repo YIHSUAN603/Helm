@@ -26,6 +26,12 @@
   cursor: pointer;
 }
 
+.sidebar-menu-options > hr {
+  margin: 4px 6px;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
 .sidebar-menu-options > button[data-danger="true"] {
   color: var(--c-red);
 }

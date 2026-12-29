@@ -72,6 +72,8 @@ interface UiState {
   phoneAccessSessionId: string | null;
   /** 「在新的 git worktree 中開啟」對話框的目標 workspace；null = 關閉。 */
   worktreeWorkspaceId: string | null;
+  /** 開啟者指定的 repo 目錄（Git 面板選中的 worktree）；沒有時由對話框自己找。 */
+  worktreeDialogBaseDir?: string;
   /** Session whose pane is showing the find bar; null when no pane is searching.
    *  Per-pane rather than global: the bar searches only its own terminal. */
   searchSessionId: string | null;
@@ -98,7 +100,7 @@ interface UiState {
   setRecipeWorkspaceId: (id: string | null) => void;
   setSearchSessionId: (id: string | null) => void;
   setPhoneAccessSessionId: (id: string | null) => void;
-  setWorktreeWorkspaceId: (id: string | null) => void;
+  setWorktreeWorkspaceId: (id: string | null, baseDir?: string) => void;
   setTimelineSessionId: (id: string | null) => void;
   setHistorySessionId: (id: string | null) => void;
   requestAcpJump: (sessionId: string, index: number) => void;
@@ -148,7 +150,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   setRecipeWorkspaceId: (id) => set({ recipeWorkspaceId: id }),
   setSearchSessionId: (id) => set({ searchSessionId: id }),
   setPhoneAccessSessionId: (id) => set({ phoneAccessSessionId: id }),
-  setWorktreeWorkspaceId: (id) => set({ worktreeWorkspaceId: id }),
+  setWorktreeWorkspaceId: (id, baseDir) => set({ worktreeWorkspaceId: id, worktreeDialogBaseDir: baseDir }),
   setTimelineSessionId: (id) => set({ timelineSessionId: id }),
   setHistorySessionId: (id) => set({ historySessionId: id }),
   requestAcpJump: (sessionId, index) => set({ acpJump: { sessionId, index, seq: (get().acpJump?.seq ?? 0) + 1 } }),

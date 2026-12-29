@@ -79,8 +79,16 @@ def main():
 
         def open_from_menu():
             trigger.click()
-            page.get_by_role("menuitem", name="在新的 git worktree 中開啟…").click()
+            page.get_by_role("menuitem", name="在獨立分支開新終端（git worktree）…").click()
             dialog.wait_for()
+
+        # ACP 與其他 launcher 同組；worktree 在分隔線之後，是最後一項。
+        trigger.click()
+        tail = page.locator(".sidebar-launcher-menu > *").evaluate_all(
+            "els => els.slice(-3).map(e => e.tagName === 'HR' ? '---' : e.textContent)")
+        r.eq("menu groups", tail, ["ACP", "---", "在獨立分支開新終端（git worktree）…"])
+        shot(page, "worktree-launcher-menu")
+        page.keyboard.press("Escape")
 
         # 非 git 資料夾：說明原因並停用建立。
         page.evaluate("__git.repo = false")
@@ -181,6 +189,28 @@ def main():
         page.keyboard.press("Enter")
         dialog.wait_for()
         r.check("command palette opens the dialog", dialog.is_visible())
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="hidden")
+
+        # Git 面板入口：目前終端在別的 repo 時，仍以面板顯示的 repo 為準。
+        page.evaluate("""async () => {
+          const { newSession } = await import('/src/commands/actions.ts');
+          newSession(undefined, 'default', { cwd: 'C:/other/repo' });
+          const { useUiStore } = await import('/src/store/ui.ts');
+          useUiStore.getState().setFilesOpen(true); }""")
+        add = page.locator(".files-panel").get_by_role("button", name="新增 Worktree…")
+        add.click()
+        dialog.wait_for()
+        name.fill("panel")
+        page.wait_for_function(
+            "document.querySelector('.worktree-footer .primary').getAttribute('aria-disabled') === null")
+        r.eq("Git panel entry uses the panel's repo", page.evaluate(
+            "__git.calls.filter(c => c.cmd === 'git_worktree_check').at(-1).args.baseDir"), "C:/code/repo")
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="hidden")
+        page.wait_for_timeout(100)
+        r.check("Escape returns focus to the Git panel button", add.evaluate("e => e === document.activeElement"))
+        shot(page, "worktree-git-panel")
         browser.close()
     return r.report("test_new_worktree")
 

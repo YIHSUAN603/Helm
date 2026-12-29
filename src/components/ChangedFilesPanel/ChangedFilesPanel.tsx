@@ -196,7 +196,7 @@ function ChangedFilesPanelContent({
   const t = useT();
   const setFilesOpen = useUiStore((s) => s.setFilesOpen);
   const {
-    baseDir, workspaceName, worktrees, selected, selectWorktree,
+    baseDir, workspaceId, workspaceName, worktrees, selected, selectWorktree,
     result, refresh, refreshing, mutating, mutate, actionError,
   } = useWorkspaceChanges();
   const agentGroups = useSessionStore(
@@ -574,7 +574,16 @@ function ChangedFilesPanelContent({
 
       {repo && (
         <div className="files-worktree">
-          <label className="files-field-label" htmlFor="git-worktree">{t("files.worktree")}</label>
+          <div className="files-worktree-heading">
+            <label className="files-field-label" htmlFor="git-worktree">{t("files.worktree")}</label>
+            <button
+              type="button"
+              className="files-button"
+              onClick={() => useUiStore.getState().setWorktreeWorkspaceId(workspaceId, selected?.path ?? baseDir)}
+            >
+              {t("files.newWorktree")}
+            </button>
+          </div>
           <select
             className="files-select"
             id="git-worktree"

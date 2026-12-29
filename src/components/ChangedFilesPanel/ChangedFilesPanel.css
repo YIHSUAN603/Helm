@@ -99,6 +99,13 @@ body:has(.files-resizer[data-dragging="true"]) * {
   border-bottom: 1px solid var(--border);
 }
 
+.files-worktree-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .files-field-label {
   color: var(--fg);
   font-weight: 600;
