@@ -28,7 +28,7 @@ struct InputQueue {
 /// 同步指令只負責依序入列。每條 PTY 只有一個寫入者，且寫入時不持有任何鎖。
 struct PtyWriter {
     queue: Arc<(Mutex<InputQueue>, Condvar)>,
-    // Unix 的 portable-pty writer 在 drop 時會送換行和 EOT。即使寫入失敗，也要
+    // macOS 的 portable-pty writer 在 drop 時會送換行和 EOT。即使寫入失敗，也要
     // 把它留在執行緒的回傳值裡，等子行程結束才跟著 session 釋放。
     _worker: std::thread::JoinHandle<Box<dyn Write + Send>>,
 }
@@ -95,6 +95,56 @@ impl Drop for PtyWriter {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Linux 的 master 寫入端。緩衝區滿時不能停在 write(2)：核心關閉最後一個 slave 時，
+/// 先喚醒寫入者才把開啟計數歸零，寫入者可能因此又睡回去，執行緒與 fd 就永遠留著。
+/// 改在 poll 等待，slave 關閉後一定會回報 POLLHUP。
+#[cfg(target_os = "linux")]
+struct PollingWriter(std::fs::File);
+
+#[cfg(target_os = "linux")]
+impl Write for PollingWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: fd 是一個有效的 pollfd，呼叫期間 self.0 持有該檔案描述符。
+        if unsafe { libc::poll(&mut fd, 1, -1) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if fd.revents & libc::POLLOUT == 0 || fd.revents & libc::POLLHUP != 0 {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        // 只要還有空間，核心就會整塊收下一頁以內的資料，不會阻塞。
+        // shortcut: 核心配置緩衝區失敗（記憶體極度不足）時仍可能阻塞；O_NONBLOCK 會連
+        // 讀取端一起改到，真的遇到時再讓兩端都處理 WouldBlock。
+        self.0.write(&data[..data.len().min(1024)])
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn pty_master_writer(master: &dyn MasterPty) -> Result<Box<dyn Write + Send>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::BorrowedFd;
+        let fd = master.as_raw_fd().ok_or("take writer failed: no fd")?;
+        // SAFETY: fd 屬於 master，複製期間 master 仍被借用。
+        let fd = unsafe { BorrowedFd::borrow_raw(fd) }
+            .try_clone_to_owned()
+            .map_err(|e| format!("take writer failed: {e}"))?;
+        Ok(Box::new(PollingWriter(fd.into())))
+    }
+    #[cfg(not(target_os = "linux"))]
+    master
+        .take_writer()
+        .map_err(|e| format!("take writer failed: {e}"))
 }
 
 /// 單一 PTY session 在 Rust 端持有的資源。
@@ -616,11 +666,7 @@ pub fn pty_spawn(
         .try_clone_reader()
         .map_err(|e| format!("clone reader failed: {e}"))
         .map_err(unregister_on_err)?;
-    let writer = pair
-        .master
-        .take_writer()
-        .map_err(|e| format!("take writer failed: {e}"))
-        .map_err(unregister_on_err)?;
+    let writer = pty_master_writer(pair.master.as_ref()).map_err(unregister_on_err)?;
     let child = pair
         .slave
         .spawn_command(cmd)
@@ -913,7 +959,7 @@ mod tests {
             reader.read_exact(&mut ready).unwrap();
             assert_eq!(&ready, b"ready");
 
-            let mut master_writer = pair.master.take_writer().unwrap();
+            let mut master_writer = pty_master_writer(pair.master.as_ref()).unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
             let writer = PtyWriter::start(Box::new(TestWriter(move |bytes: &[u8]| {
                 tx.send(()).unwrap();
@@ -942,6 +988,34 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn large_input_survives_backpressure_in_order() {
+        with_timeout(|| {
+            let data: Vec<u8> = (0..64 * 1024u32).flat_map(u32::to_le_bytes).collect();
+            let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+            let mut cmd = CommandBuilder::new("/bin/sh");
+            // 先不讀，讓緩衝區塞滿，再原樣送回。
+            let script = format!(
+                "stty raw -echo && printf ready && sleep 0.3 && exec head -c {}",
+                data.len()
+            );
+            cmd.args(["-c", &script]);
+            let mut child = pair.slave.spawn_command(cmd).unwrap();
+            drop(pair.slave);
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            let mut ready = [0; 5];
+            reader.read_exact(&mut ready).unwrap();
+
+            let writer = PtyWriter::start(pty_master_writer(pair.master.as_ref()).unwrap());
+            writer.enqueue(&data).unwrap();
+            let mut echoed = vec![0; data.len()];
+            reader.read_exact(&mut echoed).unwrap();
+            assert!(echoed == data, "內容或順序不符");
+            assert_eq!(natural_exit_code(child.as_mut()), Some(0));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn natural_exit_releases_blocked_pty_writer_on_session_drop() {
         with_timeout(|| {
             let pair = native_pty_system().openpty(PtySize::default()).unwrap();
@@ -954,7 +1028,7 @@ mod tests {
             reader.read_exact(&mut ready).unwrap();
             assert_eq!(&ready, b"ready");
 
-            let mut master_writer = pair.master.take_writer().unwrap();
+            let mut master_writer = pty_master_writer(pair.master.as_ref()).unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
             let writer = PtyWriter::start(Box::new(TestWriter(move |bytes: &[u8]| {
                 tx.send(()).unwrap();
@@ -1128,7 +1202,7 @@ mod tests {
                 .expect("shell should spawn");
             drop(pair.slave);
             let mut reader = pair.master.try_clone_reader().expect("reader");
-            let mut writer = pair.master.take_writer().expect("writer");
+            let mut writer = pty_master_writer(pair.master.as_ref()).expect("writer");
             writer.write_all(command.as_bytes()).expect("write");
             let mut buf = [0u8; 4096];
             while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}

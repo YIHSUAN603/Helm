@@ -1518,6 +1518,7 @@ dependencies = [
  "block2",
  "fontdb",
  "getrandom 0.3.4",
+ "libc",
  "notify-rust",
  "objc2",
  "objc2-foundation",

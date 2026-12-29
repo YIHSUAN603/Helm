@@ -70,6 +70,8 @@ tauri-winrt-notification = "0.7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4"
+# poll(2)，見 src/pty.rs 的 PollingWriter。
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Modern UserNotifications framework (macOS 26 removed the legacy
