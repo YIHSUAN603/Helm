@@ -432,7 +432,7 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
 - `<target>` 解析順序：完整 id → 名稱完全相符（分大小寫）→ id 唯一前綴。為了不和 id 前綴混淆，**只由十六進位字元與 `-` 組成、長度 4 以上的名稱在建立時拒絕**（`bad_name`）；UUID 含 `-`，所以 `3f2a-01` 這類名稱也要擋。
 - 字元限 ASCII 英數與 `.`／`_`／`-`，以英數開頭，最長 64：名稱會出現在命令列與錯誤訊息裡，而給人看的錯誤訊息遇到非 ASCII 會被 CLI 換成通用訊息（§6）。
 - 重名回 `name_taken`。名稱放進 `PublicSession.name`（沒有時為 `null`）。
-- 名稱與 `spawnedBy` 一樣是執行期資料、不持久化（§12.6）。session 關閉即釋放名稱；`wait` 仍可用已關閉 session 的名稱續等（同 §4.2 用 id 續等的規則）。
+- 名稱只在本次執行有效（§12.6）。session 關閉即釋放名稱；`wait` 仍可用已關閉 session 的名稱續等（同 §4.2 用 id 續等的規則）。
 
 **② `new` 帶指令與第一句任務**
 
@@ -440,12 +440,12 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
 - `--prompt <文字>`／`--prompt-file <檔案>`：Helm 等 agent 就緒後才送出第一句。在 PTY 中用 bracketed paste 貼上再按 Enter。在 ACP 中，等 adapter 完成 `session/new` 且窗格可接收輸入後送出 `session/prompt`。兩種路徑都支援 `wait --until prompted`。
 - **`new` 請求不等 agent 就緒**（2026-12-18 決定）：Rust 給一般指令的回覆期限只有 5 秒（§11.2），agent 啟動常常更久；改成讓請求長時間占著等待名額也不划算。所以 `new` 立刻回傳，前端另外掛一個「送第一句」的工作，狀態放在 `PublicSession.firstMessage`（`pending` → `sent` 或 `expired`）。CLI 接著用 `wait <id> --until prompted` 長輪詢，最後輸出 `{ id, name, firstMessageSent }`。
 - 在 PTY 中，就緒訊號是 OSC 7501 的 `state=idle`（`firstMessage.ts` 的 `isReadyForFirstMessage`）。例如 Claude Code 的「trust this folder」回報為 `blocked`，會等使用者處理後再送。Codex 的 PTY 模式若未回報 OSC 7501 會逾時，Codex ACP 則可以透過 `session/new` 就緒。
-- 在 `--timeout`（缺省 120 秒，上限 30 分鐘）內沒等到就緒，或 session 先結束時為 `expired`，`firstMessageSent: false`。exit code 仍是 0（session 確實開好了），沒有 `--json` 時另在 stderr 印出提醒，由腳本決定要不要通知使用者。
+- 在 `--timeout`（缺省 120 秒，上限 30 分鐘）內沒等到就緒，或 session 先結束時為 `expired`，`firstMessageSent: false`。exit code 仍是 0（session 確實開好了），沒有 `--json` 時另在 stderr 印出提醒，由腳本決定要不要通知使用者。session 若在 CLI 查到結果前就關閉，第一句即使已送出也會回報 `false`，所以腳本不能只憑 `false` 就重送。
 - `send` 的稽核規則同樣適用：只記長度，不記內容。
 
 **③ 父子關係**
 
-- 每個 session 新增執行期欄位 `spawnedBy`（直接建立者的 id，不持久化）。`new`／`split` 一律記錄呼叫者，不必另帶參數。主 agent 本身就在 Helm session 裡，所以**不需要 hc 那種空殼 hub**。
+- `spawnedBy` 記錄直接建立者的 id，隨 session 一起還原（§12.6）。`new`／`split` 一律記錄呼叫者，不必另帶參數。主 agent 本身就在 Helm session 裡，所以**不需要 hc 那種空殼 hub**。
 - 與 `influencedBy` 的差別：`influencedBy` 包含 `send` 過的對象，是審批界線用的；`spawnedBy` 只記建立關係，是管理與讀取權限用的（§12.4 ⑥）。
 - `wait --children (--any | --all) --until <cond>`：等呼叫者的子 session（`waitFor.ts` 的 `evaluateChildren`）。
   - **範圍是第一次輪詢時的快照**：第一次輪詢不帶 `after`，前端以呼叫者此刻的子 session 為範圍，回傳各自的 `stateSeqs`；CLI 之後每次原樣帶回（`after: { [id]: seq }`），等待途中才開出來的子 session 不算。前端只採用 after 表裡確實是呼叫者開出來的 id。
@@ -454,7 +454,12 @@ hc 的弱點是 worker 跳出審批時使用者看不到，必須自己 `hc atta
   - 已關閉的子 session 只滿足 `finished`／`exit`。其他條件下，`--all` 有任一個關了、`--any` 全部都關了，就回 `gone`（再等也不可能成立）。
   - 呼叫者沒有子 session 時回 `not_found`（exit 3），而不是立刻成立或等到逾時。
 - `list --children`：只列呼叫者的子 session。
-- `close <target> --tree`：連同子孫一起關閉，由葉往根關，呼叫者若在其中則最後關。走訪會穿過已關閉的中間節點（A 開 B、B 開 C、B 先關掉，C 仍屬於 A），所以已關閉 session 自己的 `spawnedBy` 那一筆會保留到本次執行結束。回傳 `{ closed: string[] }`。
+- `close <target> --tree`：連同子孫一起關閉，由葉往根關，呼叫者若在其中則最後關。走訪會穿過已關閉的中間節點。例如 A 開 B、B 開 C、B 先關掉，同一次執行期間仍能從 A 經由 B 找到 C。重啟後，A、C 都有還原才能沿這條路徑找到 C。回傳 `{ closed: string[] }`。
+
+- **跑完自動關閉**：`new`／`split` 開出、帶啟動指令的 PTY session，在 PTY 以結束碼 0 結束時自動關閉（`lineage.ts` 的 `closesOnExit`），例如 `new --command "claude -p … ; exit"`。結束碼非 0 或不明時保留窗格，讓使用者看得到錯誤；使用者自己開的終端不受影響。指令沒有接 `; exit` 時 shell 還在，不會關閉。PowerShell 的 `cmd ; exit` 一律回 0，要保留失敗的窗格得寫 `exit $LASTEXITCODE`。等待中的 `wait --until finished`／`exit` 照樣成立。
+  - 重啟後還原的終端一律不自動關閉：它的啟動指令是 Helm 自己的接續指令，不是 worker 的指令。
+  - 限制：worker 自動關閉後，`close <它> --tree` 會回 `not_found`，它開出的子終端要逐一 `close`。
+  - 限制：Windows 上以結束碼 259（`STILL_ACTIVE`）結束的程式，可能永遠不會被判定為已結束。
 
 ### 12.4 P1：取代開發環境（選做）
 
@@ -522,7 +527,7 @@ helm-ctl read <target> [--lines N]
 
 ### 12.6 決定事項與待決定事項
 
-1. **名稱不持久化**（已決定）：還原後 agent 不會自動重跑（`lastLaunchCommand` 的規則），保留名稱可能讓腳本誤以為 worker 還在工作。
-2. **`spawnedBy` 不持久化**（已決定）：重啟後所有子 session 變成沒有父 session。
+1. **名稱不持久化**（已決定）：名稱供腳本在本次執行中指定 worker。即使 Helm 會自動接續關閉時仍在執行的 agent，保留舊名稱也會占用新一輪腳本要用的名稱，讓 `new`／`split` 遇到 `name_taken`。
+2. **`spawnedBy` 隨 session 持久化**（已決定）：`sessions.json` 只保存連接存活 session 的建立關係，包含已關閉的中間節點。重啟後，`list --children`、`wait --children` 能認出還原的直接子 session，`close --tree` 也能找到還原的子孫。名稱、`firstMessage` 與 `influencedBy` 只在本次執行有效。
 3. **審批開關的建議值**：§4.4 允許 orchestrator 核准自己開出的子 session。若使用者的流程規定「agent 不得替使用者按審批」，`ctlAllowApproval` 應維持關閉；文件要寫明這是使用者的選擇，不是 Helm 的限制。
 4. **P1 要不要做**：若開發環境繼續交給 hc，④⑤⑥ 可以延後；其中 ⑥ 會鬆動 §9 的界線，即使範圍收窄，也建議等 P0 上線、確定真的需要時再做。

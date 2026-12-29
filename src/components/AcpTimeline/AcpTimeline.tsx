@@ -35,7 +35,11 @@ export function AcpTimeline({ sessionId }: { sessionId: string }) {
   const [selected, setSelected] = useState(Math.max(0, items.length - 1));
 
   useEffect(() => cardRef.current?.focus(), []);
-  useEffect(() => selectedRef.current?.scrollIntoView({ block: "nearest" }), [selected]);
+  // 必須用大括號：新版 Chromium 的 scrollIntoView 回傳 Promise，直接回傳會被 React
+  // 當成清理函式呼叫，讓整個畫面卸載。
+  useEffect(() => {
+    selectedRef.current?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
 
   const close = () => {
     useUiStore.getState().setTimelineSessionId(null);

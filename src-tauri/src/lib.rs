@@ -18,6 +18,7 @@ mod pty;
 mod save_text;
 mod session_tokens;
 mod sound;
+mod telegram;
 
 use acp::AcpManager;
 use ctl::CtlState;
@@ -57,10 +58,10 @@ struct MenuLabels {
 }
 
 const LABELS_ZH_TW: MenuLabels = MenuLabels {
-    session: "Session",
-    new_session: "新增 Session",
-    next_session: "下一個 Session",
-    prev_session: "上一個 Session",
+    session: "終端",
+    new_session: "新增終端",
+    next_session: "下一個終端",
+    prev_session: "上一個終端",
     layout: "版面",
     split_right: "向右分割",
     split_down: "向下分割",
@@ -76,10 +77,10 @@ const LABELS_ZH_TW: MenuLabels = MenuLabels {
     toggle_sidebar: "切換側欄",
     toggle_theme: "切換主題",
     approval: "審批",
-    approve_active: "批准目前 Session",
-    reject_active: "拒絕目前 Session",
-    approve_all: "全部批准（此 Workspace）",
-    reject_all: "全部拒絕（此 Workspace）",
+    approve_active: "批准目前終端",
+    reject_active: "拒絕目前終端",
+    approve_all: "全部批准（此 Space）",
+    reject_all: "全部拒絕（此 Space）",
     help: "說明",
     shortcuts: "鍵盤快捷鍵",
 };
@@ -269,6 +270,7 @@ pub fn run() {
         .manage(AcpManager::default())
         .manage(HookServer::default())
         .manage(CtlState::default())
+        .manage(telegram::TelegramState::default())
         .manage(startup_folder)
         .on_window_event(move |window, event| {
             if window.label() == "main"
@@ -300,6 +302,8 @@ pub fn run() {
             std::thread::spawn(acp::warm_login_path);
             // 已安裝的 Helm 轉發腳本換成這一版（帶 token），舊腳本的事件會被丟棄。
             integrations::refresh_installed_scripts(app.handle());
+            // 已儲存的 Telegram 連線：載入後在背景開始輪詢。
+            telegram::start_saved(app.handle());
             // Register the desktop-notification delegate + request authorization
             // before the app finishes launching (required on macOS; no-op elsewhere).
             notify::init(app.handle());
@@ -375,6 +379,16 @@ pub fn run() {
             notify::notify_session,
             notify::notification_status,
             notify::open_notification_settings,
+            telegram::telegram_connect,
+            telegram::telegram_begin_pairing,
+            telegram::telegram_confirm_pairing,
+            telegram::telegram_reject_pairing,
+            telegram::telegram_confirm_operator,
+            telegram::telegram_status,
+            telegram::telegram_disconnect,
+            telegram::telegram_send,
+            telegram::telegram_edit,
+            telegram::telegram_answer,
             set_menu_language,
         ])
         .run(tauri::generate_context!())

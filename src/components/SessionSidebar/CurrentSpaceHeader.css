@@ -92,6 +92,7 @@
 }
 
 .sidebar-session-launchers {
+  min-width: 24px;
   border-left: 1px solid var(--border);
   border-radius: 0 5px 5px 0;
 }

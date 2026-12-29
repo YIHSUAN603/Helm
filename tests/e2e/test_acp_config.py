@@ -36,7 +36,16 @@ export async function acpWrite(id, line) {
   const reply = (result) => deliver({ id: request.id, result });
   const sessionId = "session-" + id;
   const update = (data) => deliver({ method: "session/update", params: { sessionId, update: data } });
-  if (request.method === "initialize") reply({ protocolVersion: 1, agentCapabilities: {}, authMethods: [] });
+  if (request.method === "initialize") reply({ protocolVersion: 1, agentCapabilities: window.__noQuota ? {} : { quota: {} }, authMethods: [] });
+  const quota = (five, week) => ({ pools: [{ poolId: "plan", state: "available", meters: [
+    { meterId: "five_hour", usedPercent: five }, { meterId: "seven_day", usedPercent: week }] }] });
+  if (request.method === "quota/status") {
+    window.__quota = (five, week) => deliver({ method: "quota/status_update", params: quota(five, week) });
+    window.__codexQuota = (five, week) => deliver({ method: "quota/status_update", params: { pools: [
+      { poolId: "codex", meters: [{ meterId: "primary", usedPercent: five, window: "PT5H" },
+        { meterId: "secondary", usedPercent: week, window: "P7D" }] }] } });
+    reply(window.__emptyQuota ? { pools: [] } : quota(30, 40));
+  }
   if (request.method === "session/new") reply({ sessionId, configOptions: options() });
   if (request.method === "session/set_config_option") {
     flags[request.params.configId] = request.params.value;
@@ -73,6 +82,7 @@ def main():
 
         for pattern, source in [
             ("**/src/ipc/pty.ts", PTY), ("**/src/ipc/ctl.ts", CTL), ("**/src/ipc/acp.ts", ACP),
+            ("**/src/ipc/codexUsage.ts*", "export async function codexPlanUsage() { return window.__rollout; }"),
             ("**/src/ipc/notify.ts", NOTIFY), ("**/@tauri-apps_api_path.js*", PATH),
         ]:
             mock(pattern, source)
@@ -87,6 +97,14 @@ def main():
 
         def writes(method):
             return page.evaluate("(m) => window.__acpWrites.filter((x) => x.method === m).map((x) => x.params)", method)
+
+        # ── 工具列的方案用量 ──
+        meters = page.locator(".tb-usage .tb-meter")
+        page.get_by_role("button", name="Claude Code 用量", exact=True).click()
+        expect(meters).to_have_text(["5h 70%", "週 60%"])
+        page.evaluate("window.__quota(35, 41)")
+        expect(meters).to_have_text(["5h 65%", "週 59%"])
+        page.get_by_role("button", name="Claude Code 用量", exact=True).click()
 
         # ── boolean 開關 ──
         r.eq("the client advertises boolean config options",
@@ -156,6 +174,39 @@ def main():
         expect(fast).to_be_enabled()
         page.clock.run_for("10:00")
         r.eq("a finished turn is never stalled", page.evaluate(STALLED), [False, 2])
+
+        # ── Claude 與 Codex 的方案用量分開，沒宣告能力就不查詢 ──
+        def open_acp(name):
+            page.locator(".sidebar-session-launchers").first.click()
+            page.get_by_role("menuitem", name="ACP", exact=True).click()
+            page.get_by_role("menuitem", name=name, exact=True).click()
+            expect(page.locator('.pane[data-active="true"] [data-agent-input]')).to_be_enabled()
+
+        plan_usage = """async () => {
+          const usage = (await import('/src/store/sessions.ts')).useSessionStore.getState().accountPlanUsage;
+          return [usage.fiveHourLeftPercent, usage.sevenDayLeftPercent];
+        }"""
+        rollout = "([left, age]) => { window.__rollout = left === null ? undefined : { fiveHourLeftPercent: left, observedAt: Date.now() - age } }"
+        page.evaluate(rollout, [43, 60_000])
+        page.evaluate("window.__emptyQuota = true")
+        open_acp("Codex (ACP)")
+        page.wait_for_function("window.__acpWrites.filter((x) => x.method === 'quota/status').length === 2")
+        page.locator(".tb-usage button").first.click()
+        expect(meters).to_have_text(["5h 43%"])
+        page.evaluate("window.__codexQuota(0, 100)")
+        expect(meters).to_have_text(["5h 100%", "週 0%"])
+        for label, value in [("an older rollout", [38, 60_000]), ("an empty rollout", [None, 0])]:
+            page.evaluate(rollout, value)
+            page.clock.run_for("00:31")
+            r.eq(f"{label} does not replace the ACP quota", meters.all_inner_texts(), ["5h 100%", "週 0%"])
+        page.evaluate(rollout, [88, 0])
+        page.clock.run_for("00:31")
+        expect(meters).to_have_text(["5h 88%"])
+        page.locator(".tb-usage button").first.click()
+        r.eq("another agent's quota does not replace the Claude account's", page.evaluate(plan_usage), [65, 59])
+        page.evaluate("window.__noQuota = true")
+        open_acp("Claude Code (ACP)")
+        r.eq("quota is not requested without the capability", len(writes("quota/status")), 2)
 
         ctx.close()
         browser.close()

@@ -5,7 +5,7 @@
 // Memoized: projected session refs (sidebarProjection) are stable for
 // untouched sessions and cluster info arrives as primitives, so one session's
 // state tick re-renders only its own row.
-import { memo, useCallback, useSyncExternalStore } from "react";
+import { memo, useCallback, useId, useSyncExternalStore } from "react";
 import { getAcpView, subscribeAcp } from "../../acp/runtime";
 import { useSessionStore } from "../../store/sessions";
 import { useUiStore } from "../../store/ui";
@@ -24,10 +24,30 @@ import { focusActiveTerminal, focusRegion } from "../../focus/focusUtils";
 import { chooseWorkspaceFolder } from "../../commands/workspaceFolder";
 import { useT } from "../../i18n";
 import { AgentMark } from "../AgentMark/AgentMark";
+import { PhoneIcon } from "../PhoneAccess/PhoneIcon";
+import "../PhoneAccess/PhoneAccess.css";
 import { useSidebarDragContext } from "./dragContext";
+import { SessionElapsed, StatusDot } from "./SessionElapsed";
+import { stateLabelKey } from "../../store/stateElapsed";
 import { resolveSidebarShortcut } from "./sidebarKeymap";
 
 const SESSION_ROW_SELECTOR = ".session-item";
+
+/** 縮排只畫到第三層：再深就不再縮，窄側欄才留得住標題。 */
+export function indentStyle(depth: number): React.CSSProperties | undefined {
+  return depth > 0 ? { marginInlineStart: Math.min(depth, 3) * 8 } : undefined;
+}
+
+function PinIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M9.8 1.5a.75.75 0 0 1 1.06 0l3.64 3.64a.75.75 0 0 1-.22 1.21l-2.2.98-2.1 2.1.4 2.83a.75.75 0 0 1-1.27.64L6.9 10.7 3.28 14.3a.75.75 0 1 1-1.06-1.06L5.84 9.6 3.65 7.4a.75.75 0 0 1 .64-1.27l2.83.4 2.1-2.1.98-2.2a.75.75 0 0 1 .17-.25Z"
+      />
+    </svg>
+  );
+}
 
 interface SessionItemProps {
   session: SidebarSession;
@@ -39,8 +59,16 @@ interface SessionItemProps {
   regionEntry: boolean;
   /** 這一列在釘選區（分割群組整塊釘選時，未自行釘選的成員也算）。 */
   pinned: boolean;
-  /** 篩選掉部分列時為 false：拖曳與 Shift+↑/↓ 排序都停用。 */
+  /** 只有跨 Space 的待處理清單會給：列多一行，顯示所屬 Space 與提示。 */
+  spaceName?: string;
+  /** 待處理清單為 false（順序依狀態排，不是使用者排的）：拖曳與 Shift+↑/↓ 排序都停用。 */
   reorderable: boolean;
+  /** 巢狀深度，0 = 最上層。 */
+  depth?: number;
+  /** 巢狀列才有：開啟它的終端的標題。 */
+  openerTitle?: string;
+  /** 巢狀列的 agent 和開啟者不同：它不在自己的 agent 分類下，由圖示標明。 */
+  showAgent?: boolean;
   listRef: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -52,10 +80,15 @@ export const SessionItem = memo(function SessionItem({
   tabStop,
   regionEntry,
   pinned,
+  spaceName,
   reorderable,
+  depth = 0,
+  openerTitle,
+  showAgent = false,
   listRef,
 }: SessionItemProps) {
   const t = useT();
+  const openerNoteId = useId();
   const isAcp = s.acpAgentId !== undefined;
   const subscribePhase = useCallback((listener: () => void) =>
     isAcp ? subscribeAcp(s.id, listener) : () => {}, [isAcp, s.id]);
@@ -104,7 +137,9 @@ export const SessionItem = memo(function SessionItem({
       const items = listRef.current?.querySelectorAll<HTMLElement>(SESSION_ROW_SELECTOR) ?? [];
       const next = items[Math.min(index, items.length - 1)];
       if (next) next.focus();
-      else listRef.current?.closest(".sidebar")?.querySelector<HTMLElement>(".sidebar-session-create")?.focus();
+      else listRef.current?.closest(".sidebar")?.querySelector<HTMLElement>(
+        ".sidebar-session-create, .sidebar-filter-empty",
+      )?.focus();
     });
   };
 
@@ -183,6 +218,9 @@ export const SessionItem = memo(function SessionItem({
   };
 
   const cls = statusDotClass(s);
+  const stateLabel = t(stateLabelKey(s));
+  const waitingKind = s.agentState === "waiting" ? stateLabel : undefined;
+  const prompt = waitingKind && (s.pendingApproval || s.promptText);
   return (
     <div
       className={`session-item ${isActive ? "active" : ""}`}
@@ -190,6 +228,10 @@ export const SessionItem = memo(function SessionItem({
       tabIndex={tabStop ? 0 : -1}
       data-region-entry={regionEntry ? "true" : undefined}
       data-pinned={pinned || undefined}
+      data-depth={depth || undefined}
+      style={indentStyle(depth)}
+      aria-describedby={openerTitle === undefined ? undefined : openerNoteId}
+      data-detail={spaceName !== undefined || undefined}
       data-session-id={s.id}
       data-cluster-pos={clusterPos}
       data-cluster-group={clusterGroupId ?? undefined}
@@ -217,10 +259,17 @@ export const SessionItem = memo(function SessionItem({
         else if (!renaming) activateSession(s.id);
       }}
       onKeyDown={onKeyDown}
+      // 右鍵（或 ContextMenu 鍵）開啟手機權限；列上不再多一顆按鈕，窄側欄放不下。
+      onContextMenu={(e) => {
+        if (renaming || confirming) return; // 改名框保留原生右鍵選單
+        e.preventDefault();
+        e.currentTarget.focus();
+        useUiStore.getState().setPhoneAccessSessionId(s.id);
+      }}
     >
-      {/* 狀態文字、完整標題與改名提示都在 hover 摘要卡裡（SessionPeek）；
+      {/* 狀態文字與完整標題都在 hover 摘要卡裡（SessionPeek）；
           這裡再掛原生 title 會跟卡片疊在一起。 */}
-      <span className={`status-dot ${cls}`} />
+      <StatusDot className={cls} state={stateLabel} since={s.since} />
       {confirming ? (
         <>
           <span className="sidebar-inline-confirm">{t("sidebar.confirmClose")}</span>
@@ -260,20 +309,32 @@ export const SessionItem = memo(function SessionItem({
         />
       ) : (
         /* The full title (agent CLIs write 40-char titles that the row clips,
-           and the clipped part is the informative half) and the rename hint
-           live in the hover card, SessionPeek. */
+           and the clipped part is the informative half) lives in the hover
+           card, SessionPeek. */
         <>
-          {isAcp && <AgentMark agentId={s.acpAgentId} />}
-          <span className="session-name">{s.title}</span>
-          {isAcp && (
-            <span className="sidebar-mode" data-alert={approvalRequired || undefined}>
-              {acpStatus}
-            </span>
-          )}
+          {/* 放在標題左側：右側在 hover／focus 時會被遮罩淡出。 */}
+          {s.phoneAccess && <PhoneIcon access={s.phoneAccess} />}
+          {/* 操作按鈕疊在這一塊上面，樣式以遮罩讓右側淡出，標題寬度不變。 */}
+          <span className="session-label">
+            {(isAcp || showAgent) && <AgentMark agentId={isAcp ? s.acpAgentId : s.activeAgentId} />}
+            <span className="session-name">{s.title}</span>
+            {isAcp && (
+              <span
+                className="sidebar-mode"
+                data-alert={approvalRequired || undefined}
+                // 待審批已由狀態燈唸出。
+                aria-hidden={approvalRequired || undefined}
+              >
+                {acpStatus}
+              </span>
+            )}
+            {pinned && <span className="session-pin-mark"><PinIcon /></span>}
+            {s.since !== undefined && <SessionElapsed since={s.since} />}
+          </span>
         </>
       )}
       {!confirming && !renaming && (
-        <>
+        <span className="session-actions">
           <button
             className="icon-btn session-pin"
             title={t(pinned ? "sidebar.unpin" : "sidebar.pin")}
@@ -287,12 +348,7 @@ export const SessionItem = memo(function SessionItem({
               togglePin(row);
             }}
           >
-            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M9.8 1.5a.75.75 0 0 1 1.06 0l3.64 3.64a.75.75 0 0 1-.22 1.21l-2.2.98-2.1 2.1.4 2.83a.75.75 0 0 1-1.27.64L6.9 10.7 3.28 14.3a.75.75 0 1 1-1.06-1.06L5.84 9.6 3.65 7.4a.75.75 0 0 1 .64-1.27l2.83.4 2.1-2.1.98-2.2a.75.75 0 0 1 .17-.25Z"
-              />
-            </svg>
+            <PinIcon />
           </button>
           <button
             className="icon-btn session-archive"
@@ -311,21 +367,29 @@ export const SessionItem = memo(function SessionItem({
               />
             </svg>
           </button>
-        </>
+          <button
+            className="icon-btn close"
+            title={t("sidebar.close")}
+            tabIndex={-1}
+            onClick={(e) => {
+              e.stopPropagation();
+              requestClose();
+              e.currentTarget.closest<HTMLElement>(".session-item")?.focus();
+            }}
+          >
+            ×
+          </button>
+        </span>
       )}
-      {!confirming && (
-        <button
-          className="icon-btn close"
-          title={t("sidebar.close")}
-          tabIndex={-1}
-          onClick={(e) => {
-            e.stopPropagation();
-            requestClose();
-            e.currentTarget.closest<HTMLElement>(".session-item")?.focus();
-          }}
-        >
-          ×
-        </button>
+      {openerTitle !== undefined && (
+        <span id={openerNoteId} hidden>{t("sidebar.openedBy", { title: openerTitle })}</span>
+      )}
+      {spaceName !== undefined && (
+        <span className="session-detail">
+          <span className="session-detail-space">{spaceName}</span>
+          {waitingKind && <span className="session-detail-kind" aria-hidden="true">{waitingKind}</span>}
+          {prompt && <span className="session-detail-prompt">{prompt}</span>}
+        </span>
       )}
     </div>
   );

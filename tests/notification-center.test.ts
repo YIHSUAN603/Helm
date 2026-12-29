@@ -139,21 +139,21 @@ check(
   check("已全讀時回原參照", markAllNotificationsRead(list) === list);
 }
 
-// ---- helm-ctl 稽核（script） ----
-{
-  check("script 不是 waiting 類（建立即 resolved）", !isWaitingKind("script"));
-  check("script 沒有任何桌面通知開關（null = 永不發）", NOTIFY_TOGGLE_KEYS.script === null);
+// ---- 稽核（helm-ctl 的 script、手機的 phone） ----
+for (const kind of ["script", "phone"] as const) {
+  check(`${kind} 不是 waiting 類（建立即 resolved）`, !isWaitingKind(kind));
+  check(`${kind} 沒有任何桌面通知開關（null = 永不發）`, NOTIFY_TOGGLE_KEYS[kind] === null);
   check(
     "其他 kind 都有開關",
     (Object.keys(NOTIFY_TOGGLE_KEYS) as NotifyKind[])
-      .filter((k) => k !== "script")
+      .filter((k) => k !== "script" && k !== "phone")
       .every((k) => NOTIFY_TOGGLE_KEYS[k] !== null),
   );
   // 稽核是離散動作：同一個腳本連送兩次相同文字就是兩筆，不能被未讀去重收斂掉。
-  const a = make({ kind: "script", text: "api sent to worker: y" });
-  const b = make({ kind: "script", text: "api sent to worker: y" });
+  const a = make({ kind, text: "api sent to worker: y" });
+  const b = make({ kind, text: "api sent to worker: y" });
   const list = pushNotification(pushNotification([], a), b);
-  check("相同內容的 script 紀錄不去重", list.length === 2);
+  check(`相同內容的 ${kind} 紀錄不去重`, list.length === 2);
 }
 
 console.log(`\n${passed} checks passed.`);

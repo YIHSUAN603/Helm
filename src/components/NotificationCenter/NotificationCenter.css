@@ -138,7 +138,8 @@
 }
 
 /* Script: an audit record of a helm-ctl action — informational, never an alarm. */
-.notif-icon.kind-script {
+.notif-icon.kind-script,
+.notif-icon.kind-phone {
   background: color-mix(in srgb, var(--c-idle) 20%, transparent);
   color: var(--c-idle);
 }

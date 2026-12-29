@@ -12,7 +12,7 @@ cost, and files an agent has changed are all surfaced in one place, so you
 can run several agents side by side without babysitting each terminal
 individually.
 
-## Everything stays on your machine
+## Local data and network connections
 
 Helm has no account, no sign-in, and no server of its own — there is nothing
 to register for. Helm reads terminal output or local ACP messages to track
@@ -28,10 +28,12 @@ Helm uses these network connections:
   checks: nothing is downloaded or installed until you say so (see
   [Installing](#installing)).
 - **A loopback listener for agent hooks** — if you set up the optional
-  [agent integrations](#agent-integrations-optional-recommended), Helm listens
+  [agent integrations](#agent-integrations-optional), Helm listens
   on `127.0.0.1` on a random port picked at startup, and the CLI's own hook
   processes POST their JSON to it. That traffic never leaves your machine and
   the listener is not reachable from your network.
+- **[Phone access](#phone-access-with-telegram-optional)** — when enabled, Helm
+  polls the Telegram Bot API and sends notifications for sessions you choose.
 - **Git sync** — pulling and pushing run Git against the configured remote.
   Pushing sends commits to that remote.
 - **Links you click** — clicking an `http`/`https` URL in terminal output or
@@ -110,8 +112,11 @@ below.
 The sidebar lists **Spaces** above the current Space's terminals, in the order
 you arrange them; agent status never moves a Space. Terminals waiting for input
 appear as rows directly beneath their Space. Select a waiting row to focus its
-terminal, or select a Space to switch to it and continue browsing the sidebar. `Ctrl+A g` focuses the Space list, where
+terminal, or select a Space to switch to it and continue browsing the sidebar. `Ctrl+A g` focuses
+the current terminal's row; when the Space list is shown, press `←` or `h` there to reach it. In both lists,
 `↑` / `↓` and `Home` / `End` move focus and `Enter` opens the focused item.
+If the current Space has no terminals, `Ctrl+A g` goes to the Space list, or to
+**+ Terminal** when that list is hidden.
 
 - Choose **New empty Space** from the **+** beside Spaces, then use **Open first
   terminal** when you're ready to start working.
@@ -182,7 +187,10 @@ fullscreen.
 - **Approval panel** — pops up automatically whenever an agent in your
   current workspace is waiting on you. Shows the agent, the session, and
   its actual question, with Approve/Reject per session and Approve
-  All/Reject All when more than one is waiting. If the same prompt keeps
+  All/Reject All when more than one is waiting. When Helm cannot read the
+  whole command (for example, the agent folded a long one), the buttons are
+  replaced by a link to the terminal, and the approve shortcuts take you
+  there instead of approving. If the same prompt keeps
   reappearing after you respond, Helm will tell you the automated
   keystrokes may not match that agent — reply directly in the terminal
   instead.
@@ -196,6 +204,39 @@ fullscreen.
   Agent-reported files also appear in a separate section grouped by session.
 - **LazyGit popup** — press `Ctrl+A l` to toggle LazyGit for the current worktree,
   or press `g` in the Git panel to open it for the selected worktree.
+
+## Phone access with Telegram (optional)
+
+1. Create a bot with `/newbot` in Telegram's @BotFather. In **Settings → Phone**,
+   paste the token, connect, and open the pairing link on your phone.
+2. Check the Telegram name and numeric ID on your computer before confirming.
+3. Right-click a session and choose **Notify only**, **Can operate**, or
+   **Chat** (ACP sessions only).
+   Send `/status` in the bot's private chat to list connected sessions.
+
+For shell sessions, install the [agent hooks](#agent-integrations-optional)
+to enable actions. Helm offers one-time approval or rejection only when it can
+match the full command to the current approval dialog. ACP uses the original
+permission request. Outside **Chat**, answer other prompts on your computer.
+
+With **Chat**, turn off automatic approval first. Send a request in the bot's
+private chat. If several sessions are available, choose one with the numbered
+buttons or `/use`. For a long list, go to the page showing the session
+before entering `/use <number>`. Reply to a specific message to target its session. A busy
+session can queue one request. Helm edits the progress message with the final
+reply and elapsed time. Use `/stop` and confirm to interrupt the current turn.
+
+Answer supported questions in Telegram. Enter passwords and other secrets
+only on your computer. If you receive a notice that a question has ended,
+check the conversation before sending another message.
+
+**Privacy** — Telegram can receive requests, answers, agent replies,
+commands and tool inputs. Bot chats
+lack end-to-end encryption. The bot token lives in a local file readable by
+programs running as your user, including agents. Leave sensitive sessions off.
+Restarting Helm reduces access to notifications. Pairing a different account
+clears all session grants. Disconnect in Phone settings to remove the pairing
+and saved token.
 
 ## Agent integrations (optional)
 
@@ -212,7 +253,8 @@ each adding information the agents don't report on their own:
   paths), your latest prompt and the agent's last reply for the session brief,
   and the conversation ID, so a restart resumes the exact conversation rather
   than the most recent one in that folder (`claude --continue`). Outside Helm
-  the hook does nothing.
+  the hook does nothing. The PermissionRequest hook also supplies the full
+  tool input for phone approvals.
 - **Claude Code statusline** — a separate opt-in install that reports live
   cost, remaining context, and plan usage. If you already have a custom
   statusline, Helm won't touch it — see below to wire it up by hand.
@@ -490,7 +532,7 @@ here applies immediately and is remembered for next time:
 - **Default shell** and **default working directory** for new sessions
   (leave blank to use your system's defaults)
 - **Agent integrations** — one-click setup for the official Claude Code /
-  Codex signals (see [Agent integrations](#agent-integrations-optional-recommended))
+  Codex signals (see [Agent integrations](#agent-integrations-optional))
 - Installed app version and current update status
 
 ## Supported agents & customization

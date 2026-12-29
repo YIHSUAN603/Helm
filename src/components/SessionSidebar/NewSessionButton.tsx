@@ -8,7 +8,10 @@ import { openExternalUrl } from "../../ipc/opener";
 import { useUiStore } from "../../store/ui";
 import { SidebarMenu } from "./SidebarMenu";
 
-export function NewSessionButton({ workspaceId }: { workspaceId: string }) {
+export function NewSessionButton({ workspaceId, regionEntry }: {
+  workspaceId: string;
+  regionEntry: boolean;
+}) {
   const t = useT();
   const [catalogOpen, setCatalogOpen] = useState(false);
   const launcherTrigger = useRef<HTMLButtonElement>(null);
@@ -24,7 +27,12 @@ export function NewSessionButton({ workspaceId }: { workspaceId: string }) {
   const agents = launchers.filter(({ acp }) => acp).map(entry);
   return (
     <div className="sidebar-new-session">
-      <button type="button" className="sidebar-session-create" onClick={() => newSession(undefined, workspaceId)}>
+      <button
+        type="button"
+        className="sidebar-session-create"
+        data-region-entry={regionEntry ? "true" : undefined}
+        onClick={() => newSession(undefined, workspaceId)}
+      >
         {t("sidebar.newSession")}
       </button>
       <SidebarMenu

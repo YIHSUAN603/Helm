@@ -13,6 +13,7 @@
 //
 // 回覆探測後 Claude Code 就不再在標題放 spinner，所以 working / idle 必須代替
 // 標題訊號餵給 deriveState（programScanSignal）。
+import { PROMPT_MAX } from "./engine.ts";
 import type { ProgramState, ProgramStatus } from "../components/Terminal/osc7501";
 import type { AgentProfile, AgentState, PromptKind, TitleSignal } from "./types";
 
@@ -76,7 +77,7 @@ export function deriveProgramSignal(
       return {
         action: "waiting",
         kind: promptKindOf(status.kind),
-        prompt: status.msg?.slice(0, 200),
+        prompt: status.msg?.slice(0, PROMPT_MAX),
       };
     }
     case "working":

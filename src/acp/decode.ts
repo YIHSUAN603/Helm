@@ -579,6 +579,8 @@ export function decodeInitializeResult(value: unknown): InitializeResult | null 
           const mcp = record(value);
           return { http: optional(boolean, mcp.http), sse: optional(boolean, mcp.sse) };
         }, caps.mcpCapabilities),
+        // unstable 且只影響用量顯示：格式不對就當成不支援，不能讓連線失敗。
+        quota: read(record, caps.quota) ?? undefined,
       },
       agentInfo: optional((value) => {
         const info = record(value);

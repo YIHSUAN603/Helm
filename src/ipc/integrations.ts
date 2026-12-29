@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 export interface IntegrationStatus {
   claudeHooks: boolean;
+  /** 手機「可操作」需要的 PermissionRequest hook；沒裝不影響 claudeHooks。 */
+  claudePermissionHook: boolean;
   /** "none" 未設定 / "helm" 我們裝的 / "other" 使用者自己的。 */
   claudeStatusline: "none" | "helm" | "other";
   /** hooks.json 或 config.toml 的 [hooks] 已接上 Helm（是否已在 /hooks 信任讀不到）。 */

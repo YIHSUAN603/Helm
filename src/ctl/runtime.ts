@@ -2,9 +2,8 @@
 // spawnedBy、最近關掉的 session。
 //
 // 為什麼放在獨立的 module-level map（同 scanState），而不是 Session 的欄位：
-// - 這些都是「本次執行」的資料，不能寫進 sessions.json（理由同 agentState 不
-//   持久化）。放在 Session 上，每加一個欄位都得記得在 sessionSnapshotSchema 排除；
-//   放在這裡，快照在結構上就碰不到它們。
+// - 只有 spawnedBy 會另外寫進快照（§12.6）。其他資料只在本次執行有效，放在
+//   Session 外就不用在 sessionSnapshotSchema 逐一排除。
 // - 記帳靠訂閱 session store 推導（每次 set 都比對前後的 agentState 與提示），
 //   不必在 setAgentState / clearApproval 等每個寫入點各插一行，sessions.ts 也就
 //   不用跟著改。zustand 的 listener 在每次 set 後同步呼叫，所以不會漏掉任何一次
@@ -41,7 +40,7 @@ const names = new Map<string, string>();
  * B 開 C、B 先關掉，close A --tree 仍要經由 B 找到 C（見 lineage.ts）。id 不會
  * 重用，一筆只有兩個字串，隨本次執行建立過的 session 數成長，可以忽略。
  */
-const spawnedBy = new Map<string, string>();
+let spawnedBy = new Map<string, string>();
 /** `new --prompt` 的第一句狀態（§12.3 ②）；session 關閉時刪除。 */
 const firstMessages = new Map<string, FirstMessageState>();
 /** 最近關掉的 session（新的在尾端）。只給 wait 判斷「已結束」用，有上限。 */
@@ -157,6 +156,14 @@ export function currentSpawnedBy(): ReadonlyMap<string, string> {
   return spawnedBy;
 }
 
+/** 啟動期間已記下的建立關係優先。 */
+export function restoreSpawnedBy(saved: ReadonlyMap<string, string>): void {
+  const merged = new Map([...saved, ...spawnedBy]);
+  if (merged.size === spawnedBy.size) return;
+  spawnedBy = merged;
+  emitChange();
+}
+
 export function firstMessageOf(id: string): FirstMessageState | null {
   return firstMessages.get(id) ?? null;
 }
@@ -179,7 +186,7 @@ export function setFirstMessage(id: string, state: FirstMessageState): void {
  */
 export function recordSpawn(caller: string, child: string, name: string | undefined): void {
   influence = withSpawnInfluence(influence, caller, child);
-  spawnedBy.set(child, caller);
+  if (spawnedBy.get(child) !== caller) spawnedBy = new Map(spawnedBy).set(child, caller);
   if (name !== undefined) names.set(child, name);
   // 建立 session 時的通知早於這筆紀錄，補一次，ACP 的 worker 列才看得到它。
   emitChange();

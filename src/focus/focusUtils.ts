@@ -35,20 +35,20 @@ export function trapTabKey(
     container.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE),
   ).filter((el) =>
     el.offsetParent !== null &&
+    // roving tabindex 的其他項目不是 Tab 停留點。
+    el.getAttribute("tabindex") !== "-1" &&
     !el.matches("details:not([open]) > :not(summary), details:not([open]) > :not(summary) *"),
   );
   if (focusables.length === 0) return;
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
   const active = document.activeElement;
-  if (e.shiftKey) {
-    if (active === first || !container.contains(active)) {
-      e.preventDefault();
-      last.focus();
-    }
-  } else if (active === last || !container.contains(active)) {
+  // 以 DOM 順序判斷邊界：焦點可能在非停留點上（方向鍵移到 tabindex=-1 的項目）。
+  const side = e.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+  const inside = active !== null && container.contains(active);
+  if (!inside || !focusables.some((el) => el !== active && active.compareDocumentPosition(el) & side)) {
     e.preventDefault();
-    first.focus();
+    (e.shiftKey ? last : first).focus();
   }
 }
 
@@ -99,6 +99,14 @@ function entryPoint(region: FocusRegion): HTMLElement | null {
 /** Focus a region's entry point directly; no-op when the region is absent. */
 export function focusRegion(region: FocusRegion): void {
   entryPoint(region)?.focus();
+}
+
+/** 聚焦側欄中目前 session 的列；它不在清單上時（空的 Space、篩選）退回側欄的進入點。 */
+export function focusActiveSessionRow(): void {
+  const row = document.querySelector<HTMLElement>(
+    '[data-focus-region="sidebar"] .session-item.active',
+  );
+  (row ?? entryPoint("sidebar"))?.focus();
 }
 
 /** Move focus to the next/previous visible region (F6 / Shift+F6). */

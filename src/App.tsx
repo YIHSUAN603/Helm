@@ -122,11 +122,17 @@ import type { AgentProfile } from "./agents/types";
 import { approvalDetailsFor, deriveNotifySignal, deriveState, deriveTitleSignal, stripAnsi } from "./agents/engine";
 import {
   extractAgentIdentity,
+  hookOperation,
   normalizeHookPayload,
   profileIdForSource,
 } from "./agents/hookEvents";
 import { listenAgentHook } from "./ipc/hooks";
+import { completePhoneOperation, refreshPhonePrompt, startPhoneBridge } from "./phone/bridge";
+import { rememberOperation } from "./phone/operations";
+import { startPhoneStatus } from "./phone/status";
 import { startCtlBridge } from "./ctl/handler";
+import { closesOnExit } from "./ctl/lineage";
+import { spawnedByOf } from "./ctl/runtime";
 import { extractFilesFromText, extractFromLine, extractUsageFromText } from "./agents/extract";
 import { useT } from "./i18n";
 import "./App.css";
@@ -478,10 +484,15 @@ function handleHookEvent(id: string, source: string, payload: unknown) {
   if (identity) store.setAgentIdentity(id, identity);
   const ev = normalizeHookPayload(source, payload);
   if (!ev) return;
+  const operation = hookOperation(payload);
   switch (ev.kind) {
     case "permission":
       markHookWaiting(id, Date.now());
+      // 先記下完整內容再改狀態：手機橋接在 store 更新時就會讀它。提示文字沒變時
+      // store 不會更新，所以另外通知一次。
+      if (operation) rememberOperation(id, profileId, operation);
       store.setAgentState(id, "waiting", ev.prompt, "approval");
+      refreshPhonePrompt(id);
       break;
     case "stop":
       clearHookWaiting(id);
@@ -499,6 +510,7 @@ function handleHookEvent(id: string, source: string, payload: unknown) {
     case "toolDone":
       // 工具已執行 = 這次審批已被回答（核准）；狀態燈交回 scan 驅動。
       clearHookWaiting(id);
+      if (operation) completePhoneOperation(id, operation);
       for (const f of ev.files) store.addChangedFile(id, f);
       // 任務清單工具是記帳不是工作：更新進度，但不算進「離開期間做了什麼」。
       if (ev.tasks) store.applyTasks(id, ev.tasks);
@@ -744,8 +756,13 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
         onProgramStatus={(status) => handleProgramStatus(s.id, status)}
         onBusy={() => useSessionStore.getState().setStatus(s.id, "busy")}
         onIdle={() => useSessionStore.getState().setStatus(s.id, "idle")}
-        onExit={() => {
+        onExit={(code) => {
           completeFolderSession(s.id, false);
+          // 在 markInterrupted 之前返回：正常跑完的 worker 不該噴中斷通知。
+          if (closesOnExit(spawnedByOf(s.id), s.launchCommand, code, s.restored)) {
+            useSessionStore.getState().closeSession(s.id);
+            return;
+          }
           // PTY 真的死了。若 agent 當時還在工作，這是使用者唯一會收到的訊號 ——
           // 沒有「完成」邊緣可偵測，所以以前這條路徑完全靜默（等一個永遠不會來
           // 的通知）。必須在 clearApproval 之前，它需要讀死前的 agentState。
@@ -767,7 +784,12 @@ const Pane = memo(function Pane({ session: s, rect, active, solo }: PaneProps) {
           useSessionStore.getState().clearApproval(s.id);
           useSessionStore.getState().setStatus(s.id, "exited");
         }}
-        onScan={(text, alternateBuffer) => handleScan(s.id, text, alternateBuffer)}
+        onScan={(text, alternateBuffer) => {
+          const rescan = handleScan(s.id, text, alternateBuffer);
+          // 對話框常比通知晚畫出來，store 不一定會變，所以每次掃描都重新比對。
+          refreshPhonePrompt(s.id);
+          return rescan;
+        }}
         onStream={(text) => handleStream(s.id, text)}
       />}
     </div>
@@ -933,6 +955,9 @@ function App() {
       );
       // helm-ctl：執行期記帳 + 監聽 ctl://request（內部已 try/catch，不會擋 bootstrap）。
       startCtlBridge();
+      // 手機操作：先訂閱再讀連線狀態，還原快照期間的帳號變更才不會漏掉。
+      startPhoneBridge();
+      void startPhoneStatus();
       // 點擊桌面通知（Rust 端送出）→ 聚焦視窗並切到觸發的 session。
       const openNotificationSession = (id: string) => {
         if (isTauri()) {

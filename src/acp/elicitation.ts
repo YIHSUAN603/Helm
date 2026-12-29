@@ -28,12 +28,12 @@ export type ElicitationField = {
   title: string;
   description?: string;
   required: boolean;
+  /** Codex 以 _meta.codex.isSecret 標記的欄位；文字欄位輸入時遮住，任何型別都不能送到手機。 */
+  secret?: true;
 } & (
   | {
     type: "string"; minLength?: number; maxLength?: number; pattern?: string; format?: StringFormat;
     default?: string;
-    /** Codex 以 _meta.codex.isSecret 標記的欄位：輸入時遮住。 */
-    secret?: true;
   }
   | { type: "number" | "integer"; minimum?: number; maximum?: number; default?: number }
   | { type: "boolean"; default?: boolean }
@@ -45,6 +45,8 @@ export type ElicitationRequest = {
   message: string;
   /** 不阻塞回合的提問（Codex 的 `_meta.codex.delivery: "async"`）：agent 不等答案就繼續工作。 */
   blocking: boolean;
+  /** 顯示的文字和 agent 送來的不同（清掉字元、截短，或捨棄重複的選項與無效的說明）：看到的不完整，不能從手機回答。 */
+  altered?: true;
   /** 綁在 session 上；沒有的話就是綁在 requestId 指的那個請求（例如登入）。 */
   sessionId?: string;
   requestId?: RpcId;
@@ -65,7 +67,23 @@ function lenient<T>(decode: (value: unknown) => T, value: unknown): T | undefine
   return value == null ? undefined : read(decode, value) ?? undefined;
 }
 
-const label = (value: unknown) => displayText(value, MAX_LABEL);
+/** 這次解碼有沒有清掉字元、截短或捨棄文字；解碼是同步的，decodeElicitationRequest 每次重設。 */
+let altered = false;
+
+function shownText(value: unknown, max: number): string {
+  const text = displayText(value, max);
+  altered ||= text !== value;
+  return text;
+}
+
+const label = (value: unknown) => shownText(value, MAX_LABEL);
+
+/** 格式不對的說明文字會被捨棄，也算和 agent 送來的不同。 */
+function optionalLabel(value: unknown): string | undefined {
+  const text = lenient(label, value);
+  altered ||= value != null && text === undefined;
+  return text;
+}
 const optionValue = (value: unknown) => string(value, MAX_VALUE);
 
 /** 上下限矛盾時沒有任何答案能通過，直接視為無效請求。 */
@@ -76,7 +94,9 @@ function range(min: number | undefined, max: number | undefined): void {
 function uniqueOptions(options: ElicitationOption[]): ElicitationOption[] {
   if (!options.length || options.length > MAX_OPTIONS) throw invalid();
   const seen = new Set<string>();
-  return options.filter(({ value }) => !seen.has(value) && seen.add(value));
+  const unique = options.filter(({ value }) => !seen.has(value) && seen.add(value));
+  altered ||= unique.length !== options.length;
+  return unique;
 }
 
 function plainOptions(value: unknown): ElicitationOption[] {
@@ -86,7 +106,7 @@ function plainOptions(value: unknown): ElicitationOption[] {
 function titledOptions(value: unknown): ElicitationOption[] {
   return uniqueOptions(array((entry) => {
     const item = record(entry);
-    return { value: optionValue(item.const), title: label(item.title), description: lenient(label, item.description) };
+    return { value: optionValue(item.const), title: label(item.title), description: optionalLabel(item.description) };
   }, value));
 }
 
@@ -105,9 +125,10 @@ function field(name: string, value: unknown, required: boolean): ElicitationFiel
   const item = record(value);
   const base = {
     key: key(name),
-    title: lenient(label, item.title) || label(name),
-    description: lenient(label, item.description),
+    title: optionalLabel(item.title) || label(name),
+    description: optionalLabel(item.description),
     required,
+    ...(codexMeta(item._meta).isSecret === true && { secret: true as const }),
   };
   const type = oneOf(item.type, "string", "number", "integer", "boolean", "array");
   switch (type) {
@@ -125,7 +146,6 @@ function field(name: string, value: unknown, required: boolean): ElicitationFiel
         pattern: optional(label, item.pattern),
         format: optional((v) => oneOf(v, "email", "uri", "date", "date-time"), item.format),
         default: initial,
-        ...(codexMeta(item._meta).isSecret === true && { secret: true as const }),
       };
     }
     case "number":
@@ -167,8 +187,8 @@ function schema(value: unknown) {
   // 要求一個不存在的欄位：不管怎麼填都不可能合格。
   if ([...required].some((name) => !names.includes(name))) throw invalid();
   return {
-    title: lenient(label, item.title),
-    description: lenient(label, item.description),
+    title: optionalLabel(item.title),
+    description: optionalLabel(item.description),
     fields: names.map((name) => field(name, properties[name], required.has(name))),
   };
 }
@@ -183,17 +203,19 @@ function httpUrl(value: unknown): string {
 
 export function decodeElicitationRequest(value: unknown): ElicitationRequest | null {
   return read((v): ElicitationRequest => {
+    altered = false;
     const item = record(v);
     const sessionId = optional(key, item.sessionId);
     const base = {
-      message: displayText(item.message, MAX_MESSAGE),
+      message: shownText(item.message, MAX_MESSAGE),
       blocking: codexMeta(item._meta).delivery !== "async",
       ...(sessionId !== undefined ? { sessionId } : { requestId: rpcId(item.requestId) }),
     };
     const mode = oneOf(item.mode, "form", "url");
-    return mode === "form"
+    const request: ElicitationRequest = mode === "form"
       ? { ...base, mode, ...schema(item.requestedSchema) }
       : { ...base, mode, elicitationId: key(item.elicitationId, MAX_VALUE), url: httpUrl(item.url) };
+    return altered ? { ...request, altered } : request;
   }, value);
 }
 

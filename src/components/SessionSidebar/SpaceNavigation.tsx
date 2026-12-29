@@ -11,6 +11,7 @@ import {
   type Ref,
 } from "react";
 import { useT } from "../../i18n";
+import { useSettingsStore } from "../../store/settings";
 import { neighborWorkspaceId } from "../../store/sidebarOrder";
 import type { SidebarSession } from "../../store/sidebarProjection";
 import type { WorkspaceGroup } from "../../store/workspaceGroups";
@@ -19,7 +20,6 @@ import { useSidebarDragContext, type ActiveDrag } from "./dragContext";
 import { blockInsertIndex } from "./dropPosition";
 import { resolveSidebarShortcut } from "./sidebarKeymap";
 import {
-  adjacentSpace,
   resolveSpaceFocus,
   spaceNavigationLayout,
   type SpaceActivity,
@@ -38,7 +38,6 @@ function promptKey({ id, pendingApproval, promptKind, promptText }: SidebarSessi
 }
 
 export interface SpaceNavigationHandle {
-  adjacentSpace(id: string): string | undefined;
   focusSpace(id: string): void;
 }
 
@@ -48,8 +47,6 @@ interface SpaceNavigationProps {
   selectedId: string;
   onSelect: (id: string) => void;
   onSelectSession: (id: string) => void;
-  /** 側欄篩選「只看需要處理的」：只列有 waiting／error／未讀 done 的 Space。 */
-  attentionOnly?: boolean;
 }
 
 export function SpaceNavigation({
@@ -58,13 +55,13 @@ export function SpaceNavigation({
   selectedId,
   onSelect,
   onSelectSession,
-  attentionOnly = false,
 }: SpaceNavigationProps) {
   const t = useT();
   const root = useRef<HTMLElement>(null);
+  const height = useSettingsStore((s) => s.spaceNavHeight);
   const { spaces, rows, orderedIds } = useMemo(
-    () => spaceNavigationLayout(groups, attentionOnly),
-    [groups, attentionOnly],
+    () => spaceNavigationLayout(groups),
+    [groups],
   );
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const entry = rows.find((row) => row.key === focusKey) ?? rows[0];
@@ -85,15 +82,11 @@ export function SpaceNavigation({
   // 最後一次 over() 過的目標，所以 ref 不會是過期值。
   const clearDrag = useCallback(() => setDropIndex(undefined), []);
   const onDragOver = useCallback((clientY: number) => {
-    if (attentionOnly) {
-      clearDrag();
-      return;
-    }
     const blocks = root.current?.querySelectorAll(".space-block") ?? [];
     const index = blockInsertIndex(clientY, [...blocks].map((el) => el.getBoundingClientRect()));
     dropRef.current = index;
     setDropIndex(index);
-  }, [attentionOnly, clearDrag]);
+  }, []);
   const onDrop = useCallback((drag: ActiveDrag) => {
     const index = dropRef.current;
     const ids = orderRef.current;
@@ -114,12 +107,11 @@ export function SpaceNavigation({
   );
 
   useImperativeHandle(ref, () => ({
-    adjacentSpace: (id) => adjacentSpace(orderedIds, id),
     focusSpace(id) {
       const index = rows.findIndex((row) => row.kind === "space" && row.space.id === id);
       if (index >= 0) root.current?.querySelectorAll("button")[index]?.focus();
     },
-  }), [orderedIds, rows]);
+  }), [rows]);
 
   useLayoutEffect(() => {
     const nav = root.current;
@@ -146,7 +138,7 @@ export function SpaceNavigation({
   }, [rows]);
 
   const onSpaceKeyDown = (event: KeyboardEvent<HTMLButtonElement>, id: string) => {
-    if (attentionOnly || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const action = resolveSidebarShortcut(event);
     if (action !== "move-up" && action !== "move-down") return;
     event.preventDefault();
@@ -159,12 +151,21 @@ export function SpaceNavigation({
     requestAnimationFrame(() => button.scrollIntoView({ block: "nearest" }));
   };
 
-  const alerts = (error: boolean, done: boolean) => (error || done) && (
-    <span className="space-navigation-alerts">
-      {error && <span className="space-navigation-status error">{t("sidebar.state.error")}</span>}
-      {done && <span className="space-navigation-status done">{t("sidebar.spaceDone")}</span>}
-    </span>
-  );
+  // 等待數不放徽章：等待中的 session 已逐列列在這個 Space 底下。
+  const badges = (space: SpaceActivity) => ([
+    ["busy", "agent-thinking", space.busy, "toolbar.fleetBusy"],
+    ["error", "agent-error", space.error, "toolbar.fleetError"],
+    ["done", "agent-done", space.done, "toolbar.fleetDone"],
+  ] as const).map(([kind, dot, count, key]) => {
+    if (count === 0) return null;
+    const label = t(key, { count });
+    return (
+      <span key={kind} className={`space-navigation-badge ${kind}`} role="img" aria-label={label} title={label}>
+        <span className={`status-dot ${dot}`} />
+        {count}
+      </span>
+    );
+  });
 
   if (!rows.length) return null;
 
@@ -185,7 +186,7 @@ export function SpaceNavigation({
       className="space-navigation-button space-navigation-space"
       aria-current={space.id === selectedId ? "true" : undefined}
       title={space.name}
-      onPointerDown={(event) => { if (!attentionOnly) startDrag("space", space.id, null, event); }}
+      onPointerDown={(event) => startDrag("space", space.id, null, event)}
       onKeyDown={(event) => onSpaceKeyDown(event, space.id)}
       onClick={(event) => {
         event.currentTarget.focus();
@@ -193,15 +194,7 @@ export function SpaceNavigation({
       }}
     >
       <span className="space-navigation-name">{space.name}</span>
-      {space.waiting.length > 0 && (
-        <span className="space-navigation-status waiting">
-          {t("sidebar.spaceWaiting")} · {space.waiting.length}
-        </span>
-      )}
-      {space.busy > 0 && (
-        <span className="space-navigation-status busy">{t("toolbar.fleetBusy", { count: space.busy })}</span>
-      )}
-      {alerts(space.error, space.done)}
+      {badges(space)}
     </button>
   );
 
@@ -234,6 +227,7 @@ export function SpaceNavigation({
       ref={root}
       className="space-navigation"
       aria-label={t("sidebar.spaces")}
+      style={height === null ? undefined : { height }}
       onBlur={(event) => {
         if (event.currentTarget.contains(event.relatedTarget)) return;
         // Removing a focused button may fire blur before the replacement is mounted.

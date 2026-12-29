@@ -16,10 +16,12 @@ interface CurrentSpaceHeaderProps {
   workspace: Workspace;
   sessionCount: number;
   deletable: boolean;
+  /** 「新增終端」按鈕是否擔任側欄的 region entry。 */
+  regionEntry: boolean;
   onDelete: () => void;
 }
 
-export function CurrentSpaceHeader({ workspace, sessionCount, deletable, onDelete }: CurrentSpaceHeaderProps) {
+export function CurrentSpaceHeader({ workspace, sessionCount, deletable, regionEntry, onDelete }: CurrentSpaceHeaderProps) {
   const t = useT();
   const confirmationId = useId();
   const manageTrigger = useRef<HTMLButtonElement>(null);
@@ -132,7 +134,7 @@ export function CurrentSpaceHeader({ workspace, sessionCount, deletable, onDelet
                 {workspace.name}
               </h2>
             )}
-            <NewSessionButton workspaceId={workspace.id} />
+            <NewSessionButton workspaceId={workspace.id} regionEntry={regionEntry} />
             <SidebarMenu
               label={t("sidebar.manageSpace")}
               triggerText="⋯"

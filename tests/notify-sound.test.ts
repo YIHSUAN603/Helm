@@ -135,10 +135,10 @@ check("非物件 → 預設", JSON.stringify(parseSoundChoices("123")) === JSON.
 
 // ---- 種類 / 預設 ----
 const allKinds: NotifyKind[] = [
-  "approval", "question", "plan", "done", "error", "interrupted", "stalled", "script",
+  "approval", "question", "plan", "done", "error", "interrupted", "stalled", "script", "phone",
 ];
-check("script 不是 SoundKind", !isSoundKind("script"));
-check("其餘都是 SoundKind", allKinds.filter((k) => k !== "script").every(isSoundKind));
+check("script 與 phone 不是 SoundKind", !isSoundKind("script") && !isSoundKind("phone"));
+check("其餘都是 SoundKind", allKinds.filter((k) => k !== "script" && k !== "phone").every(isSoundKind));
 check("SOUND_KINDS 涵蓋 7 種", SOUND_KINDS.length === 7);
 check("每種都有預設", SOUND_KINDS.every((k) => DEFAULT_SOUND_CHOICES[k] !== undefined));
 check(

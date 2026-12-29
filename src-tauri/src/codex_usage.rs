@@ -74,7 +74,11 @@ pub async fn codex_plan_usage() -> Option<Value> {
                 }
             }
         }
-        latest.map(|(_, value)| value)
+        // 前端用這個時間和 ACP 回報的額度比新舊。
+        latest.map(|(time, mut value)| {
+            value["observed_at"] = Value::String(time);
+            value
+        })
     })
     .await
     .ok()

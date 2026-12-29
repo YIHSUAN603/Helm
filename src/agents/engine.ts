@@ -109,6 +109,9 @@ export function deriveTitleSignal(
 }
 
 /** OSC 9 通知可能只需要提醒使用者，無須改變 agent 狀態。 */
+/** hook／OSC 提示的保留長度；達到這個長度就視為可能被截短（見 isCompletePrompt）。 */
+export const PROMPT_MAX = 200;
+
 export type NotifySignal =
   | { state: "waiting"; prompt: string; kind: PromptKind }
   | { state: "attention"; prompt: string }
@@ -120,7 +123,7 @@ export function deriveNotifySignal(
 ): NotifySignal | undefined {
   const { waiting, plan, question, asyncQuestion } = profile.notify ?? {};
   if (!waiting && !plan && !question && !asyncQuestion) return undefined;
-  const prompt = message.slice(0, 200);
+  const prompt = message.slice(0, PROMPT_MAX);
   if (asyncQuestion && rx(asyncQuestion, "")?.test(message)) {
     return { state: "attention", prompt };
   }
@@ -271,15 +274,29 @@ export interface PromptMenu {
   approvalDetails?: string;
 }
 
+/** 這個 agent 的審批對話框能否解析出完整內容（其他 agent 只有提示行可用）。 */
+export function readsApprovalDialog(profileId: string | null): boolean {
+  return profileId === "codex" || profileId === "claude-code";
+}
+
 /** Show the command from a complete approval dialog, with its boilerplate removed. */
 export function deriveApprovalDetails(profile: AgentProfile, text: string): string | undefined {
   return derivePromptMenu(profile, text)?.approvalDetails;
 }
 
 /**
+ * 提示是否帶有完整的操作內容。指令太長時，Claude Code 只會送出
+ * "permission prompt"，也有 CLI 自行縮短並以刪節號結尾。
+ */
+function isCompletePrompt(prompt: string): boolean {
+  return prompt.length < PROMPT_MAX && !/^(?:permission prompt|approval requested)$|(?:…|\.\.\.)$/i.test(prompt.trim());
+}
+
+/**
  * Card text for an approval. The parsed dialog wins; otherwise the
  * authoritative hook / OSC 7501 prompt is used, but only while the screen
  * still shows an approval menu, so a button never answers a dialog that is gone.
+ * A shortened prompt or dialog is never used: approving needs the whole command.
  */
 export function approvalDetailsFor(
   profile: AgentProfile,
@@ -287,9 +304,21 @@ export function approvalDetailsFor(
   fallback?: string,
 ): string | undefined {
   const parsed = deriveApprovalDetails(profile, text);
-  if (parsed || !fallback) return parsed;
+  if (parsed || !fallback || !isCompletePrompt(fallback)) return parsed;
   const derived = deriveState(profile, text);
-  return derived.state === "waiting" && derived.kind === "approval" ? fallback : undefined;
+  if (derived.state !== "waiting" || derived.kind !== "approval") return;
+  const lines = stripAnsi(text).split("\n").map((line) => line.replace(BOX_EDGES, ""));
+  if (lines.some((line) => TRUNCATED_DIALOG.test(line))) return;
+  const selected = NUMBERED_CHOICE.exec(lines[lastMatchIndex("^[❯›]\\s*\\d+\\.\\s+", lines, "")] ?? "");
+  return approvesOnce(profile, Number(selected?.[2])) ? fallback : undefined;
+}
+
+/**
+ * 核准鍵是 Enter 的 CLI（Claude Code）會選中目前反白的選項，所以只有第一項
+ * （單次允許）反白時才能一鍵核准；第二項起可能是「永遠允許」或切換自動模式。
+ */
+function approvesOnce(profile: AgentProfile, selectedNumber: number): boolean {
+  return profile.approve !== "\r" || selectedNumber === 1;
 }
 
 // The rule line opening Claude's permission dialog, searched a bounded distance
@@ -303,17 +332,19 @@ function findDialogTop(rawLines: string[], question: number): number {
   return -1;
 }
 
-const NUMBERED_CHOICE = /^([❯›])?\s*(\d+)\.\s+(.+)$/;
-const CODEX_APPROVAL = /^(?:Would you like to .+\?|Do you want to approve network access to .+\?)$/;
+// 對話框自己標示內容沒有完整顯示：Codex 摺疊長指令（"[… 78 lines] ⌃a view all"），
+// Claude Code 裁掉超出畫面的部分（"↑ 46 more lines"）。
+const TRUNCATED_DIALOG = /^\s*(?:\[…\s*\+?\d+ lines?\]|[↑↓]\s*\d+ more lines?\b)/;
 
-/** Match the visible controls of supported single-choice dialogs. */
-export function derivePromptMenu(
-  profile: AgentProfile,
-  text: string,
-  applicationCursorKeys = false,
-): PromptMenu | undefined {
+const NUMBERED_CHOICE = /^([❯›])?\s*(\d+)\.\s+(.+)$/;
+/** Codex 審批標題的開頭；手機用它檢查指令裡有沒有會被當成標題的文字。 */
+export const CODEX_TITLE_START = /(?:Would you like to|Do you want to approve network access to) /;
+const CODEX_APPROVAL = new RegExp(`^${CODEX_TITLE_START.source}.+\\?$`);
+
+/** 找出畫面上的單選對話框與它的選項；內容被截斷時怎麼處理由呼叫端決定。 */
+function locateDialog(profile: AgentProfile, text: string, applicationCursorKeys: boolean) {
   const codex = profile.id === "codex";
-  if (!codex && profile.id !== "claude-code") return;
+  if (!readsApprovalDialog(profile.id)) return;
   const derived = deriveState(profile, text);
   if (derived.state !== "waiting") return;
 
@@ -327,7 +358,8 @@ export function derivePromptMenu(
   const codexSingleChoice = /^tab to add notes\s*[|·]\s*enter to submit answer\b/i;
   const footer = below.findIndex((line) => codex
     ? codexConfirm.test(line) || codexSingleChoice.test(line)
-    : /^(?:Enter to select\b|Esc to cancel\b|↑\/↓ to select\b)/i.test(line));
+    // Claude Code 2.1.358 把順序改成 "tab to amend · esc to cancel"。
+    : /^(?:Enter to select\b|↑\/↓ to select\b)|(?:^|·\s*)Esc to cancel\b/i.test(line));
   if (footer === -1) return;
   const approval = codex && codexConfirm.test(below[footer]);
   const heading = approval
@@ -349,19 +381,18 @@ export function derivePromptMenu(
   ) return;
 
   const firstOption = start + 1 + options[0].row;
-  let bodyStart = codex && !approval ? start + 1 : start;
-  if (!codex && derived.kind === "approval" && /^Do you want to proceed\?$/i.test(lines[start])) {
+  let bodyStart: number | undefined = codex && !approval ? start + 1 : start;
+  // 不看 derived.kind：游標移到「No」時，審批選單會被判成 question。
+  if (!codex && /^Do you want to proceed\?$/i.test(lines[start])) {
     // Claude puts the command above this generic question. Shell tools carry a
     // heading (possibly with a suffix such as "(unsandboxed)"); other tools,
     // MCP ones included, are found from the rule that opens the dialog.
     const toolHeading = lastMatchIndex("^(?:Bash|PowerShell) command\\b", lines.slice(0, start), "i");
     const dialogTop = toolHeading === -1 ? findDialogTop(rawLines, start) : -1;
-    if (toolHeading === -1 && dialogTop === -1) return;
-    bodyStart = toolHeading === -1 ? dialogTop + 1 : toolHeading;
+    bodyStart = toolHeading !== -1 ? toolHeading : dialogTop !== -1 ? dialogTop + 1 : undefined;
   }
-  const body = lines.slice(bodyStart, firstOption).filter(Boolean).join("\n");
-  if (!body) return;
-  if (approval && body === lines[start] && /^Would you like\b/.test(body)) return;
+  // Claude 的標記可能在 bodyStart 之前（檔案編輯從問題行開始取），所以看整個畫面。
+  const truncated = lines.slice(codex ? bodyStart : 0).some((line) => TRUNCATED_DIALOG.test(line));
 
   // These entries open another UI for writing a response.
   const opensEditor = /^(?:Type something\b|Chat about this\b|None of the above\b)/i;
@@ -382,9 +413,34 @@ export function derivePromptMenu(
     const arrow = distance < 0 ? "A" : "B";
     return [{ label, input: (keyPrefix + arrow).repeat(Math.abs(distance)) + "\r" }];
   });
+  // 每個選項的完整文字，包含折到下一行的部分；choices 的 Claude 標籤只有第一行。
+  const optionRows = options.map(({ row }, i) => rows.slice(row, options[i + 1]?.row));
+  const optionTexts = optionRows.filter((_, i) => !opensEditor.test(options[i].label)).map((option) => option.join(""));
+  return {
+    derived, codex, approval, rawLines, lines, start, bodyStart, firstOption, current, truncated, choices,
+    optionRows, optionTexts, footer: below[footer],
+  };
+}
+
+/** Match the visible controls of supported single-choice dialogs. */
+export function derivePromptMenu(
+  profile: AgentProfile,
+  text: string,
+  applicationCursorKeys = false,
+): PromptMenu | undefined {
+  const dialog = locateDialog(profile, text, applicationCursorKeys);
+  // 看不到完整內容就不提供按鈕，通知與卡片都改為請使用者開啟終端機。
+  if (!dialog || dialog.bodyStart === undefined || dialog.truncated) return;
+  const { derived, codex, approval, rawLines, lines, start, bodyStart, firstOption, current, choices } = dialog;
+  // 只去掉框線字元，保留指令行首尾的 shell 管線（BOX_EDGES 會連 ASCII 的 | 一起去掉）。
+  const body = rawLines.slice(bodyStart, firstOption)
+    .map((line) => line.replace(/^[\s╭╰─━│┃]+|[\s╮╯─━│┃]+$/g, "")).filter(Boolean).join("\n");
+  if (!body) return;
+  if (approval && body === lines[start] && /^Would you like\b/.test(body)) return;
+
   // Duplicate shortcut bindings leave the terminal's destination ambiguous.
   if (choices.length && new Set(choices.map(({ input }) => input)).size === choices.length) {
-    const canShowApproval = derived.kind === "approval" && (!codex || (
+    const canShowApproval = derived.kind === "approval" && approvesOnce(profile, current + 1) && (!codex || (
       approval &&
       choices.some((choice) => choice.input === profile.approve) &&
       choices.some((choice) => choice.input === profile.reject)
@@ -400,4 +456,143 @@ export function derivePromptMenu(
       .join("\n").trim();
     return { body, choices, approvalDetails: details || undefined };
   }
+}
+
+/**
+ * 畫面上這個單選對話框的比對鍵：內容、選項或截斷標記（種類、位置、行數）改變就不同，
+ * 折行與游標位置不影響。說明與指令之間的框線會保留。
+ */
+function dialogKey(dialog: NonNullable<ReturnType<typeof locateDialog>>): string {
+  const { codex, rawLines, start, bodyStart, firstOption, optionTexts } = dialog;
+  const compact = (value: string) => value.replace(/\s+/g, "");
+  // 只有 Claude 的對話框有框線；Codex 的指令裡出現這些字元就是內容。
+  const row = (line: string) => codex ? compact(line) : compact(line).replace(/^[─━╌]{3,}$/, "╌").replace(/^│/, "");
+  // Claude 的檔案編輯只從問題行開始取，同一個檔案連續兩次編輯要靠上方的 diff 分辨。
+  const top = !codex && bodyStart === start ? findDialogTop(rawLines, start) + 1 : 0;
+  const rows = rawLines.slice(top || (bodyStart ?? 0), firstOption).map(row);
+  const after = rawLines.slice(firstOption).map((line) => line.trim()).filter((line) => TRUNCATED_DIALOG.test(line));
+  return JSON.stringify([rows.join(""), after, optionTexts.map((text) => compact(text).replace(/^[❯›]/, ""))]);
+}
+
+export function promptDialogKey(profile: AgentProfile, text: string): string | undefined {
+  const dialog = locateDialog(profile, text, false);
+  return dialog && dialogKey(dialog);
+}
+
+export interface TruncationMarker {
+  /** … = 中間或結尾被摺疊；↑ = 上方被裁掉。 */
+  kind: "…" | "↑";
+  /** 標記所寫的行數（畫面上的列，不是原文的行）。 */
+  lines: number;
+  /** 標記在 rows 的哪一列之前。 */
+  at: number;
+}
+
+/** 畫面上的 shell 審批對話框，供手機把 hook 的操作內容對到「正在顯示的這一個」。 */
+export interface ApprovalDialog {
+  question: string;
+  /** Claude 的工具標題（例如 "Bash command"）；被裁掉或 Codex 時沒有。 */
+  heading?: string;
+  /** Claude 指令框之前的說明；被裁掉或 Codex 時沒有。 */
+  description?: string[];
+  /** Claude 在指令框之後對這個指令的說明（例如無法事先檢查的原因）。 */
+  note?: string;
+  /** 去掉行首尾空白的內容。Claude 只有指令框內的列，Codex 還包含指令前的說明列。 */
+  rows: string[];
+  marker?: TruncationMarker;
+  key: string;
+}
+
+const APPROVE_ONCE_LABEL = /^Yes(?:, proceed|, just this once)?$/i;
+const REJECT_LABEL = /^No(?:,|$)/i;
+/** 整行都必須是已知格式；多出任何文字就無法解釋。 */
+const MARKER = /^(?:\[(…)\s*\+?(\d+) lines?\](?:\s+⌃a view all)?|(↑)\s*(\d+) more lines?)$/;
+
+/**
+ * Claude 2.1.358 的版面（實際擷取的樣本在 tests/fixtures）：標題、說明、框線、指令、框線、
+ * 選擇性的說明。指令列有時全部以 │ 開頭，有時全部沒有。較舊的版面沒有框線，分不出哪一列
+ * 是說明、哪一列是指令，所以不支援。內容裡夾帶框線時，框線一定會多出一條，就不採用。
+ */
+function claudeShellBody(rawLines: string[], from: number, to: number, clipped: boolean, markerRow: number) {
+  const description: string[] = [];
+  const command: string[] = [];
+  const note: string[] = [];
+  let part: "description" | "command" | "after" = clipped ? "command" : "description";
+  for (let i = from; i < to; i++) {
+    const line = rawLines[i].trim();
+    if (!line || i === markerRow) continue;
+    if (/^╌{3,}$/.test(line)) {
+      if (part === "after" || (part === "command" && command.length === 0)) return;
+      part = part === "description" ? "command" : "after";
+    } else if (part === "description") {
+      if (line.startsWith("│")) return;
+      description.push(line);
+    } else if (part === "command") {
+      command.push(line);
+    } else if (line !== "This command requires approval") note.push(line.replace(/^│\s*/, ""));
+  }
+  const barred = command.filter((line) => line.startsWith("│")).length;
+  if (part !== "after" || (barred !== 0 && barred !== command.length)) return;
+  return {
+    rows: barred ? command.map((line) => line.slice(1).trim()).filter(Boolean) : command,
+    description: clipped ? undefined : description,
+    note: note.join(" ") || undefined,
+  };
+}
+
+/**
+ * 只有核准鍵確定代表「允許這一次」、拒絕鍵確定代表「拒絕」時才回傳。內容被截斷也會
+ * 回傳（帶 marker），所以不能直接拿來核准，必須先和完整的 hook 內容比對。
+ */
+export function deriveApprovalDialog(profile: AgentProfile, text: string): ApprovalDialog | undefined {
+  const dialog = locateDialog(profile, text, false);
+  if (!dialog) return;
+  const { derived, codex, approval, rawLines, lines, start, bodyStart, firstOption, current, truncated, choices, optionRows, footer } = dialog;
+  if (derived.kind !== "approval" || !approvesOnce(profile, current + 1)) return;
+  // 每個按鍵只能對到一個選項；兩個選項的文字互斥，所以核准與拒絕也不會是同一個鍵。
+  const labelOf = (input: string) => {
+    const matches = choices.filter((choice) => choice.input === input);
+    return matches.length === 1 ? matches[0].label : "";
+  };
+  if (!APPROVE_ONCE_LABEL.test(labelOf(profile.approve))) return;
+  // Claude 的 Esc 不在選項裡，寫在頁尾。
+  if (codex ? !approval || !REJECT_LABEL.test(labelOf(profile.reject))
+    : profile.reject !== "\x1b" || !/\besc to cancel\b/i.test(footer)) return;
+
+  let marker: TruncationMarker | undefined;
+  let markerRow = -1;
+  if (truncated) {
+    const found = rawLines.flatMap((line, i) => {
+      const match = i >= (codex ? start : 0) ? MARKER.exec(line.trim()) : null;
+      return match ? [{ i, kind: (match[1] ?? match[3]) as TruncationMarker["kind"], lines: Number(match[2] ?? match[4]) }] : [];
+    });
+    if (found.length !== 1 || found[0].kind !== (codex ? "…" : "↑")) return;
+    markerRow = found[0].i;
+    marker = { kind: found[0].kind, lines: found[0].lines, at: 0 };
+  }
+  const base = { question: lines[start], marker, key: dialogKey(dialog) };
+
+  if (codex) {
+    if (marker && markerRow >= firstOption) return;
+    // 指令本身可能含有和標題一樣的文字；不只一個時分不出對話框從哪裡開始。
+    if (lines.slice(0, firstOption).filter((line) => CODEX_APPROVAL.test(line)).length !== 1) return;
+    const rows: string[] = [];
+    for (let i = start + 1; i < firstOption; i++) {
+      if (marker && i === markerRow) marker.at = rows.length;
+      const row = i === markerRow ? "" : rawLines[i].trim();
+      if (row) rows.push(row);
+    }
+    return { ...base, rows };
+  }
+
+  const headed = bodyStart !== undefined && /^(?:Bash|PowerShell) command\b/i.test(rawLines[bodyStart].trim());
+  // 上方被裁掉時標題一定不在畫面上；其他組合無法解釋。
+  if (headed === truncated || rawLines.slice(start + 1, firstOption).some((line) => line.trim())) return;
+  // 標題必須緊接在對話框頂端的分隔線之後，否則可能是說明裡的文字。
+  if (headed && !DIALOG_TOP.test(rawLines.slice(0, bodyStart).filter((line) => line.trim()).pop() ?? "")) return;
+  // 第一項折到下一行時，實際的意思可能是「永遠允許」。
+  if (optionRows[0].slice(1).some(Boolean)) return;
+  // 標題被裁掉時從畫面最上方取，混進任何其他文字都會解析失敗。
+  const body = claudeShellBody(rawLines, headed ? bodyStart! + 1 : 0, start, truncated, markerRow);
+  return body && { ...base, heading: headed ? rawLines[bodyStart!].trim() : undefined, ...body };
 }

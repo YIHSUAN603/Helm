@@ -284,6 +284,146 @@ def check_scrolled_sessions(r, page):
          sidebar_order(page), before)
 
 
+def check_mixed_group_order(r, page):
+    """群組成員分屬不同 agent 分類：插在非首位成員之前，等於插在整個群組之前。"""
+    order = page.evaluate("""async () => {
+      const { useSessionStore } = await import('/src/store/sessions.ts');
+      const { splitPane } = await import('/src/commands/actions.ts');
+      const store = () => useSessionStore.getState();
+      const g1 = store().sessions[0].id;
+      const b = store().createSession();
+      const g2 = splitPane(g1, 'row');
+      const w = store().createSession();
+      const names = { [g1]: 'g1', [b]: 'b', [g2]: 'g2', [w]: 'w' };
+      const { workspaceId } = store().sessions[0];
+      const read = () => store().sessions.map((s) => names[s.id]).join(' ');
+      const before = read();
+      store().reorderSession(b, workspaceId, g2);
+      return [before, read()];
+    }""")
+    r.eq("reorderSession resolves a non-first group member to the group's start", order, ["g1 b g2 w", "b g1 g2 w"])
+
+
+def check_tree(r, page):
+    """巢狀的 worker 列：只在同層之間排序，上層帶著整棵子樹移動。"""
+    names = page.evaluate("""async () => {
+      const { useSessionStore } = await import('/src/store/sessions.ts');
+      const { recordSpawn } = await import('/src/ctl/runtime.ts');
+      const s = useSessionStore.getState();
+      const ids = { P: s.sessions[0].id };
+      // worker 在全域陣列裡排在所有上層列之後，和實際使用時一樣。
+      for (const name of ['A', 'B', 'w1', 'w2', 'g']) ids[name] = s.createSession();
+      recordSpawn(ids.P, ids.w1, undefined);
+      recordSpawn(ids.P, ids.w2, undefined);
+      recordSpawn(ids.w1, ids.g, undefined);
+      return Object.fromEntries(Object.entries(ids).map(([name, id]) => [id, name]));
+    }""")
+    ids = {name: sid for sid, name in names.items()}
+    page.wait_for_timeout(200)
+
+    def order():
+        return " ".join(names[sid] for sid in sidebar_order(page))
+
+    def row(name):
+        return page.locator('.session-item[data-session-id="%s"]' % ids[name])
+
+    def drag(name, target, fraction):
+        """拖過去放開；回傳放開前插入線緊接在哪一列之後（沒有線為 None）。"""
+        drag_to(page, row(name), *point_in(row(target), fraction))
+        above = page.evaluate("""() => document.querySelector('.session-list .sidebar-drop-line')
+          ?.previousElementSibling?.getAttribute('data-session-id') ?? null""")
+        release(page)
+        return names.get(above)
+
+    r.eq("workers render beneath their opener", order(), "P w1 g w2 A B")
+    lefts = [row(name).bounding_box()["x"] for name in ("P", "w1", "g")]
+    r.check("each level is indented further", lefts[0] < lefts[1] < lefts[2], str(lefts))
+
+    r.eq("below a parent, the line is after its subtree", drag("B", "P", 0.75), "w2")
+    r.eq("a root dropped below a parent lands after the subtree, not at the end", order(), "P w1 g w2 B A")
+    r.eq("hovering a descendant counts as after its root", drag("A", "g", 0.25), "w2")
+    r.eq("and drops there", order(), "P w1 g w2 A B")
+
+    r.eq("a parent over its own subtree shows no line", drag("P", "w2", 0.75), None)
+    r.eq("and moves nothing", order(), "P w1 g w2 A B")
+    # 縮排留下的空隙：在 w2 左緣與上層列左緣之間，不在任何列上。
+    _, y = point_in(row("w2"), 0.5)
+    drag_to(page, row("P"), row("w2").bounding_box()["x"] - 4, y)
+    r.eq("the gutter beside a worker is not empty space",
+         page.locator(".session-list .sidebar-drop-line, .workspace-group.drag-over").count(), 0)
+    release(page)
+    r.eq("a parent released beside its own worker moves nothing", order(), "P w1 g w2 A B")
+
+    r.eq("a worker over another root shows no line", drag("w1", "A", 0.75), None)
+    r.eq("and cannot leave its parent", order(), "P w1 g w2 A B")
+
+    r.eq("a worker below its sibling: line after the sibling", drag("w1", "w2", 0.75), "w2")
+    r.eq("workers reorder among themselves, carrying their own", order(), "P w2 w1 g A B")
+    r.eq("below the last sibling, the line is after its subtree", drag("w2", "g", 0.75), "g")
+    r.eq("the worker lands last among its siblings", order(), "P w1 g w2 A B")
+
+    r.eq("a parent to the end: line after the last root", drag("P", "B", 0.75), "B")
+    r.eq("a parent carries its workers", order(), "A B P w1 g w2")
+
+    # --- 最窄的側欄：第三層之後不再縮排，標題、按鈕與 ACP 待審批都放得下 ---
+    deep, deeper = page.evaluate("""async (g) => {
+      const { useSessionStore } = await import('/src/store/sessions.ts');
+      const { useSettingsStore } = await import('/src/store/settings.ts');
+      const { recordSpawn } = await import('/src/ctl/runtime.ts');
+      useSettingsStore.setState({ sidebarWidth: 180 });
+      const s = useSessionStore.getState();
+      const made = [s.createSession(), s.createSession()];
+      recordSpawn(g, made[0], undefined);
+      recordSpawn(made[0], made[1], undefined);
+      for (const id of made) s.renameSession(id, 'a title much longer than the narrow sidebar');
+      s.setDetectedAgent(made[0], 'codex', 'Codex');
+      s.setAgentRunning(made[0], true);
+      useSessionStore.setState((st) => ({ sessions: st.sessions.map((x) => x.id !== made[1] ? x : {
+        ...x, kind: 'acp', agentId: 'claude-code', agentState: 'waiting', pendingApproval: 'Bash: x',
+      }) }));
+      return made;
+    }""", ids["g"])
+    page.wait_for_timeout(200)
+    measure = """e => {
+      const box = q => { const b = (q ? e.querySelector(q) : e)?.getBoundingClientRect();
+        return b && [b.left, b.right, b.width]; };
+      return { depth: e.dataset.depth, row: box(''), name: box('.session-name'), mark: box('.agent-mark'),
+        mode: box('.sidebar-mode'), actions: box('.session-actions'),
+        modeText: e.querySelector('.sidebar-mode')?.scrollWidth,
+        buttons: [...e.querySelectorAll('.session-actions button')].filter(b => b.offsetWidth > 0).length,
+        list: e.closest('.session-list').clientWidth, scroll: e.closest('.session-list').scrollWidth };
+    }"""
+    rows = [page.locator('.session-item[data-session-id="%s"]' % sid) for sid in (deep, deeper)]
+    third, fourth = (el.evaluate(measure) for el in rows)
+    r.eq("depth keeps counting past the visual cap", [third["depth"], fourth["depth"]], ["3", "4"])
+    r.eq("but the indent stops at three levels", fourth["row"][0], third["row"][0])
+    r.check("the list does not scroll sideways", third["scroll"] <= third["list"], str(third))
+    r.check("a nested title keeps readable width", third["name"][2] >= 60, str(third))
+    rows[0].hover()
+    third = rows[0].evaluate(measure)
+    r.check("hover actions stay inside the row and clear the agent mark",
+            third["actions"][1] <= third["row"][1] and third["mark"][1] <= third["actions"][0], str(third))
+
+    def approval_row(language, width):
+        page.evaluate("""async ([language, width]) => {
+          (await import('/src/store/language.ts')).useLanguageStore.getState().setName(language);
+          (await import('/src/store/settings.ts')).useSettingsStore.setState({ sidebarWidth: width });
+        }""", [language, width])
+        rows[1].hover()
+        page.wait_for_timeout(150)
+        return rows[1].evaluate(measure)
+
+    for language in ("zh-TW", "en"):
+        narrow = approval_row(language, 180)
+        r.check("%s at 180px: hover actions do not cover the ACP approval label" % language,
+                narrow["mode"][1] <= narrow["actions"][0] + 0.5 and narrow["mode"][2] >= 40, str(narrow))
+        if language == "zh-TW":
+            r.check("zh-TW at 180px: the approval label is not shortened",
+                    narrow["modeText"] <= narrow["mode"][2] + 1, str(narrow))
+        default = approval_row(language, 220)
+        r.eq("%s at the default width: all three buttons stay" % language, default["buttons"], 3)
+
+
 def main():
     r = Results()
     with dev_server():
@@ -363,6 +503,16 @@ def main():
             check_scrolled_sessions(r, page)
             check_space_autoscroll(r, page)
 
+            ctx.close()
+
+            ctx, page = fresh_page(b)
+            boot(page)
+            check_tree(r, page)
+            ctx.close()
+
+            ctx, page = fresh_page(b)
+            boot(page)
+            check_mixed_group_order(r, page)
             ctx.close()
             b.close()
     return r.report("sidebar-drag")

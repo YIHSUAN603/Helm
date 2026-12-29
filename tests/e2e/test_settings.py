@@ -12,7 +12,14 @@ def main() -> int:
         )
         page = context.new_page()
         boot(page)
-        opener = page.get_by_role("button", name="⚙ Settings", exact=True)
+        read_dim = """async () => (await import('/src/store/settings.ts'))
+          .useSettingsStore.getState().backgroundDim"""
+        assert page.evaluate(read_dim) == 40, "an unset dim uses the default"
+        page.evaluate("""async () => (await import('/src/store/settings.ts'))
+          .useSettingsStore.getState().setBackgroundDim(0)""")
+        boot(page)
+        assert page.evaluate(read_dim) == 0, "an explicit 0% survives a reload"
+        opener = page.get_by_role("button", name="Settings", exact=True)
         opener.click()
         dialog = page.get_by_role("dialog", name="Settings")
         panel = dialog.get_by_role("tabpanel")

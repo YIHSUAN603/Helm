@@ -4,6 +4,7 @@
 // tool_name / tool_input），statusline 則是 Claude Code 專屬的用量來源。
 // 純函式、無執行期依賴，node 測試可直接載入。
 // .ts 副檔名：讓 node 測試（strip-types 模式）能直接載入本模組。
+import { PROMPT_MAX } from "./engine.ts";
 import type { ChangedFile } from "./extract.ts";
 
 /** 正規化後的事件。permission 進 waiting，stop 進 done，其餘更新統計。 */
@@ -31,6 +32,8 @@ export type AgentEvent =
 
 /** 方案速率限制剩餘（Claude Code Pro/Max，來自 statusline rate_limits；帳號級、跨 session）。 */
 export interface PlanUsage {
+  /** 這筆資料的時間（毫秒）；只有來源不只一個的 Codex 額度需要，用來比新舊。 */
+  observedAt?: number;
   fiveHourLeftPercent?: number; // 100 - five_hour.used_percentage
   sevenDayLeftPercent?: number; // 100 - seven_day.used_percentage
   fiveHourResetsAt?: number; // unix seconds
@@ -73,8 +76,6 @@ export function profileIdForSource(source: string): string | null {
   return null;
 }
 
-// 與 engine.extractPromptLine 相同的提示長度上限。
-const PROMPT_MAX = 200;
 // 使用者指令（提醒卡的目標）上限：卡片以 CSS 截斷顯示，這裡只防超長貼上
 // 把整份檔案塞進 store 與 sessions.json。
 export const GOAL_MAX = 500;
@@ -262,6 +263,21 @@ function summarizePermission(toolName: string, toolInput: unknown): string {
     }
   }
   return (detail ? `${toolName}: ${detail}` : toolName).slice(0, PROMPT_MAX);
+}
+
+/** 未截短的操作內容。只在記憶體裡給手機審批使用，不放進 AgentEvent 或 Session。 */
+export interface HookOperation {
+  tool: string;
+  input: unknown;
+  /** 工具呼叫識別碼；不是每個事件都有。 */
+  id?: string;
+}
+
+/** PermissionRequest／PostToolUse 的完整 tool_name 與 tool_input；沒有工具名就無法辨識。 */
+export function hookOperation(payload: unknown): HookOperation | undefined {
+  if (!isRecord(payload)) return undefined;
+  const tool = str(payload.tool_name);
+  return tool === undefined ? undefined : { tool, input: payload.tool_input, id: str(payload.tool_use_id) };
 }
 
 // 會改動檔案的工具 → ChangedFilesPanel 的 op 標籤（沿用 regex 擷取的字彙）。

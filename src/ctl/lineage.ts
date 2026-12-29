@@ -5,9 +5,36 @@
 // 是「管理自己開出來的 worker」用的（list --children、wait --children、
 // close --tree）。
 //
-// 執行期資料、不持久化（§12.6）：重啟後還原的 session 一律沒有父 session。
 // 已關閉 session 的那一筆刻意保留（見 runtime.ts）：A 開 B、B 開 C、B 先關掉，
 // C 仍然屬於 A 的子孫，close A --tree 要能找到它。
+
+/** 快照只保留連接存活 session 的路徑（§12.6），最上層存活祖先以上的紀錄就丟掉。 */
+export function pruneSpawnedBy(
+  spawnedBy: ReadonlyMap<string, string>,
+  alive: ReadonlySet<string>,
+): Map<string, string> {
+  const kept = new Map<string, string>();
+  const visited = new Set<string>();
+  for (const start of alive) {
+    const path = new Map<string, string>();
+    let child = start;
+    let ancestor = start;
+    while (!visited.has(child)) {
+      visited.add(child);
+      const parent = spawnedBy.get(child);
+      if (!parent || parent === child || path.has(parent)) break;
+      path.set(child, parent);
+      // 接上已保留的路徑也能抵達存活祖先。
+      if (alive.has(parent) || kept.has(parent)) ancestor = parent;
+      child = parent;
+    }
+    for (const [id, parent] of path) {
+      if (id === ancestor) break;
+      kept.set(id, parent);
+    }
+  }
+  return kept;
+}
 
 /**
  * 呼叫者的直接子 session，依 `alive` 的順序（傳 store 的 sessions 順序，就是
@@ -19,6 +46,22 @@ export function childrenOf(
   parent: string,
 ): string[] {
   return alive.filter((id) => id !== parent && spawnedBy.get(id) === parent);
+}
+
+/**
+ * PTY 結束後要不要自動關掉 session：helm-ctl 開出來跑一條指令的 worker（例如
+ * `claude -p … ; exit`）正常結束就關。失敗或結束碼不明時保留，才看得到錯誤訊息；
+ * 使用者自己開的終端也保留。還原的 session（`restored`）一律保留：它的啟動指令是
+ * Helm 自己組的接續指令，不是 worker 的指令。
+ * shortcut: PowerShell 的 `cmd ; exit` 一律回 0，失敗也會關；要區分時由腳本改用 `exit $LASTEXITCODE`。
+ */
+export function closesOnExit(
+  spawnedBy: string | null,
+  launchCommand: string | undefined,
+  code: number | null,
+  restored?: boolean,
+): boolean {
+  return !restored && spawnedBy !== null && !!launchCommand && code === 0;
 }
 
 /**

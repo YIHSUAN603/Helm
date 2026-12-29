@@ -181,9 +181,11 @@ def main():
         other = cards.get_by_label("Other")
         other.fill("mine")
         other.press("Control+a")
+        r.eq("Ctrl+A does not arm the prefix in a form field", page.locator(".whichkey").count(), 0)
+        # 全選在 macOS 是 Cmd+A（那裡的 Ctrl+A 是移到行首）。
+        other.press("ControlOrMeta+a")
         other.press("x")
         expect(other).to_have_value("x")
-        r.eq("Ctrl+A stays select-all in a form field", page.locator(".whichkey").count(), 0)
         expect(cards.get_by_label("Count")).to_have_value("2")
         cards.get_by_label("Count").fill("0")
         cards.get_by_label("Mail").fill("nope")

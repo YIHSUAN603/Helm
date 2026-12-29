@@ -102,9 +102,17 @@ export interface AlertText {
   body: string;
 }
 
+type AlertListener = (sess: Session, kind: NotifyKind, text: string | undefined) => void;
+const alertListeners = new Set<AlertListener>();
+
+/** 手機出口（phone/bridge.ts）訂閱：在焦點與類型開關的判斷之前收到每一個事件。 */
+export function onAlert(listener: AlertListener): void {
+  alertListeners.add(listener);
+}
+
 /**
- * 一次事件 → 兩個出口。通知中心永遠記錄（重複入列由 pushNotification 收斂），
- * 桌面通知只走 shouldDesktopNotify 這一道閘門。
+ * 一次事件 → 三個出口。通知中心永遠記錄（重複入列由 pushNotification 收斂），
+ * 桌面通知只走 shouldDesktopNotify 這一道閘門，手機由 onAlert 的訂閱者自行判斷。
  */
 export function routeAlert(
   sess: Session,
@@ -120,6 +128,13 @@ export function routeAlert(
     text: text.center,
     resolved: text.resolved,
   });
+  for (const listener of alertListeners) {
+    try {
+      listener(sess, kind, text.center);
+    } catch (e) {
+      console.error("[helm] alert listener failed:", e);
+    }
+  }
   maybePlayAlertSound(sess, kind, text.dedupe, scope);
   const ctx = desktopNotifyContext(sess, kind, scope);
   if (!shouldDesktopNotify(sess.id, kind, text.dedupe, ctx, Date.now())) return;

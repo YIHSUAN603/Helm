@@ -39,6 +39,13 @@ await check("missing PTY is ignored only for the requested session", async () =>
   assert.equal(entries.length, 1);
 });
 
+await check("resolves to whether the operation succeeded", async () => {
+  const run = (invoke: () => Promise<void>) => runPtyOperation("pty_write", "session-1", invoke, () => {});
+  assert.equal(await run(async () => {}), true);
+  assert.equal(await run(async () => { throw "no pty session: session-1"; }), false);
+  assert.equal(await run(async () => { throw new Error("broken pipe"); }), false);
+});
+
 await check("unexpected async failures resolve and report operation and session", async () => {
   const entries: PtyFailure[] = [];
   await runPtyOperation("pty_write", "session-1", async () => {

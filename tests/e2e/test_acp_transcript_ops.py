@@ -150,7 +150,7 @@ def main():
         group = pane.locator(".acp-tool-group")
         # 從畫面頂端往下找第一個命中。
         pane.locator(".acp-transcript").evaluate("e => e.scrollTop = 0")
-        prompt.press("Control+f")
+        prompt.press("ControlOrMeta+f")
         expect(find).to_be_focused()
         find.fill("zebra")
         # 思考內容隱藏時不搜；另外兩處：跨 chunk 的內文與程式碼區塊。
@@ -200,7 +200,7 @@ def main():
         prompt.fill("stream")
         prompt.press("Enter")
         expect(status).to_have_attribute("data-state", "running")
-        prompt.press("Control+f")
+        prompt.press("ControlOrMeta+f")
         find.fill("streaming")
         expect(count).to_have_text("1/1")
         page.evaluate("window.__more(' and streaming again')")
@@ -214,7 +214,7 @@ def main():
         shots = os.environ.get("HELM_E2E_SHOTS")
         if shots:
             pane.locator(".acp-transcript").evaluate("e => e.scrollTop = 0")
-            prompt.press("Control+f")
+            prompt.press("ControlOrMeta+f")
             find.fill("zebra")
             pane.locator(".acp-agent").first.hover()
             page.set_viewport_size({"width": 1400, "height": 800})

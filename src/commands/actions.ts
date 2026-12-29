@@ -6,7 +6,7 @@ import { initialSessionTracker } from "../store/initialSession";
 import { clearNotifyDedupe, isBusyState } from "../store/notificationRouter";
 import { respondAcpPermission } from "../acp/runtime";
 import { markApprovalAnswered } from "../store/approvalSuppress";
-import { readApprovalDetails } from "../store/promptNotifications";
+import { readApprovalDetails, readScannedPrompt } from "../store/promptNotifications";
 import { clearHookWaiting, hasHookWaiting } from "../store/scanState";
 import { useFolderStatusStore } from "../store/folderStatus";
 import { useSettingsStore } from "../store/settings";
@@ -20,7 +20,7 @@ import { groupTreeOf, useLayoutStore } from "../store/layout";
 import { useWorkspaceStore } from "../store/workspaces";
 import { findWorkspaceByFolder, workspaceNameForFolder } from "../store/launchFolder";
 import { projectSidebarSessions } from "../store/sidebarProjection";
-import { sectionOf, sectionOrderIds, sessionListSections } from "../store/sessionListSections";
+import { sectionOf, sectionOrderIds, sessionListSections, siblingRows } from "../store/sessionListSections";
 import { archiveRecordFor, sessionFromArchived } from "../store/sessionSnapshot";
 import {
   DEFAULT_WORKSPACE_ID,
@@ -32,14 +32,15 @@ import {
 import {
   beforeIdAt,
   stepInsertIndex,
-  type OrderRow,
 } from "../store/sidebarOrder";
 import { computeLayout, findTreeBySession, type LayoutNode, type SplitDir } from "../store/layoutTree";
 import { fleetStateOfSession, nextIdInState, type FleetState } from "../store/fleet";
+import { currentSpawnedBy } from "../ctl/runtime";
+import { readsApprovalDialog } from "../agents/engine";
 import { getProfile } from "../agents/registry";
 import { ptyWrite } from "../ipc/pty";
 import { sendPrefixLiteralToDrawer } from "./acpDrawer";
-import { focusActiveTerminal, focusRegion } from "../focus/focusUtils";
+import { focusActiveSessionRow, focusActiveTerminal } from "../focus/focusUtils";
 import { useUiStore } from "../store/ui";
 import {
   nextPaneCyclic,
@@ -195,7 +196,7 @@ export function renameActiveSession(): void {
   if (!active) return;
   const ui = useUiStore.getState();
   if (ui.sidebarHidden) ui.setSidebarHidden(false);
-  // Deliberately NOT focusSidebar(): its requestAnimationFrame(focusRegion)
+  // Deliberately NOT focusSidebar(): its requestAnimationFrame(focusActiveSessionRow)
   // fires after React mounts the rename input, moves focus to the row, and the
   // input's onBlur commits and closes the rename in the same frame. The
   // input's own autoFocus is what should win here.
@@ -244,7 +245,7 @@ export function splitActivePane(dir: SplitDir, launcher?: AgentLauncher): void {
 /**
  * Session ids in sidebar visual order: workspace order, then the same sections
  * the list renders (pinned first, then agent categories, split clusters kept
- * together) — sessionListSections is the single definition both sides use.
+ * together, workers beneath their opener) — sessionListSections is the single definition both sides use.
  * The sidebar filter deliberately does not apply here: session cycling and
  * fleet jumps stay global.
  */
@@ -255,12 +256,12 @@ function sessionIdsInSidebarOrder(): string[] {
   const { trees } = useLayoutStore.getState();
   const groupIdOf = (id: string) => findTreeBySession(trees, id);
   return groupSessions(workspaces, sessions).flatMap((g) =>
-    sectionOrderIds(sessionListSections(g.sessions, groupIdOf)));
+    sectionOrderIds(sessionListSections(g.sessions, groupIdOf, currentSpawnedBy())));
 }
 
 /**
- * Reorder within the focused session's visible section (the pinned section or
- * its agent category). At the section's end the move clamps.
+ * 在同一區段的同層列之間移動，到頭尾夾住。只和同層比較，所以移動上層時底下的
+ * worker 會在畫面上跟著走，也不會落進別人的子樹裡。
  */
 export function moveSessionInSidebar(sessionId: string, delta: 1 | -1): void {
   const { sessions, reorderSession } = useSessionStore.getState();
@@ -271,11 +272,13 @@ export function moveSessionInSidebar(sessionId: string, delta: 1 | -1): void {
   const section = sectionOf(sessionListSections(
     projectSidebarSessions(sessions).filter((s) => s.workspaceId === session.workspaceId),
     groupIdOf,
+    currentSpawnedBy(),
   ), sessionId);
   if (!section) return;
-  // 區段是全域陣列的子序列，所以「插在區段內某列之前」或「workspace 最後面」
-  // （beforeIdAt 在區段尾端回 null）都只改變這個區段內的相對順序。
-  const rows: OrderRow[] = section.rows.map(({ session: s, cluster }) => ({ id: s.id, groupId: cluster.groupId }));
+  // 同層的列不一定是全域陣列的子序列：群組成員分屬不同分類時，這裡的第一列可能
+  // 不是群組的第一個成員，由 reorderSession 換算成群組的第一個成員。尾端回 null
+  // （workspace 最後面）。
+  const rows = siblingRows(section, sessionId);
   const i = rows.findIndex((r) => r.id === sessionId);
   if (i < 0) return;
   const at = stepInsertIndex(rows, i, delta);
@@ -380,18 +383,38 @@ export function removeWorkspace(id: string, fallbackId?: string): void {
   if (focusedWorkspaceId(current) === id) current.selectWorkspace(fallback.id);
 }
 
+/** 手機的回應：內容由呼叫端驗證，檢查失敗時不切換電腦上的畫面。 */
+export interface RemoteApproval {
+  /** ACP 必填：只回答這一個請求。 */
+  promptId?: string;
+  /** ACP 必填：提供按鈕當時的那個選項。 */
+  optionId?: string;
+  /** 送出前最後一次確認仍是同一個審批；必須是同步的。 */
+  stillValid: () => boolean;
+  /** 回傳 true 之後才會呼叫一次：回應是否真的寫進 PTY。 */
+  onWritten: (ok: boolean) => void;
+}
+
 /** Write the profile's approve/reject key sequence to the PTY and clear the prompt. */
 export function respondApproval(
   id: string,
   agentId: string | null,
   approve: boolean,
   shownDetails?: string,
+  remote?: RemoteApproval,
 ): boolean {
   const store = useSessionStore.getState();
   const session = store.sessions.find((s) => s.id === id);
   const prompt = session?.pendingApproval;
   if (!prompt || session.agentState !== "waiting" || session.agentId !== agentId || session.status === "exited") return false;
+  if (remote && !remote.stillValid()) return false;
   if (session.kind === "acp") {
+    if (remote) {
+      const sent = remote.promptId !== undefined && remote.optionId !== undefined &&
+        respondAcpPermission(id, approve ? "approve" : "reject", remote.promptId, remote.optionId);
+      if (sent) remote.onWritten(true);
+      return sent;
+    }
     if ((!shownDetails || session.approvalDetails === shownDetails) &&
         respondAcpPermission(id, approve ? "approve" : "reject")) return true;
     activateSession(id);
@@ -406,22 +429,34 @@ export function respondApproval(
   }
   // The TUI repaints past the menu asynchronously; scans in that window still
   // see the old prompt and would resurrect the approval just answered.
-  markApprovalAnswered(id, session.approvalDetails ?? prompt, Date.now());
+  // 手機可以核准畫面上被摺疊的長指令，這時沒有 approvalDetails，要記掃描會得到的文字。
+  const scanned = remote && readScannedPrompt(id, profile);
+  markApprovalAnswered(id, scanned ?? session.approvalDetails ?? prompt, Date.now());
   clearHookWaiting(id);
   store.clearApproval(id);
-  void ptyWrite(id, approve ? profile.approve : profile.reject);
+  const written = ptyWrite(id, approve ? profile.approve : profile.reject);
+  if (remote) void written.then(remote.onWritten);
   // Explicit response resets notification dedupe: a NEW approval with the
   // exact same prompt text must notify immediately.
   clearNotifyDedupe(id);
   return true;
 }
 
+/**
+ * 快捷鍵與命令面板的回應，規則同 ApprovalPanel：看不到完整內容就不核准。
+ * 回傳 false 代表沒有送出，需要使用者到終端機處理。
+ */
+function respondFromCommand(s: Session, approve: boolean): boolean {
+  if (approve && !s.approvalDetails && readsApprovalDialog(s.agentId)) return false;
+  return respondApproval(s.id, s.agentId, approve, approve ? s.approvalDetails : undefined);
+}
+
 /** Respond to every pending approval in the focused workspace only. */
 export function respondAllApprovals(approve: boolean): void {
   const state = useSessionStore.getState();
-  for (const s of pendingApprovalsInWorkspace(state.sessions, focusedWorkspaceId(state))) {
-    respondApproval(s.id, s.agentId, approve);
-  }
+  const skipped = pendingApprovalsInWorkspace(state.sessions, focusedWorkspaceId(state))
+    .filter((s) => !respondFromCommand(s, approve));
+  if (skipped.length > 0) activateSession(skipped[0].id);
 }
 
 /** Jump to the first waiting session (approval / question / plan) in a workspace. */
@@ -441,7 +476,7 @@ export function respondActiveApproval(approve: boolean): void {
   const { sessions, activeId } = useSessionStore.getState();
   const active = sessions.find((s) => s.id === activeId);
   if (active?.pendingApproval) {
-    respondApproval(active.id, active.agentId, approve);
+    if (!respondFromCommand(active, approve)) activateSession(active.id);
   }
 }
 
@@ -451,14 +486,14 @@ function activeGroupTree(): LayoutNode | null {
   return groupTreeOf(useLayoutStore.getState().trees, activeId);
 }
 
-/** Jump keyboard focus into the sidebar, unhiding it first when collapsed. */
+/** Jump keyboard focus to the active session's sidebar row, unhiding the sidebar first when collapsed. */
 export function focusSidebar(): void {
   const ui = useUiStore.getState();
   if (ui.sidebarHidden) {
     ui.setSidebarHidden(false);
-    requestAnimationFrame(() => focusRegion("sidebar"));
+    requestAnimationFrame(focusActiveSessionRow);
   } else {
-    focusRegion("sidebar");
+    focusActiveSessionRow();
   }
 }
 

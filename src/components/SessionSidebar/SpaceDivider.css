@@ -1,0 +1,56 @@
+/* Space 清單與目前 Space 之間的把手：版面上只佔 1px（就是那條分隔線），
+   熱區以負 margin 往上下各延伸 4px，共 9px。 */
+.space-divider {
+  position: relative;
+  z-index: 1; /* 蓋在相鄰區塊的內距上，熱區才完整 */
+  flex: 0 0 auto;
+  height: 9px;
+  margin-block: -4px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.space-divider::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 4px;
+  height: 1px;
+  background: var(--border);
+}
+
+/* 用 :focus 而不是 :focus-visible：pointerdown 已 preventDefault，滑鼠不會讓它
+   取得焦點；WebKit 對腳本移入的焦點不套用 :focus-visible。 */
+.space-divider:focus {
+  outline: none;
+}
+
+.space-divider:hover::after,
+.space-divider.dragging::after,
+.space-divider:focus::after {
+  top: 3px;
+  height: 3px;
+  background: var(--accent);
+}
+
+/* 分隔線已經畫好了，下面的標題不再自己畫上緣。 */
+.space-divider + .workspace-head {
+  border-top: 0;
+}
+
+/* 有分隔線時終端清單至少保留 160px（自動與固定高度皆然）：flex-basis 0 加
+   min-height 讓縮的是 Space 清單，儲存的高度不必改寫。 */
+.space-divider ~ .session-list {
+  box-sizing: border-box;
+  flex-basis: 0;
+  min-height: 160px;
+}
+
+body.space-nav-resizing {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+body.space-nav-resizing * {
+  cursor: ns-resize !important;
+}

@@ -19,7 +19,9 @@ export type NotifyKind =
   | "stalled"
   // helm-ctl 稽核紀錄（腳本做了控制/審批動作）。只進通知中心與事件日記，永遠
   // 不發桌面通知：它是「腳本做了什麼」的帳本，不是需要使用者立刻處理的事件。
-  | "script";
+  | "script"
+  // 從手機核准或拒絕的稽核紀錄，規則同 script。
+  | "phone";
 
 /**
  * 需要使用者回應的事件類型。這些通知在被回答/清除前保持 unresolved，桌面
@@ -53,6 +55,7 @@ export const NOTIFY_TOGGLE_KEYS: Record<
   // null = 沒有任何開關能打開它的桌面通知（shouldDesktopNotify 與
   // desktopNotifyContext 都把 null 當成「不發」），而不是沿用某個既有開關。
   script: null,
+  phone: null,
 };
 
 export interface AppNotification {
@@ -82,7 +85,7 @@ export function pushNotification(
 ): AppNotification[] {
   // 稽核紀錄是一次次離散的動作，不是狀態抖動：同一個腳本連送兩次相同的文字就是
   // 兩筆，收斂成一筆會讓帳本少記。
-  const dup = n.kind !== "script" && list.some(
+  const dup = n.kind !== "script" && n.kind !== "phone" && list.some(
     (x) =>
       x.sessionId === n.sessionId &&
       x.kind === n.kind &&

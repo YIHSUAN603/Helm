@@ -9,6 +9,7 @@ import { useWorkspaceStore } from "./workspaces";
 import { moveSessionOrder } from "./sidebarOrder";
 import {
   addArchived as addArchivedEntry,
+  type PhoneAccess,
   type SnapshotArchivedSession,
 } from "./sessionSnapshotSchema";
 import {
@@ -95,6 +96,9 @@ export interface Session {
   // 側欄釘選：固定排在所屬 workspace 的最上面。分割群組任一成員釘選即整塊
   // 視為釘選（見 sessionListSections.ts）。durable，會寫進快照。
   pinned?: boolean;
+  // 手機（Telegram）對這個 session 的權限；undefined = 關閉。只有介面上的使用者
+  // 操作可以設定，helm-ctl 與 Telegram 訊息都不行。新建與分割的 session 不繼承。
+  phoneAccess?: PhoneAccess;
   // ACP 窗格底部終端機抽屜的開關與高度（只有 kind = "acp" 才有）。durable，會寫進
   // 快照；抽屜的 PTY 本身不是 session，不在這裡（見 acp/drawer.ts）。
   acpDrawer?: AcpDrawerState;
@@ -128,6 +132,10 @@ interface SessionState {
   // 方案速率限制剩餘（Claude Code Pro/Max，來自 statusline rate_limits）。
   // 帳號級、跨 session 同一份，故存全 app 最新值而非掛在個別 session 上。
   accountPlanUsage?: PlanUsage;
+  /** Codex 帳號的方案額度：Toolbar 輪詢的本機 rollout，或 Codex ACP 窗格的額度回報。 */
+  codexPlanUsage?: PlanUsage;
+  /** 比現值舊的資料不寫入（依 observedAt，沒有就視為最舊）。 */
+  setCodexPlanUsage: (usage: PlanUsage) => void;
   /** `startup` carries what the workspace recipe contributes (env, and the
    *  fallback command used only when no launcher was chosen). Grouped rather
    *  than appended as more positional params — callers already pass three. */
@@ -164,6 +172,8 @@ interface SessionState {
    * 釘選 —— 和 sessionListSections 的「任一成員釘選即整塊釘選」互為表裡。
    */
   togglePinned: (id: string) => void;
+  /** 設定手機權限；undefined = 關閉。只給介面上的使用者操作呼叫。 */
+  setPhoneAccess: (id: string, access: PhoneAccess | undefined) => void;
   /** 加入一筆封存（取代同 id 的舊紀錄並套用上限）。 */
   addArchived: (entry: SnapshotArchivedSession) => void;
   /** 移除一筆封存（接續或永久刪除）。 */
@@ -467,21 +477,36 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       initialSessionTracker.invalidateWorkspace(targetWorkspaceId);
     }
 
+    // 跨 workspace 會先把 session 移出群組，所以 trees 要在呼叫當下才讀。
+    const runOf = (id: string) => {
+      const { trees } = useLayoutStore.getState();
+      return splitRunIds(sessions, id, (sid) => findTreeBySession(trees, sid));
+    };
     let ids: string[];
     if (target.workspaceId === targetWorkspaceId) {
       // Within one workspace a split cluster moves as a unit: moving a single
       // member would just get pulled back beside its siblings on the next
       // render, landing the row somewhere the user never pointed at.
-      const { trees } = useLayoutStore.getState();
-      ids = splitRunIds(sessions, sessionId, (id) => findTreeBySession(trees, id));
+      ids = runOf(sessionId);
     } else {
       // 維持「群組只含同 workspace 的 session」不變量：跨 workspace 即踢出群組。
       useLayoutStore.getState().removeSession(sessionId);
       ids = [sessionId];
     }
 
+    // 群組成員分屬不同 agent 分類時，某分類看到的第一列可能不是群組的第一個成員；
+    // 群組的位置由第一個成員決定，插在其他成員之前不會有任何效果。
+    const anchorId = beforeId === null ? null : runOf(beforeId)[0];
     set((s) => ({
-      sessions: moveSessionOrder(s.sessions, ids, targetWorkspaceId, beforeId),
+      sessions: moveSessionOrder(s.sessions, ids, targetWorkspaceId, anchorId),
+    }));
+  },
+
+  setPhoneAccess: (id, phoneAccess) => {
+    const cur = get().sessions.find((x) => x.id === id);
+    if (!cur || cur.phoneAccess === phoneAccess) return;
+    set((s) => ({
+      sessions: s.sessions.map((x) => (x.id === id ? { ...x, phoneAccess } : x)),
     }));
   },
 
@@ -826,6 +851,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       activeId: validEmptyWorkspace ? null : (activeId ?? sessions[0]?.id ?? null),
       emptyWorkspaceId: validEmptyWorkspace ? emptyWorkspaceId : null,
     });
+  },
+
+  setCodexPlanUsage: (usage) => {
+    if ((usage.observedAt ?? 0) >= (get().codexPlanUsage?.observedAt ?? 0)) set({ codexPlanUsage: usage });
   },
 
   setUsage: (id, usage) => {

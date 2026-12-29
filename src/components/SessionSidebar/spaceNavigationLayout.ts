@@ -7,8 +7,9 @@ export interface SpaceActivity {
   name: string;
   waiting: SidebarSession[];
   busy: number;
-  error: boolean;
-  done: boolean;
+  error: number;
+  /** 還沒看過的完成。 */
+  done: number;
 }
 
 export type SpaceRow =
@@ -18,36 +19,30 @@ export type SpaceRow =
 /**
  * Space 依 `workspaces[]` 的順序排成一份清單，agent 狀態只影響提示、不影響位置。
  * 等待中的 session 緊接在所屬 Space 之下。`rows` 的順序即畫面上按鈕的順序。
- * `attentionOnly`（側欄篩選「只看需要處理的」）：只留有 waiting／error／未讀 done 的 Space。
  */
 export function spaceNavigationLayout(
   groups: readonly WorkspaceGroup<SidebarSession>[],
-  attentionOnly = false,
 ) {
-  const allSpaces: SpaceActivity[] = groups.map(({ workspace, sessions }) => {
+  const spaces: SpaceActivity[] = groups.map(({ workspace, sessions }) => {
     const space: SpaceActivity = {
       id: workspace.id,
       name: workspace.name,
       waiting: [],
       busy: 0,
-      error: false,
-      done: false,
+      error: 0,
+      done: 0,
     };
     for (const session of sessions) {
       if (session.status === "exited") continue;
       switch (fleetStateOfSession(session)) {
         case "waiting": space.waiting.push(session); break;
         case "busy": space.busy++; break;
-        case "error": space.error = true; break;
-        case "done": space.done = true; break;
+        case "error": space.error++; break;
+        case "done": space.done++; break;
       }
     }
     return space;
   });
-
-  const spaces = attentionOnly
-    ? allSpaces.filter((space) => space.waiting.length > 0 || space.error || space.done)
-    : allSpaces;
 
   const rows: SpaceRow[] = spaces.flatMap((space): SpaceRow[] => [
     { kind: "space", key: `space:${space.id}`, space },

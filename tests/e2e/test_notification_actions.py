@@ -106,6 +106,47 @@ def main() -> int:
         emit(session_id, "\x1b[2J\x1b[H" + APPROVAL.replace("npm test", "npm run build"))
         choose(session_id, buttons, 0)
         assert page.evaluate("window.terminalWrites.length") == 1
+
+        # A folded command cannot be reviewed in full: no approve button on the
+        # card or the toast, and the card leads to the terminal instead.
+        session_id = page.evaluate("window.createCodex()")
+        page.wait_for_function("id => window.hasPty(id)", arg=session_id)
+        emit(session_id, "\x1b]9;Approval requested: cat > spike.txt <<'EOF'...\x07")
+        emit(session_id, APPROVAL.replace("$ npm test", "$ cat > spike.txt\r\n  [… 78 lines] ⌃a view all"))
+        page.wait_for_function("id => window.toasts.some(n => n.id === id)", arg=session_id)
+        page.wait_for_timeout(1500)
+        assert not page.evaluate("id => window.toasts.some(n => n.id === id && n.buttons)", session_id)
+        card = page.locator(".approval-item", has_text="cat > spike.txt")
+        assert card.locator(".approve").count() == 0
+        other = page.evaluate("window.createCodex()")
+        page.wait_for_function("id => window.hasPty(id)", arg=other)
+        card.locator(".approval-open").press("Enter")
+        page.wait_for_function("id => window.activeSession() === id", arg=session_id)
+        assert page.evaluate("window.activeSession()") == session_id
+        assert page.evaluate("window.terminalWrites.length") == 1
+
+        # Approve Current / Approve All follow the same rule. Another session's
+        # complete command is still approved; the folded one is left waiting.
+        page.keyboard.press("Control+a")
+        page.keyboard.press("y")
+        page.wait_for_timeout(200)
+        assert page.evaluate("window.terminalWrites.length") == 1
+        page.evaluate("window.terminalWrites.length = 0")
+        page.keyboard.press("Control+a")
+        page.keyboard.press("Control+y")
+        page.wait_for_timeout(200)
+        writes = page.evaluate("window.terminalWrites")
+        assert writes and all(w["data"] == "y" and w["id"] != session_id for w in writes), writes
+        assert page.evaluate("id => window.agentState(id)", session_id) == "waiting"
+        assert page.evaluate("window.activeSession()") == session_id
+        page.evaluate("window.terminalWrites.length = 0")
+
+        # The complete command replaces it: the buttons come back and work.
+        emit(session_id, "\x1b[2J\x1b[H" + APPROVAL.replace("npm test", "npm run lint"))
+        card = page.locator(".approval-item", has_text="npm run lint")
+        card.locator(".approve").click()
+        writes = page.evaluate("window.terminalWrites")
+        assert writes == [{"id": session_id, "data": "y"}], writes
         browser.close()
     return 0
 

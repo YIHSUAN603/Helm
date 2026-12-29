@@ -4,6 +4,71 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.30.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.1) - 2026-12-29
+
+### Changed
+
+- `Ctrl+A g` now focuses the current terminal's row in the sidebar. Press `←` or `h` there to reach the Space list. `Ctrl+A ←` from the leftmost pane does the same.
+
+### Fixed
+
+- Background images now show through ACP panes, including the message box and terminal drawer.
+- Background dimming now starts at the intended 40% if you have never adjusted it. Existing backgrounds may look darker after updating; a value you set yourself, including 0%, is kept.
+
+## [0.30.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.0) - 2026-12-28
+
+### Added
+
+- Connect your own Telegram bot in **Settings → Phone** to follow terminals from your phone. Nothing is sent until you turn it on for a terminal.
+- Choose what each terminal allows: notifications only, approving or rejecting a single request, or chat (ACP terminals only).
+- Chat with an ACP agent from Telegram: send a request, get the final reply with the number of changed files and elapsed time, answer supported questions, and stop the current turn with `/stop`.
+- `/status` lists connected terminals and `/use` switches between them. Replying to a message sends your text to the terminal it came from.
+
+### Changed
+
+- One-click approval is offered only when Helm can read the complete command and Enter would select the first option. Otherwise Helm takes you to the terminal.
+
+### Fixed
+
+- Approval cards show the command again with Claude Code 2.1.358.
+- Approval notifications keep shell pipe characters at the start and end of a line.
+
+## [0.29.3](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.3) - 2026-12-27
+
+### Added
+
+- Worker terminals now appear indented beneath the terminal that opened them in the sidebar.
+- Parent-child relationships created through `helm-ctl` are preserved across restarts.
+
+### Fixed
+
+- Worker terminals launched through `helm-ctl` with a startup command now close automatically on successful exit. Failed workers and those with an unknown exit status stay open for inspection.
+- Restored terminals and newly restarted workers no longer risk being closed by an earlier process exiting.
+- `helm-ctl new --prompt` now reports `firstMessageSent: false` when the terminal closes before receiving its first message.
+
+## [0.29.2](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.2) - 2026-12-25
+
+### Added
+
+- Terminals that have been working or waiting for a minute or more show how long, such as `3m` or `2h`.
+- Resize the Space list by dragging the divider below it, or with `↑` / `↓`. Double-click it to return to the automatic height.
+
+### Changed
+
+- The Attention filter now shows one list across all Spaces, grouped into waiting, errors, and finished work you have not viewed. The filter button shows the count.
+- Each Space stays on a single line, with small badges for running, failed, and unviewed terminals.
+- Pin, archive, and close buttons appear over the row on hover or focus without shortening the title, and sidebar buttons are easier to click.
+- Status lights use different shapes by default. If you turned this off, it stays off.
+- The Space list is hidden when there is only one Space.
+- Helm now uses "Space" and "terminal" consistently across the interface.
+
+### Fixed
+
+- Opening the ACP message timeline (`Ctrl+A j`) no longer blanks the whole window on newer Chromium-based web views.
+- Plan usage in the toolbar now updates from ACP panes, and Codex no longer shows outdated usage after reaching its limit.
+- The Space list no longer changes height when Spaces are added or their state changes.
+- Status lights now have names for screen readers.
+
 ## [0.29.1](https://github.com/YIHSUAN603/Helm/releases/tag/v0.29.1) - 2026-12-24
 
 ### Added

@@ -31,20 +31,19 @@ const LEGACY_CMD_MARKER: &str = "%HELM_EVENT_PORT%";
 /// token 在腳本裡，由 refresh_installed_scripts 隨啟動更新，不受此影響。
 const TOKEN_MARKER: &str = "HELM_EVENT_TOKEN";
 
-/// 要安裝的 hook 事件：只裝 OSC 7501 給不了的資料。Stop = 回合結束與最後一段
+/// 判斷基本整合是否完成的四個事件。Stop = 回合結束與最後一段
 /// 回覆（提醒卡的「Agent 最後說」）、PostToolUse = 工具完成/檔案變更、
 /// SessionStart = 一開場就拿到 agent 自己的 session_id，供重啟後接續對話（其他
 /// 事件也帶 session_id，但 SessionStart 讓「還沒動過任何工具就重啟」的 session
 /// 也能接續）、UserPromptSubmit = 使用者送出的指令，作為提醒卡的「目標」。
-/// 不裝 PermissionRequest：Claude Code 2.1.351 起的 OSC 7501 blocked 回報已帶
-/// 審批提示（"approve Bash: …"），不必安裝。舊安裝留下的 PermissionRequest
-/// 項目照樣有效，不主動移除。
 const CLAUDE_HOOK_EVENTS: [&str; 4] = ["Stop", "PostToolUse", "SessionStart", "UserPromptSubmit"];
+/// OSC 7501 不保證帶完整長指令。安裝時一併補上，只有手機審批才檢查這個事件。
+const CLAUDE_PERMISSION: &str = "PermissionRequest";
 
 /// Codex 要接的 hook 事件，用途與 CLAUDE_HOOK_EVENTS 相同（兩邊 payload 欄位一致，
 /// 見前端 agents/hookEvents.ts）。SessionStart 帶的 session_id 是
 /// `codex resume <id>` 的原料。UserPromptSubmit 於 0.163.0 實測支援。
-/// 比 Claude Code 多裝 PermissionRequest：Codex（0.179.0）的 OSC 7501 blocked
+/// Codex（0.179.0）的 OSC 7501 blocked
 /// 回報不帶 msg，精確的審批提示（tool_name + tool_input）只有這個 hook 給得了。
 const CODEX_HOOK_EVENTS: [&str; 5] = [
     "PermissionRequest",
@@ -200,13 +199,37 @@ fn write_json(path: &PathBuf, value: &Value) -> Result<(), String> {
     std::fs::write(path, text + "\n").map_err(|e| format!("write failed: {e}"))
 }
 
-/// 檢查有效的 command handler。只在某個 matcher 下轉發，代表事件沒有完整覆蓋。
+fn matches_all_tools(group: &Value) -> bool {
+    matches!(group.get("matcher"), None | Some(Value::Null))
+        || matches!(group["matcher"].as_str(), Some("" | "*" | ".*"))
+}
+
+/// 只在某個 matcher 下轉發，代表事件沒有完整覆蓋。
+fn has_claude_permission_hook(groups: &[Value]) -> bool {
+    fn forwards_to_claude(cmd: &str) -> bool {
+        // 舊版 PowerShell 腳本預設就是 claude-code。
+        is_current_helm_entry(cmd)
+            && (cmd.contains("&source=claude-code\"")
+                || cmd.ends_with(" -Source claude-code")
+                || cmd.ends_with("helm-hook.ps1\""))
+    }
+
+    groups.iter().any(|group| {
+        matches_all_tools(group)
+            && group["hooks"].as_array().is_some_and(|handlers| {
+                handlers.iter().any(|handler| {
+                    handler["type"] == "command"
+                        && handler["command"].as_str().is_some_and(forwards_to_claude)
+                })
+            })
+    })
+}
+
 fn has_codex_helm_entry(event: &str, groups: Option<&Value>) -> bool {
     groups.and_then(Value::as_array).is_some_and(|groups| {
         groups.iter().any(|group| {
-            let matches_all = matches!(event, "Stop" | "UserPromptSubmit")
-                || matches!(group.get("matcher"), None | Some(Value::Null))
-                || matches!(group["matcher"].as_str(), Some("" | "*" | ".*"));
+            let matches_all =
+                matches!(event, "Stop" | "UserPromptSubmit") || matches_all_tools(group);
             matches_all
                 && group["hooks"].as_array().is_some_and(|handlers| {
                     handlers.iter().any(|handler| {
@@ -292,6 +315,8 @@ fn statusline_state(settings: &Value) -> &'static str {
 #[serde(rename_all = "camelCase")]
 pub struct IntegrationStatus {
     claude_hooks: bool,
+    /// PermissionRequest 是否已裝；只有手機「可操作」需要，不算進 claude_hooks。
+    claude_permission_hook: bool,
     claude_statusline: &'static str,
     codex_hooks: bool,
     codex_hooks_disabled: bool,
@@ -309,19 +334,23 @@ pub fn integration_status() -> IntegrationStatus {
     // 永遠停在舊的三個事件。用 has_helm_marker 而非 MARKER：Windows 安裝寫的是
     // helm-hook.ps1 指令，裡面根本不含 HELM_EVENT_PORT。
     // 缺 token 的舊 inline 指令不算：它的事件會被 server 丟棄。
-    let claude_hooks = CLAUDE_HOOK_EVENTS.iter().all(|event| {
+    let installed = |event: &str| {
         settings
             .get("hooks")
             .and_then(|h| h.get(event))
             .map(|e| is_current_helm_entry(&e.to_string()))
             .unwrap_or(false)
-    });
+    };
+    let claude_hooks = CLAUDE_HOOK_EVENTS.iter().all(|event| installed(event));
     let claude_statusline = statusline_state(&settings);
     // 只讀不寫；讀不到檔或解析失敗都視為未設定（UI 會給可複製的片段）。
     let codex_table = codex_config_path().ok().and_then(|p| read_codex_config(&p));
     let codex_hooks_json = codex_hooks_path().ok().and_then(|p| read_json(&p).ok());
     IntegrationStatus {
         claude_hooks,
+        claude_permission_hook: settings["hooks"][CLAUDE_PERMISSION]
+            .as_array()
+            .is_some_and(|groups| has_claude_permission_hook(groups)),
         claude_statusline,
         codex_hooks: codex_missing_hook_events(codex_hooks_json.as_ref(), codex_table.as_ref())
             .is_empty(),
@@ -339,7 +368,7 @@ fn merge_claude_hooks(settings: &mut Value, command: &str) -> Result<bool, Strin
         .as_object_mut()
         .ok_or("settings.json 的 hooks 不是物件")?;
     let mut changed = false;
-    for event in CLAUDE_HOOK_EVENTS {
+    for event in CLAUDE_HOOK_EVENTS.into_iter().chain([CLAUDE_PERMISSION]) {
         let entries = hooks.entry(event).or_insert(json!([]));
         let entries = entries
             .as_array_mut()
@@ -348,15 +377,33 @@ fn merge_claude_hooks(settings: &mut Value, command: &str) -> Result<bool, Strin
         // 順序反了的話「只有舊項目」的事件會被當成已安裝而跳過，永遠修不好。
         // 兩者都只挑 Helm 自己的字串（%HELM_EVENT_PORT% / 含 HELM_EVENT_PORT
         // 卻沒有 token），不會誤刪使用者自己的 hook。
-        let before = entries.len();
-        entries.retain(|e| {
-            let s = e.to_string();
-            !s.contains(LEGACY_CMD_MARKER) && !is_tokenless_helm_entry(&s)
-        });
-        if entries.len() != before {
-            changed = true;
-        }
-        if entries.iter().any(|e| has_helm_marker(&e.to_string())) {
+        let installed = if event == CLAUDE_PERMISSION {
+            // 同一組可能混有使用者自己的 handler，只移除失效的轉發指令。
+            entries.retain_mut(|group| {
+                let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                    return true;
+                };
+                let before = handlers.len();
+                handlers.retain(|h| {
+                    !(h["type"] == "command"
+                        && h["command"].as_str().is_some_and(|s| {
+                            s.contains(LEGACY_CMD_MARKER) || is_tokenless_helm_entry(s)
+                        }))
+                });
+                changed |= before != handlers.len();
+                before == 0 || !handlers.is_empty()
+            });
+            has_claude_permission_hook(entries)
+        } else {
+            let before = entries.len();
+            entries.retain(|e| {
+                let s = e.to_string();
+                !s.contains(LEGACY_CMD_MARKER) && !is_tokenless_helm_entry(&s)
+            });
+            changed |= entries.len() != before;
+            entries.iter().any(|e| has_helm_marker(&e.to_string()))
+        };
+        if installed {
             continue; // 已安裝
         }
         entries.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
@@ -461,7 +508,7 @@ pub fn codex_hooks_snippet(app: AppHandle) -> Result<Option<CodexHooksSnippet>, 
 }
 
 /// 把轉發 hook 合併進 ~/.claude/settings.json 的各個事件。冪等：
-/// 事件底下已有帶標記的項目就跳過，所以舊安裝重跑一次只會補上新增的事件。
+/// 基本事件沿用標記判斷；PermissionRequest 另外確認能涵蓋所有工具。
 #[tauri::command]
 pub fn install_claude_hooks(app: AppHandle) -> Result<(), String> {
     // Windows 需要一支實體 .ps1；Unix 的指令是 inline 的，不落地檔案。
@@ -507,18 +554,18 @@ mod tests {
     use super::*;
 
     const CMD: &str =
-        "curl -H \"X-Helm-Token: $HELM_EVENT_TOKEN\" http://127.0.0.1:$HELM_EVENT_PORT/hook";
+        "curl -H \"X-Helm-Token: $HELM_EVENT_TOKEN\" \"http://127.0.0.1:$HELM_EVENT_PORT/hook?session=$HELM_SESSION_ID&source=claude-code\"";
     /// 加 token 之前的 Unix inline 指令（0.20.x 以前寫進 settings.json 的形式）。
     const TOKENLESS_CMD: &str = "[ -z \"$HELM_EVENT_PORT\" ] || curl -s -m 2 -X POST \
          \"http://127.0.0.1:$HELM_EVENT_PORT/hook?session=$HELM_SESSION_ID&source=claude-code\" \
          --data-binary @- >/dev/null 2>&1; exit 0";
 
-    // 空設定：建立 hooks 物件與三個事件，各一個轉發項目。
+    // 空設定：建立 hooks 物件與五個事件，各一個轉發項目。
     #[test]
     fn merge_into_empty_settings() {
         let mut s = json!({});
         assert!(merge_claude_hooks(&mut s, CMD).unwrap());
-        for event in CLAUDE_HOOK_EVENTS {
+        for event in CLAUDE_HOOK_EVENTS.into_iter().chain([CLAUDE_PERMISSION]) {
             let entries = s["hooks"][event].as_array().unwrap();
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0]["hooks"][0]["command"], CMD);
@@ -556,17 +603,39 @@ mod tests {
         }
     }
 
-    // PermissionRequest 交給 OSC 7501：新安裝不再寫入，舊安裝留下的項目也不動。
     #[test]
-    fn merge_skips_permission_request_and_keeps_old_entry() {
-        let mut fresh = json!({});
-        merge_claude_hooks(&mut fresh, CMD).unwrap();
-        assert!(fresh["hooks"].get("PermissionRequest").is_none());
+    fn claude_permission_requires_full_coverage_on_reinstall() {
+        let cmd = hook_command_for(false, None, "claude-code");
+        let partial = json!({"matcher":"Bash", "hooks":[{"type":"command","command":cmd}]});
+        let mut s = json!({"hooks":{"PermissionRequest":[partial]}});
+        let installed = |s: &Value| {
+            has_claude_permission_hook(s["hooks"][CLAUDE_PERMISSION].as_array().unwrap())
+        };
+        assert!(!installed(&s));
+        assert!(merge_claude_hooks(&mut s, &cmd).unwrap());
+        assert_eq!(s["hooks"][CLAUDE_PERMISSION][0], partial);
+        assert!(installed(&s));
+        assert!(!merge_claude_hooks(&mut s, &cmd).unwrap());
+        let full = &mut s["hooks"][CLAUDE_PERMISSION][1];
+        full["matcher"] = json!(".*");
+        assert!(installed(&s));
+        s["hooks"][CLAUDE_PERMISSION][1]["hooks"][0]["type"] = json!("prompt");
+        assert!(!installed(&s));
+        s["hooks"][CLAUDE_PERMISSION][1]["hooks"][0] =
+            json!({"type":"command","command":hook_command_for(false,None,"codex")});
+        assert!(!installed(&s));
+    }
 
-        let old = json!([{ "hooks": [{ "type": "command", "command": CMD }] }]);
-        let mut s = json!({ "hooks": { "PermissionRequest": old.clone() } });
-        merge_claude_hooks(&mut s, CMD).unwrap();
-        assert_eq!(s["hooks"]["PermissionRequest"], old);
+    #[test]
+    fn claude_permission_replaces_tokenless_handler_only() {
+        let user = json!({"type":"command","command":"echo ok"});
+        let mut s = json!({"hooks":{"PermissionRequest":[{"hooks":[user,{"type":"command","command":TOKENLESS_CMD}]}]}});
+        assert!(merge_claude_hooks(&mut s, CMD).unwrap());
+        assert_eq!(
+            s["hooks"][CLAUDE_PERMISSION],
+            json!([{"hooks":[user]},{"hooks":[{"type":"command","command":CMD}]}])
+        );
+        assert!(!merge_claude_hooks(&mut s, CMD).unwrap());
     }
 
     // 結構不符（hooks 不是物件 / 事件不是陣列）→ 回錯誤，不覆蓋。

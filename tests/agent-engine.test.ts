@@ -1,7 +1,7 @@
 // Agent 狀態引擎的純函式測試（不需 GUI / Tauri）。
 // 執行：node --experimental-strip-types tests/agent-engine.test.ts
 import assert from "node:assert";
-import { approvalDetailsFor, deriveApprovalDetails, derivePromptMenu, deriveState, deriveTitleSignal, stripAnsi } from "../src/agents/engine.ts";
+import { PROMPT_MAX, approvalDetailsFor, deriveApprovalDetails, derivePromptMenu, deriveState, deriveTitleSignal, stripAnsi } from "../src/agents/engine.ts";
 import { BUILTIN_PROFILES, GENERIC_PROFILE } from "../src/agents/builtins.ts";
 import {
   TITLE_BUSY_TTL_MS,
@@ -526,6 +526,49 @@ check(
     approvalDetailsFor(claude, "│ Which output format？ │\n│ ❯ 1. JSON │\n│   2. Plain │", "Bash: git status") === undefined,
   );
   check("沒有 hook 提示時維持原本的解析結果", approvalDetailsFor(claude, scrolled) === undefined);
+
+  // Claude Code 2.1.358 實測畫面。
+  const rule = "╌".repeat(60);
+  const current = (hidden: string[] = []) => [
+    "─".repeat(60), " Bash command", " Write a file", rule, " │ cat > spike.txt <<'EOF'", " │ MARK001", " │ EOF", rule,
+    " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and switch to auto mode · auto mode handles these prompts for you", "   3. No",
+    ...hidden, " tab to amend · esc to cancel",
+  ].join("\n");
+  check("Claude 新版頁尾（tab to amend 在前）可解析完整指令", deriveApprovalDetails(claude, current())?.includes("MARK001") === true);
+  check("Claude 新版頁尾保留所有選項", derivePromptMenu(claude, current())?.choices.length === 3);
+  const clipped = current([" ↑ 46 more lines"]);
+  check("Claude 對話框被裁切時不提供核准詳情", !deriveApprovalDetails(claude, clipped));
+  check("Claude 對話框被裁切時通知不帶按鈕", !derivePromptMenu(claude, clipped));
+  check("裁切時不退回提示", approvalDetailsFor(claude, clipped, "approve Bash: npm test") === undefined);
+  // 游標移動後：選單會改判成 question，但截斷仍要擋下；Enter 會選中反白的選項。
+  const select = (screen: string, n: number) => screen.replace("❯ 1.", "  1.").replace(`   ${n}.`, ` ❯ ${n}.`);
+  check("Claude 裁切且游標在 No 時通知不帶按鈕", !derivePromptMenu(claude, select(clipped, 3)));
+  const noTop = (screen: string) => screen.split("\n").slice(4).join("\n");
+  check("Claude 指令標題捲出畫面且游標在 No 時通知不帶按鈕", !derivePromptMenu(claude, select(noTop(current()), 3)));
+  check("Claude 截斷標記在問題上方且游標在 No 時通知不帶按鈕", !derivePromptMenu(claude, select(current().replace(" │ MARK001", " ↑ 46 more lines"), 3)));
+  const edit = clipped.replace(" │ MARK001", " ↑ 46 more lines").replace("\n ↑ 46 more lines\n tab", "\n tab").replace("Do you want to proceed?", "Do you want to make this edit to demo.txt?");
+  check("Claude 檔案編輯被裁切時不提供核准", !deriveApprovalDetails(claude, edit) && !derivePromptMenu(claude, select(edit, 3)));
+  check("Claude 檔案編輯未裁切時可核准", deriveApprovalDetails(claude, edit.replace(" ↑ 46 more lines", " 1 + x")) === "Do you want to make this edit to demo.txt?");
+  check("Claude 游標在自動模式時不提供一鍵核准", approvalDetailsFor(claude, select(current(), 2), "approve Bash: npm test") === undefined);
+  check("Claude 游標在自動模式時通知仍可逐項選擇", derivePromptMenu(claude, select(current(), 2))?.choices[0].input === "\x1b[A\r");
+  check("達長度上限的提示可能被截短，不能用來核准", approvalDetailsFor(claude, scrolled, "x".repeat(PROMPT_MAX)) === undefined);
+  check("以刪節號結尾的提示不能用來核准", ["…", "..."].every((end) => approvalDetailsFor(claude, scrolled, `Approval requested: cat > a${end}`) === undefined));
+  check("沒有指令內容的提示不能用來核准", ["permission prompt", "Approval requested"].every((p) => approvalDetailsFor(claude, scrolled, p) === undefined));
+}
+// Codex 0.180.0 實測：長指令會摺疊，選單仍完整。
+{
+  const screen = (tail: string[]) => [
+    "  Would you like to run the following command?", "  Environment: local", "  $ cat > spike.txt <<'EOF'", "  MARK001", ...tail,
+    "› 1. Yes, proceed (y)", "  2. No, and tell Codex what to do differently (esc)", "  Press enter to confirm or esc to cancel",
+  ].join("\n");
+  check("通知內文保留行尾的 shell 運算子", derivePromptMenu(codex, screen(["  printf hello ||", "    printf bye |", "  | cat"]))?.body.endsWith("printf hello ||\nprintf bye |\n| cat") === true);
+  check("Codex 完整指令可核准", deriveApprovalDetails(codex, screen(["  EOF"]))?.endsWith("EOF") === true);
+  const folded = screen(["  [… 78 lines] ⌃a view all"]);
+  check("Codex 摺疊的指令仍判 waiting", deriveState(codex, folded).state === "waiting");
+  check("Codex 摺疊的指令不提供核准詳情", !deriveApprovalDetails(codex, folded));
+  check("Codex 摺疊的指令通知不帶按鈕", !derivePromptMenu(codex, folded));
+  check("Codex 摺疊且游標在 No 時通知不帶按鈕", !derivePromptMenu(codex, folded.replace("› 1.", "  1.").replace("  2.", "› 2.")));
+  check("Codex 摺疊時不退回提示", approvalDetailsFor(codex, folded, "Bash: npm test") === undefined);
 }
 check(
   "generic 無新 pattern 時 kind 一律 approval",

@@ -435,12 +435,19 @@ fn perform_new(
         .filter(|id| !id.is_empty())
         .ok_or_else(|| Failure::new("bad_response", "new response has no id field"))?
         .to_string();
-    let waited = wait_loop(transport, &id, WaitCond::Prompted, None, Some(wait_ms))?;
-    let sent = waited
-        .get("session")
-        .and_then(|s| s.get("firstMessage"))
-        .and_then(Value::as_str)
-        == Some("sent");
+    let sent = match wait_loop(transport, &id, WaitCond::Prompted, None, Some(wait_ms)) {
+        Ok(waited) => {
+            waited
+                .get("session")
+                .and_then(|s| s.get("firstMessage"))
+                .and_then(Value::as_str)
+                == Some("sent")
+        }
+        // 第一句送出前 session 就關了（例如 worker 跑完自動關閉）：session 確實開過，
+        // 算沒送出而不是失敗（§12.3 ②）。
+        Err(f) if f.code == "gone" => false,
+        Err(f) => return Err(f),
+    };
     if let Value::Object(m) = &mut result {
         m.remove("firstMessage");
         m.insert("firstMessageSent".into(), json!(sent));
@@ -766,6 +773,17 @@ mod tests {
         let (code, out, err) = exec(&new_cmd(), false, &mut s, "");
         assert_eq!(code, 0);
         assert_eq!(out, "abcd-1\n");
+        assert_eq!(err, FIRST_MESSAGE_NOT_SENT);
+    }
+
+    #[test]
+    fn new_with_prompt_treats_gone_session_as_not_sent() {
+        let mut s = Script::new(vec![
+            Ok(json!({ "id": "abcd-1", "name": null, "firstMessage": "pending" })),
+            Err(Failure::new("gone", "Session abcd-1 has been closed")),
+        ]);
+        let (code, out, err) = exec(&new_cmd(), false, &mut s, "");
+        assert_eq!((code, out.as_str()), (0, "abcd-1\n"));
         assert_eq!(err, FIRST_MESSAGE_NOT_SENT);
     }
 

@@ -30,10 +30,12 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 
-PORT = 1420
+# 多個 worktree 同時跑 e2e 時各自指定 HELM_E2E_PORT，否則會沿用別人的伺服器、
+# 測到別的分支的程式。
+PORT = int(os.environ.get("HELM_E2E_PORT", "1420"))
 
-# vite's own port; strictPort is set in vite.config.ts so it never drifts.
-SERVER_CMD = "npm run dev"
+# strictPort is set in vite.config.ts so the port never drifts.
+SERVER_CMD = f"npm run dev -- --port {PORT}"
 
 # Which host actually answers has to be discovered, not assumed. vite may bind
 # IPv6 (`::1`) only -- it does on Windows -- while a Linux CI runner typically

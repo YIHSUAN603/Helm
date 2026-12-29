@@ -12,6 +12,16 @@ export default tseslint.config(
   reactHooks.configs.flat.recommended,
   {
     rules: {
+      // 新版 Chromium（含會自動更新的 WebView2）的捲動方法回傳 Promise；effect 直接
+      // 回傳它，React 會當成清理函式呼叫而讓整個 app 崩潰。型別仍標示 void，tsc 抓不到。
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "CallExpression[callee.name=/^use(Layout|Insertion)?Effect$/] > ArrowFunctionExpression[expression=true] > :matches(CallExpression[callee.property.name=/^scroll/], ChainExpression[expression.callee.property.name=/^scroll/])",
+          message: "effect 不可直接回傳捲動方法的結果，請改用大括號包起來。",
+        },
+      ],
       // 底線前綴 = 刻意不使用（如解構丟棄值），沿用社群慣例。
       "@typescript-eslint/no-unused-vars": [
         "error",

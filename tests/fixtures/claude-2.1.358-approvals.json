@@ -1,0 +1,50 @@
+[
+ {
+  "name": "含 cd 的指令",
+  "input": {
+   "command": "cd \"/repo\" && touch phone-test2.txt && ls -l phone-test2.txt",
+   "description": "Create phone-test2.txt in the project root and list it"
+  },
+  "screen": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n Bash command\n Create phone-test2.txt in the project root and list it\n\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n │ cd \"/repo\" && touch phone-test2.txt && ls -l phone-test2.txt\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /repo from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n tab to amend · esc to cancel"
+ },
+ {
+  "name": "單純的指令，沒有 │",
+  "input": {
+   "command": "touch phone-test2.txt && ls -l phone-test2.txt",
+   "description": "Create phone-test2.txt and list its details"
+  },
+  "screen": "────────────────────────────────────────────────────────────────────────────────────────────────────\n Bash command\n Create phone-test2.txt and list its details\n\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n touch phone-test2.txt && ls -l phone-test2.txt\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /repo from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n tab to amend · esc to cancel"
+ },
+ {
+  "name": "多行與變數警告",
+  "input": {
+   "command": "for i in 1 2 3; do\n  touch \"hp_$i.txt\"\n\n  rm \"hp_$i.txt\"\ndone",
+   "description": "Create and remove hp_1 to hp_3 test files in a loop"
+  },
+  "screen": "────────────────────────────────────────────────────────────────────────────────────────────────────\n Bash command\n Create and remove hp_1 to hp_3 test files in a loop\n\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n │ for i in 1 2 3; do\n │   touch \"hp_$i.txt\"\n │\n │   rm \"hp_$i.txt\"\n │ done\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\n A variable in this command can't be checked before it runs\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and switch to auto mode · auto mode handles these prompts for you\n   3. No\n\n tab to amend · esc to cancel"
+ },
+ {
+  "name": "折行、萬用字元警告也有 │",
+  "input": {
+   "command": "touch hp_aaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt hp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.txt hp_cccccccccccccccccccccccc.txt && rm hp_a*.txt hp_b*.txt",
+   "description": "Create three hp_ test files and remove the a and b ones"
+  },
+  "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n Create three hp_ test files and remove the a and b ones\n\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n │ touch hp_aaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt\n │  hp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.txt hp_cccccccccccccccccccccccc.txt &&\n │  rm hp_a*.txt hp_b*.txt\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\n │ *, ? and square brackets count as wildcards, so what this may change or\n │ delete can't be checked. A path without them can be.\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for touch hp_aaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt\n      hp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.txt hp_cccccccccccccccccccccccc.txt\n      and rm hp_a*.txt hp_b*.txt commands in /repo\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n tab to amend · esc to cancel"
+ },
+ {
+  "name": "中文與管線",
+  "input": {
+   "command": "touch \"測試檔案.txt\" | cat",
+   "description": "建立「測試檔案.txt」並將輸出導向 cat"
+  },
+  "screen": "────────────────────────────────────────────────────────────────────────────────────────────────────\n Bash command\n 建立「測試檔案.txt」並將輸出導向 cat\n\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n touch \"測試檔案.txt\" | cat\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /repo from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n tab to amend · esc to cancel"
+ },
+ {
+  "name": "巢狀指令警告",
+  "input": {
+   "command": "touch hp_z.txt; echo $(date) > hp_z.txt",
+   "description": "Create hp_z.txt and write current date into it"
+  },
+  "screen": "────────────────────────────────────────────────────────────────────────────────────────────────────\n Bash command\n Create hp_z.txt and write current date into it\n\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n touch hp_z.txt; echo $(date) > hp_z.txt\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\n A nested command in this command can't be checked before it runs\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and switch to auto mode · auto mode handles these prompts for you\n   3. No\n\n tab to amend · esc to cancel"
+ }
+]

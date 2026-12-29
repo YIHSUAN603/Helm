@@ -47,7 +47,13 @@ SUITES = (
     "test_compact_ui",
     "test_settings",
     "test_space_acceptance",
+    "test_attention_list",
+    "test_session_status",
+    "test_sidebar_layout",
     "test_new_worktree",
+    "test_phone_approval",
+    "test_phone_chat",
+    "test_phone_settings",
 )
 
 

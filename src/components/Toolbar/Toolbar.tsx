@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { codexPlanUsage } from "../../ipc/codexUsage";
 import { useShallow } from "zustand/react/shallow";
 import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
@@ -98,7 +98,7 @@ export function Toolbar() {
   );
 
   const hasCodex = useSessionStore((s) => s.sessions.some((x) => x.agentId === "codex"));
-  const [codexUsage, setCodexUsage] = useState<PlanUsage>();
+  const codexUsage = useSessionStore((s) => s.codexPlanUsage);
   useEffect(() => {
     if (!hasCodex) return;
     let disposed = false;
@@ -106,7 +106,8 @@ export function Toolbar() {
     const poll = async () => {
       try {
         const usage = await codexPlanUsage();
-        if (!disposed) setCodexUsage(usage);
+        // 額度用盡後 rollout 不再更新，所以由 store 比時間，舊紀錄不會蓋掉 ACP 回報的現況。
+        if (!disposed && usage) useSessionStore.getState().setCodexPlanUsage(usage);
       } catch { /* Browser preview or unavailable native backend. */ }
       if (!disposed) timer = setTimeout(() => void poll(), 30_000);
     };

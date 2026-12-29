@@ -21,5 +21,7 @@ export function parseCodexPlanUsage(value: unknown): PlanUsage | undefined {
       out.sevenDayResetsAt = reset;
     }
   }
+  const observedAt = typeof limits.observed_at === "string" ? Date.parse(limits.observed_at) : NaN;
+  if (Number.isFinite(observedAt)) out.observedAt = observedAt;
   return out.fiveHourLeftPercent !== undefined || out.sevenDayLeftPercent !== undefined ? out : undefined;
 }
