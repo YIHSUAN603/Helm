@@ -4,6 +4,12 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.30.6](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.6) - 2026-12-29
+
+### Fixed
+
+- Version 0.30.5 was never published because its Apple silicon build could not be completed. This release includes all of its changes and has installers for every platform.
+
 ## [0.30.5](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.5) - 2026-12-29
 
 ### Changed
