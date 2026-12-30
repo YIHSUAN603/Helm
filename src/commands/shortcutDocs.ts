@@ -1,6 +1,6 @@
 // Single source for the shortcut reference: the in-app help dialog and the
-// README section are both generated from here, so neither can drift from the
-// tables that actually resolve keys (PREFIX_TABLE, KEYMAP, SIDEBAR_TABLE,
+// docs (docs/shortcuts.zh-TW.md, docs/shortcuts.md) are both generated from
+// here, so neither can drift from the tables that actually resolve keys (PREFIX_TABLE, KEYMAP, SIDEBAR_TABLE,
 // GIT_PANEL_TABLE, GIT_DIFF_TABLE, REVIEW_TABLE).
 // Pure module (no stores / DOM), so scripts and node tests can call it.
 //
