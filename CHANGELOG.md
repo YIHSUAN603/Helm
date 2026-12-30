@@ -4,6 +4,21 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.30.8](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.8) - 2026-12-30
+
+### Added
+
+- On macOS, hold Option and drag to select text while a program such as Claude Code is using the mouse, then press ⌘C to copy it.
+
+### Changed
+
+- The README, user guide and keyboard shortcut reference are now available in both English and Traditional Chinese.
+
+### Fixed
+
+- On macOS, text copied by a program in the terminal, such as a selection in Claude Code, now reaches the clipboard. Before, nothing was copied and no error was shown.
+- Moving the mouse after selecting text no longer clears the selection while a program is tracking the mouse.
+
 ## [0.30.7](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.7) - 2026-12-29
 
 ### Performance
