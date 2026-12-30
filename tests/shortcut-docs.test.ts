@@ -1,5 +1,5 @@
 // 快捷鍵說明的漂移防線：確認說明涵蓋所有實際綁定、所有 i18n key 都存在，
-// 且 README 與原生選單提示都與按鍵表一致。
+// 且說明文件與原生選單提示都與按鍵表一致。
 // 執行：node --experimental-strip-types tests/shortcut-docs.test.ts
 import assert from "node:assert";
 import { readFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { SIDEBAR_TABLE } from "../src/components/SessionSidebar/sidebarKeymap.ts
 import { buildShortcutDocs, titleKeyFor } from "../src/commands/shortcutDocs.ts";
 import { en } from "../src/i18n/translations/en.ts";
 import { zhTW } from "../src/i18n/translations/zh-TW.ts";
-import { checkReadme } from "../scripts/gen-shortcut-docs.ts";
+import { checkShortcutDocs } from "../scripts/gen-shortcut-docs.ts";
 
 let passed = 0;
 function check(name: string, cond: boolean) {
@@ -59,9 +59,11 @@ const allRows = docs.flatMap((s) => s.rows);
   check(`zh-TW 缺少翻譯：${missingZh.join(", ")}`, missingZh.length === 0);
 }
 
-// 3. README 的產生區塊與產生器輸出逐字相符
+// 3. docs/shortcuts.zh-TW.md 與 docs/shortcuts.md 的產生區塊與產生器輸出逐字相符
 {
-  check("README 快捷鍵區塊是最新的（否則跑 npm run docs:shortcuts）", checkReadme().ok);
+  for (const { file, ok } of checkShortcutDocs()) {
+    check(`${file} 快捷鍵區塊是最新的（否則跑 npm run docs:shortcuts）`, ok);
+  }
 }
 
 // 4. 原生選單 label 上的 "(Ctrl+A x)" 提示與 PREFIX_TABLE 一致
