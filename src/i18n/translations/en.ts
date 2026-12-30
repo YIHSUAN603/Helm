@@ -934,6 +934,7 @@ export const en: Record<string, string> = {
   "shortcut.panels.confirm": "Confirm / cancel a pending confirmation",
   "shortcut.terminal.ctrlSlash": "Sends 0x1F, so <C-/> works in nvim and friends",
   "shortcut.terminal.copySelection": "Copies when there is a selection, otherwise interrupts",
+  "shortcut.terminal.forceSelect": "Select text while a program is using the mouse, then copy with ⌘C",
   "shortcut.terminal.selectAll": "Arms the prefix; in a text field it stays select-all",
 
   "workspaceRecipe.dialogLabel": "Startup recipe for {name}",

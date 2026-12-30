@@ -515,6 +515,7 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | --- | --- |
 | `Ctrl+/` | Sends 0x1F, so <C-/> works in nvim and friends |
 | `Ctrl+C` | Copies when there is a selection, otherwise interrupts |
+| `Option+drag (macOS)` | Select text while a program is using the mouse, then copy with ⌘C |
 | `Ctrl+A` | Arms the prefix; in a text field it stays select-all |
 
 <!-- shortcuts:end -->

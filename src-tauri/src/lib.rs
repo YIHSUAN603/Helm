@@ -2,6 +2,7 @@ mod acp;
 mod acp_registry;
 mod appstore;
 mod background;
+mod clipboard;
 mod codex_usage;
 mod composer;
 mod config;
@@ -346,6 +347,7 @@ pub fn run() {
             background::read_image_data_url,
             sound::read_sound_file,
             save_text::save_text_file,
+            clipboard::clipboard_write_text,
             pets::list_pets,
             pets::read_pet_sprite,
             pets::import_pet,

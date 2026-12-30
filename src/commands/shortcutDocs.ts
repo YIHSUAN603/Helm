@@ -220,6 +220,7 @@ const ACP_ROWS: ShortcutRow[] = [
 const TERMINAL_ROWS: ShortcutRow[] = [
   { keys: "Ctrl+/", titleKey: "shortcut.terminal.ctrlSlash" },
   { keys: "Ctrl+C", titleKey: "shortcut.terminal.copySelection" },
+  { keys: "Option+drag (macOS)", titleKey: "shortcut.terminal.forceSelect" },
   { keys: "Ctrl+A", titleKey: "shortcut.terminal.selectAll" },
 ];
 

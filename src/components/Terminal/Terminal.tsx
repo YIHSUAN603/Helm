@@ -21,6 +21,7 @@ import {
   type PtyProgram,
 } from "../../ipc/pty";
 import { openExternalUrl } from "../../ipc/opener";
+import { writeClipboardText } from "../../ipc/clipboard";
 import { resolveXtermTheme, useThemeStore } from "../../store/theme";
 import { decodeOsc52, shouldAcceptOsc52Write } from "./osc52";
 import { decodeOsc9 } from "./osc9";
@@ -254,6 +255,22 @@ function TerminalImpl({
     } catch {
       /* keep xterm's built-in v6 width tables */
     }
+    // 程式接管滑鼠時（Claude Code 全螢幕），macOS 以 Option＋拖曳選取文字；其餘時候
+    // 關閉，保留 Option 拖曳的欄選取。capture 階段才會早於 xterm 自己的 mousedown。
+    const updateForceSelection = () => {
+      const captured = term.modes.mouseTrackingMode !== "none";
+      term.options.macOptionClickForcesSelection = captured;
+      // 否則快速選取單一字元會被當成 Option＋點擊，送出方向鍵並清掉選取。
+      term.options.altClickMovesCursor = !captured;
+    };
+    // 程式追蹤滑鼠移動（?1003）時，每次移動回報都算輸入而清掉選取，來不及複製。
+    const keepSelection = (e: MouseEvent) => {
+      if (e.buttons === 0 && term.modes.mouseTrackingMode === "any" && term.hasSelection()) {
+        e.stopPropagation();
+      }
+    };
+    container.addEventListener("mousedown", updateForceSelection, true);
+    container.addEventListener("mousemove", keepSelection, true);
     term.open(container);
     const detachIme = attachImeComposition(term);
     const renderer = attachRenderer(term);
@@ -268,6 +285,8 @@ function TerminalImpl({
 
     const disposeTerminal = () => {
       disposed = true;
+      container.removeEventListener("mousedown", updateForceSelection, true);
+      container.removeEventListener("mousemove", keepSelection, true);
       unregisterScrollbackSource(id);
       setSearchAddon(null);
       termRef.current = null;
@@ -362,7 +381,9 @@ function TerminalImpl({
         windowFocused: document.hasFocus(),
       });
       const text = accepted ? decodeOsc52(data) : null;
-      if (text !== null) void navigator.clipboard.writeText(text);
+      if (text !== null) {
+        writeClipboardText(text).catch((e) => console.error("OSC 52 clipboard write failed", e));
+      }
       return true;
     });
 
