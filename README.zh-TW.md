@@ -17,7 +17,7 @@
 
 [安裝](#安裝) · [快速開始](#快速開始) · [使用手冊](docs/user-guide.zh-TW.md) · [快捷鍵](docs/shortcuts.zh-TW.md) · [更新紀錄](CHANGELOG.md)
 
-<img src="docs/images/overview.png" alt="Helm 主畫面：左側是 Space 與終端清單，中間並排 Claude Code 與 Codex，右下角顯示待核准的指令" width="900">
+<img src="docs/images/overview.zh-TW.png" alt="Helm 主畫面：左側是 Space 與終端清單，中間並排 Claude Code 與 Codex，右下角顯示待核准的指令" width="900">
 
 </div>
 
