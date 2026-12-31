@@ -4,6 +4,30 @@ All notable changes to Helm are recorded here. The format follows [Keep a Change
 
 This file was assembled from the published [GitHub Releases](https://github.com/YIHSUAN603/Helm/releases), which remain the canonical record -- each heading links back to its release, where the full notes and the download table for that version live.
 
+## [0.31.0](https://github.com/YIHSUAN603/Helm/releases/tag/v0.31.0) - 2026-12-31
+
+### Added
+
+- Helm can now be used entirely from the keyboard.
+- `Ctrl+A u` jumps to the next terminal that needs attention, in any Space.
+- `Ctrl+A [` starts copy mode: move, select, copy and open links in a terminal. In an ACP pane it focuses the conversation.
+- `Ctrl+A :` opens the command palette, and `?` opens the shortcut reference outside terminals and text fields.
+- Approval panel: `j`/`k` to move, `y` to approve, `N` to reject. ACP approval cards accept `1`–`9`.
+- Spaces can be renamed, deleted and managed from the sidebar with single keys.
+- `PageUp`/`PageDown` scroll an ACP conversation from the input box.
+
+### Changed
+
+- `Ctrl+A x` asks before closing a running terminal.
+- `Ctrl+A h` now moves focus to the approval panel first, and collapses it when pressed again.
+
+### Fixed
+
+- Shortcuts no longer act on terminals hidden behind an open dialog.
+- Entering the approval panel no longer lands on **Approve all**.
+- Keyboard focus is no longer lost after hiding the sidebar, closing a dialog or answering an approval.
+- The startup settings dialog takes focus when no variables are set.
+
 ## [0.30.8](https://github.com/YIHSUAN603/Helm/releases/tag/v0.30.8) - 2026-12-30
 
 ### Added
