@@ -34,9 +34,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
+          # macos-latest 是 arm64 runner，容量不足時會排不到機器而被取消（v0.30.5 發生過），
+          # 所以兩種架構都在 Intel runner 上建置。
+          - platform: macos-15-intel
             args: --target aarch64-apple-darwin
-          - platform: macos-latest
+          - platform: macos-15-intel
             args: --target x86_64-apple-darwin
           # ubuntu-22.04 (not latest) so the binaries link against an older
           # glibc/webkit and stay installable on 22.04-era distros.

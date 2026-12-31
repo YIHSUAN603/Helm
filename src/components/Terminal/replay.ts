@@ -23,7 +23,7 @@ const MAGIC = "helm-scrollback";
 export const MAX_SNAPSHOT_LINES = 1000;
 export const MAX_SNAPSHOT_CHARS = 128_000;
 
-/** buffer.normal 的一列（結構上等同 scrollback.ts 的 BufferLine，刻意不互相 import）。 */
+/** buffer.normal 的一列。 */
 export interface SnapshotRow {
   text: string;
   wrapped: boolean;
@@ -103,10 +103,37 @@ export function capTail(
 }
 
 /**
+ * 從尾端讀取快照需要的物理列。先保留續行，讀到行首才丟掉整行消毒後
+ * 全為空白的尾端邏輯行。遇到內容後，該行的空白續行和更早的空行都要保留。
+ * skip 是重播標記的絕對列號，落在折行中間時，該列就是可讀範圍的行首。
+ */
+export function readSnapshotRows(
+  length: number,
+  readRow: (index: number) => SnapshotRow | undefined,
+  skip = 0,
+): SnapshotRow[] {
+  const rows: SnapshotRow[] = [];
+  let lines = 0;
+  let hasText = false;
+  const start = Math.max(0, Math.floor(skip));
+  for (let i = length - 1; i >= start; i -= 1) {
+    const row = readRow(i);
+    if (!row) continue;
+    rows.push(row);
+    hasText ||= sanitizeLine(row.text).trim() !== "";
+    // 反向遇到行首才算讀完一個邏輯行，避免截斷最早保留的折行。
+    if (row.wrapped) continue;
+    if (!hasText) rows.length = 0;
+    else if (++lines === MAX_SNAPSHOT_LINES) break;
+  }
+  return rows.reverse();
+}
+
+/**
  * 擷取到的物理列 → 可以寫進檔案的邏輯行。
  *
  * @param skip 跳過開頭幾列。重播過的 pane 的 buffer 前段就是上次的記錄，不跳
- *   會讓每次重啟都把歷史包一層新框線疊上去。
+ *   會讓每次重啟都把歷史包一層新框線疊上去。readSnapshotRows 已經跳過的不要再傳。
  */
 export function buildSnapshotLines(rows: readonly SnapshotRow[], skip = 0): string[] {
   const start = Math.min(Math.max(0, Math.floor(skip)), rows.length);

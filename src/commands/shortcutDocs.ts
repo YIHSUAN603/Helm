@@ -1,7 +1,8 @@
 // Single source for the shortcut reference: the in-app help dialog and the
-// README section are both generated from here, so neither can drift from the
-// tables that actually resolve keys (PREFIX_TABLE, KEYMAP, SIDEBAR_TABLE,
-// GIT_PANEL_TABLE, GIT_DIFF_TABLE, REVIEW_TABLE, APPROVAL_TABLE, COPY_TABLE).
+// docs (docs/shortcuts.zh-TW.md, docs/shortcuts.md) are both generated from
+// here, so neither can drift from the tables that actually resolve keys
+// (PREFIX_TABLE, KEYMAP, SIDEBAR_TABLE, GIT_PANEL_TABLE, GIT_DIFF_TABLE,
+// REVIEW_TABLE, APPROVAL_TABLE, COPY_TABLE).
 // Pure module (no stores / DOM), so scripts and node tests can call it.
 //
 // Rows carry i18n keys rather than resolved text. For prefix/direct rows the
@@ -251,6 +252,7 @@ const TERMINAL_ROWS: ShortcutRow[] = [
   { keys: "Shift+PageUp · Shift+PageDown", titleKey: "shortcut.terminal.scroll" },
   { keys: "Ctrl+/", titleKey: "shortcut.terminal.ctrlSlash" },
   { keys: "Ctrl+C", titleKey: "shortcut.terminal.copySelection" },
+  { keys: "Option+drag (macOS)", titleKey: "shortcut.terminal.forceSelect" },
   { keys: "Ctrl+A", titleKey: "shortcut.terminal.selectAll" },
 ];
 

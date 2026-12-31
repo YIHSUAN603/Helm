@@ -62,7 +62,7 @@ function ptyFireAndForget(
   );
 }
 
-/** xterm protocol replies use false; its actual input is tracked at the UI source. Resolves to whether the write succeeded. */
+/** xterm protocol replies use false; its actual input is tracked at the UI source. Resolves to whether the input was queued; the PTY writes it in the background. */
 export function ptyWrite(id: string, data: string, isUserInput = true): Promise<boolean> {
   if (data) promptScreenWritten(id, data);
   if (isUserInput && data.length > 0) {

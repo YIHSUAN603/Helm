@@ -7,6 +7,7 @@ import {
   WALK_CROSS_MS,
   frameColumn,
   initialPetMotion,
+  nextUpdateIn,
   rebaseDeckX,
   stepPetMotion,
   type PetMotionInput,
@@ -157,6 +158,36 @@ const MAX_PER_FRAME = Math.max(1 / STROLL_CROSS_MS, 1 / WALK_CROSS_MS) * 16 + 1e
   check("尺寸沒變就不動", rebaseDeckX(0.3, from, from, PET) === 0.3);
   check("退場途中的 x 原樣保留", rebaseDeckX(-0.4, from, shrunk, PET) === -0.4);
   check("甲板放不下寵物時原樣保留", rebaseDeckX(0.5, from, { left: 100, width: 30 }, PET) === 0.5);
+}
+
+// nextUpdateIn：什麼時候需要下一次更新
+{
+  const after = (inp: PetMotionInput, ms = 1000) => run(initialPetMotion(HOME, inp.behavior), inp, ms).s;
+  const wait = (inp: PetMotionInput, s = after(inp)) => nextUpdateIn(s, inp);
+
+  const idle = wait(input(STAY));
+  check("停著：睡到下一格", idle !== null && idle > 0 && idle <= FRAME_MS);
+  const slow = input({ ...STAY, speed: 0.5 });
+  check("慢速的格子比較久", wait(slow, initialPetMotion(HOME, STAY)) === FRAME_MS * 2);
+  check("散步要逐幀", wait(input(STROLL)) === 0);
+  check("走回停留點要逐幀", wait(input(STAY, { home: 0.9 }), after(input(STAY))) === 0);
+  check("拖曳要逐幀", wait(input(STAY, { dragX: 0.2 })) === 0);
+  const exit: Behavior = { anim: "running-left", motion: "exit", speed: 1 };
+  check("退場要逐幀", wait(input(exit), after(input(exit), 3000)) === 0);
+  const enter: Behavior = { anim: "running-left", motion: "enter", speed: 1 };
+  check("淡入要逐幀", wait(input(enter), initialPetMotion(HOME, enter)) === 0);
+  const hidden: Behavior = { anim: "idle", motion: "hidden", speed: 1 };
+  check("隱藏不必醒", wait(input(hidden)) === null);
+  check("減少動態不必醒", wait(input(STAY, { reduced: true })) === null);
+  check("減少動態的散步不必醒", wait(input(STROLL, { reduced: true })) === null);
+  check("暫停不必醒", wait(input(STAY, { paused: true })) === null);
+  const down: Behavior = { anim: "failed", motion: "hold-last", speed: 1 };
+  check("倒地播放中會醒", (wait(input(down), after(input(down), 100)) ?? 0) > 0);
+  check("停在最後一格不必醒", wait(input(down), after(input(down), 3000)) === null);
+
+  // 睡超過 MAX_STEP_MS 後一次補上，影格速度不變
+  const s = stepPetMotion(initialPetMotion(HOME, STAY), input(slow.behavior), FRAME_MS * 4);
+  check("長睡眠的影格速度不變", s.frame === 2 && s.x === HOME);
 }
 
 console.log(`companion-motion: ${passed} checks passed`);

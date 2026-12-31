@@ -927,6 +927,7 @@ export const zhTW: Record<string, string> = {
   "shortcut.panels.confirm": "確認／取消待確認的動作",
   "shortcut.terminal.ctrlSlash": "送出 0x1F，讓 nvim 等工具的 <C-/> 可用",
   "shortcut.terminal.copySelection": "有選取時複製，否則照舊中斷（SIGINT）",
+  "shortcut.terminal.forceSelect": "程式接管滑鼠時仍可選取文字，再按 ⌘C 複製",
   "shortcut.terminal.selectAll": "武裝前綴；焦點在文字輸入框時仍是全選",
 
   "workspaceRecipe.dialogLabel": "{name} 的啟動設定",
