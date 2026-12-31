@@ -1,6 +1,9 @@
 import { useEffect } from "react";
 import { codexPlanUsage } from "../../ipc/codexUsage";
 import { useShallow } from "zustand/react/shallow";
+import { runCommand } from "../../commands/registry";
+import { focusActiveTerminal, handleDismissKey } from "../../focus/focusUtils";
+import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
 import { useNotificationsStore } from "../../store/notifications";
 import { unreadCount } from "../../store/notificationCenter";
@@ -60,13 +63,25 @@ function UsageMeter({
   );
 }
 
+// 工具列上的控制項；展開清單裡的按鈕由 ToolbarDisclosure 自己導覽。
+const CONTROL_SELECTOR = "button:not(.tb-disclosure-content *), .companion-pet";
+
+/** 區域層裸鍵：左右移動控制項，Esc 回終端機。 */
+function onToolbarKeyDown(e: React.KeyboardEvent<HTMLElement>): void {
+  if (e.defaultPrevented || hasNonShiftModifier(e)) return;
+  if (handleDismissKey(e, focusActiveTerminal)) return;
+  const step = e.key === "ArrowRight" || e.key === "l" ? "ArrowDown"
+    : e.key === "ArrowLeft" || e.key === "h" ? "ArrowUp" : null;
+  if (step && e.target instanceof Element && e.target.matches(CONTROL_SELECTOR) &&
+      handleListKey(step, e.currentTarget, CONTROL_SELECTOR)) e.preventDefault();
+}
+
 export function Toolbar() {
   const t = useT();
   const filesOpen = useUiStore((s) => s.filesOpen);
   const { result: gitChanges } = useWorkspaceChanges();
   const toggleFiles = useUiStore((s) => s.toggleFiles);
   const sidebarHidden = useUiStore((s) => s.sidebarHidden);
-  const toggleSidebar = useUiStore((s) => s.toggleSidebar);
   const openSettingsTab = useUiStore((s) => s.openSettingsTab);
   const notifOpen = useUiStore((s) => s.notificationsOpen);
   const toggleNotifications = useUiStore((s) => s.toggleNotifications);
@@ -142,14 +157,14 @@ export function Toolbar() {
     : t("toolbar.notifications");
 
   return (
-    <div className="toolbar" data-focus-region="toolbar">
+    <div className="toolbar" data-focus-region="toolbar" onKeyDown={onToolbarKeyDown}>
       {/* 側欄的「隱藏」入口在側欄自身右緣（«）；帶回的入口放工具列最左端
           （側欄原本的位置），只在隱藏時顯示。 */}
       {sidebarHidden && (
         <button
           type="button"
           className="tb-files"
-          onClick={toggleSidebar}
+          onClick={() => runCommand("view:toggle-sidebar")}
           title={t("toolbar.showSidebar")}
           aria-label={t("toolbar.showSidebar")}
         >

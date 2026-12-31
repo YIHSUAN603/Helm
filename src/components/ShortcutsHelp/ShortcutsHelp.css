@@ -69,6 +69,8 @@
   min-height: 0;
   overflow-y: auto;
   padding: 4px 14px 12px;
+  /* 對話框一開就聚焦在這裡以便捲動，外框沒有資訊量。 */
+  outline: none;
 }
 
 .shortcuts-section h3 {

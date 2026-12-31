@@ -825,6 +825,12 @@
   gap: 6px;
 }
 
+.acp-permission-options kbd {
+  margin-inline-end: 6px;
+  color: var(--muted);
+  font: inherit;
+}
+
 .acp-permission-options button[data-kind="allow_once"] {
   border-color: color-mix(in srgb, var(--c-green) 65%, var(--border));
   background: color-mix(in srgb, var(--c-green) 13%, var(--app-bg));

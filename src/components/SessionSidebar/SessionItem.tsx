@@ -192,7 +192,8 @@ export const SessionItem = memo(function SessionItem({
       return;
     }
     const action = resolveSidebarShortcut(e);
-    if (action) {
+    // 這兩個屬於整個側欄，由 SessionSidebar 處理。
+    if (action && action !== "manage-space" && action !== "cycle-filter") {
       e.preventDefault();
       if (action === "activate-session") activateSession(s.id);
       else if (action === "focus-parent") focusRegion("sidebar");

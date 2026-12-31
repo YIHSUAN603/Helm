@@ -45,7 +45,8 @@ import { useSettingsStore } from "../../store/settings";
 import { SYMBOLS_NERD_FONT, withSymbolsFallback } from "../../store/fontFamily";
 import { useUiStore } from "../../store/ui";
 import { TerminalSearchBar } from "./TerminalSearchBar";
-import { focusActiveTerminal } from "../../focus/focusUtils";
+import { TerminalCopyMode } from "./TerminalCopyMode";
+import { focusActiveTerminal, openModal } from "../../focus/focusUtils";
 import { t, useT } from "../../i18n";
 import "./Terminal.css";
 
@@ -675,7 +676,10 @@ function TerminalImpl({
         fit?.fit();
         const renaming = useUiStore.getState().renamingSessionId === id;
         const spaceNavigationFocused = document.activeElement?.closest(".space-navigation");
-        if (!renaming && !browsingSpaces && !spaceNavigationFocused) term.focus();
+        // 對話框開著時不搶焦點（LazyGit 的終端機本身就在對話框裡）。
+        const modal = openModal();
+        const behindModal = modal !== null && !modal.contains(term.element ?? null);
+        if (!renaming && !browsingSpaces && !spaceNavigationFocused && !behindModal) term.focus();
       } catch {
         /* ignore */
       }
@@ -704,9 +708,15 @@ function TerminalImpl({
 
   // 只有「正在搜尋的那個 session」顯示搜尋列;關閉時把焦點還給終端機。
   const searchOpen = useUiStore((s) => s.searchSessionId === id);
+  const copyMode = useUiStore((s) => s.copyModeSessionId === id);
+  const closeCopyMode = (refocus: boolean) => {
+    useUiStore.getState().setCopyModeSessionId(null);
+    if (refocus) focusActiveTerminal();
+  };
   const closeSearch = () => {
     useUiStore.getState().setSearchSessionId(null);
-    focusActiveTerminal();
+    // 從複製模式開的搜尋，關閉後由它接回焦點與游標。
+    if (!copyMode) focusActiveTerminal();
   };
 
   // 回捲行數變更：自成一個 effect。改 scrollback 不影響 cell 尺寸,不需要
@@ -748,6 +758,7 @@ function TerminalImpl({
       {searchOpen && (
         <TerminalSearchBar search={searchAddon} onClose={closeSearch} />
       )}
+      {copyMode && <TerminalCopyMode id={id} termRef={termRef} onClose={closeCopyMode} />}
     </div>
   );
 }

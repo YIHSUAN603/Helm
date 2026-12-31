@@ -205,7 +205,10 @@ function runId(armed: boolean, e: KeyEventLike): string | null {
   check("mac label ⌃A ⌃←", prefixLabel("layout:resize-left", true) === "⌃A ⌃←");
   check("win label Ctrl+A 3", prefixLabel("session:switch-3", false) === "Ctrl+A 3");
   check("mac label ⌃A ⇧Tab", prefixLabel("focus:cycle-region-back", true) === "⌃A ⇧Tab");
-  check("palette:open 非 prefix → undefined", prefixLabel("palette:open", false) === undefined);
+  check("prefix : → 命令面板", runId(true, ev({ key: ":", code: "Semicolon", shiftKey: true })) === "palette:open");
+  check("prefix u → 下一個待處理", runId(true, ev({ key: "u", code: "KeyU" })) === "session:next-attention");
+  check("prefix [ → 複製模式", runId(true, ev({ key: "[", code: "BracketLeft" })) === "terminal:copy-mode");
+  check("沒有 prefix 的命令 → undefined", prefixLabel("session:new-worktree", false) === undefined);
 }
 
 // whichKeyHints：數字摺疊、重複命令去重

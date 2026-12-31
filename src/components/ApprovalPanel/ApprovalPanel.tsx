@@ -3,19 +3,25 @@
 // 其他 workspace 的待審批由側欄徽章與桌面通知提示。
 // Buttons share respondApproval with the approval:* commands; Esc returns
 // focus to the terminal.
+import { useEffect, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   activateSession,
   respondApproval,
+  respondToSession,
 } from "../../commands/actions";
 import { focusActiveTerminal, handleDismissKey } from "../../focus/focusUtils";
+import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 import { focusedWorkspaceId, useSessionStore } from "../../store/sessions";
 import { useUiStore } from "../../store/ui";
 import {
   pendingApprovalsInWorkspace,
 } from "../../store/workspaceGroups";
 import { useT } from "../../i18n";
+import { resolveApprovalKey } from "./approvalKeymap";
 import "./ApprovalPanel.css";
+
+const ITEM_SELECTOR = ".approval-meta";
 
 export function ApprovalPanel() {
   const t = useT();
@@ -28,10 +34,36 @@ export function ApprovalPanel() {
   );
   const collapsed = useUiStore((s) => s.approvalCollapsed);
   const toggleCollapsed = useUiStore((s) => s.toggleApprovalCollapsed);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // 焦點所在項目的位置；null = 焦點不在面板。項目被回應後會消失，焦點要接到補位的
+  // 項目（沒有了就回終端機），否則會掉到 body，之後的按鍵都沒有作用。
+  const focusIndex = useRef<number | null>(null);
+  useEffect(() => {
+    if (focusIndex.current === null || document.activeElement !== document.body) return;
+    const items = panelRef.current?.querySelectorAll<HTMLElement>(ITEM_SELECTOR) ?? [];
+    const next = items[Math.min(focusIndex.current, items.length - 1)];
+    if (next) next.focus();
+    else {
+      focusIndex.current = null;
+      focusActiveTerminal();
+    }
+  }, [pending]);
   if (pending.length === 0) return null;
-  // Escape only leaves the panel: it stays visible while approvals are pending.
+
   const onKeyDown = (e: React.KeyboardEvent) => {
-    handleDismissKey(e, focusActiveTerminal);
+    if (e.nativeEvent.isComposing) return;
+    // Escape only leaves the panel: it stays visible while approvals are pending.
+    if (handleDismissKey(e, focusActiveTerminal) || hasNonShiftModifier(e)) return;
+    if (handleListKey(e.key, panelRef.current, ITEM_SELECTOR)) {
+      e.preventDefault();
+      return;
+    }
+    const action = resolveApprovalKey(e);
+    const id = (e.target as HTMLElement).closest<HTMLElement>("[data-approval-id]")?.dataset.approvalId;
+    if (!action || !id) return;
+    e.preventDefault();
+    // 按住不放不可一路核准到後面補位的項目。
+    if (!e.repeat) respondToSession(id, action === "approve");
   };
 
   const respondToVisible = (approve: boolean) => {
@@ -43,8 +75,20 @@ export function ApprovalPanel() {
   return (
     <div
       className={collapsed ? "approval-panel collapsed" : "approval-panel"}
+      ref={panelRef}
       data-focus-region="approvals"
       onKeyDown={onKeyDown}
+      onFocus={(e) => {
+        const items = [...e.currentTarget.querySelectorAll(".approval-item")];
+        focusIndex.current = Math.max(items.findIndex((el) => el.contains(e.target)), 0);
+      }}
+      onBlur={(e) => {
+        const target = e.target;
+        // 元素被移除也會觸發 blur；只有元素還在時才算使用者真的離開。
+        queueMicrotask(() => {
+          if (target.isConnected && !panelRef.current?.contains(document.activeElement)) focusIndex.current = null;
+        });
+      }}
     >
       <div className="approval-header">
         {t("approval.pending")} <span className="approval-count">{pending.length}</span>
@@ -60,6 +104,7 @@ export function ApprovalPanel() {
         )}
         <button
           className="approval-collapse"
+          data-region-entry={collapsed ? "" : undefined}
           title={collapsed ? t("approval.expand") : t("approval.collapse")}
           aria-label={collapsed ? t("approval.expand") : t("approval.collapse")}
           onClick={toggleCollapsed}
@@ -69,10 +114,12 @@ export function ApprovalPanel() {
       </div>
       {!collapsed && (
       <div className="approval-content">
-        {pending.map((s) => (
-          <div className="approval-item" key={s.id}>
+        {pending.map((s, i) => (
+          <div className="approval-item" key={s.id} data-approval-id={s.id}>
+            {/* 進入面板時落在第一個項目，不可落在「全部批准」：多按一下 Enter 就全數核准。 */}
             <button
               className="approval-meta"
+              data-region-entry={i === 0 ? "" : undefined}
               onClick={() => activateSession(s.id)}
             >
               <span className="approval-agent">{s.agentLabel ?? t("toolbar.defaultAgent")}</span>

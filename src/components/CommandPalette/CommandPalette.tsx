@@ -88,6 +88,7 @@ function PaletteDialog() {
         className="palette"
         role="dialog"
         aria-modal="true"
+        data-toggle-command="palette:open"
         aria-label={t("palette.dialogLabel")}
         onKeyDown={onKeyDown}
       >

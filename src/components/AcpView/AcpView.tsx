@@ -30,7 +30,8 @@ import { useImageAttachments } from "./useImageAttachments";
 import { contextLeftPercent, TRANSCRIPT_ENTRY_CAP } from "../../acp/transcript";
 import type { AvailableCommand, ConfigOption, ContentBlock } from "../../acp/types";
 import { getProfile, listLaunchers } from "../../agents/registry";
-import { focusActiveTerminal, handleDismissKey } from "../../focus/focusUtils";
+import { focusActiveTerminal, handleDismissKey, recoverLostFocus } from "../../focus/focusUtils";
+import { hasNonShiftModifier } from "../../focus/listNav";
 import { useT } from "../../i18n";
 import { pickFiles } from "../../ipc/dialog";
 import { openExternalUrl } from "../../ipc/opener";
@@ -824,6 +825,12 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     });
   }
 
+  function answerPermission(answered: NonNullable<typeof permission>, optionId: string) {
+    selectAcpPermission(id, answered, optionId);
+    // 審批卡隨即消失，焦點回到輸入框（或下一張審批卡）。
+    recoverLostFocus();
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     // WebKit 只能從 keyCode 229 看出這個按鍵用來結束輸入法組字。
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return;
@@ -844,6 +851,14 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
     if (inInput && event.key === "Tab" && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && modeCount >= 2) {
       event.preventDefault();
       void cycleAcpMode(id).then((result) => showCycleResult(result, "acp.modeSwitched"));
+      return;
+    }
+    // 焦點留在輸入框，直接翻閱對話。
+    if (inInput && plain && (event.key === "PageUp" || event.key === "PageDown") && scroll.current) {
+      event.preventDefault();
+      const up = event.key === "PageUp";
+      markScrollInput(up ? "up" : "down");
+      scroll.current.scrollBy({ top: (up ? -0.9 : 0.9) * scroll.current.clientHeight });
       return;
     }
     if (inInput && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "e") {
@@ -1025,6 +1040,23 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             onWheel={(event) => { if (event.deltaY) markScrollInput(event.deltaY < 0 ? "up" : "down"); }}
             onTouchMove={() => markScrollInput("unknown")}
             onKeyDown={(event) => {
+              // 焦點在對話紀錄本身（Ctrl+A [ 或 Tab）：與 Diff 相同的捲動鍵，Esc 回輸入框。
+              if (event.target === event.currentTarget && !hasNonShiftModifier(event)) {
+                const element = event.currentTarget;
+                const by = { j: 48, k: -48, g: -element.scrollHeight, G: element.scrollHeight }[event.key];
+                if (by !== undefined) {
+                  event.preventDefault();
+                  markScrollInput(by < 0 ? "up" : "down");
+                  element.scrollBy({ top: by });
+                  return;
+                }
+              }
+              if (event.key === "Escape" && !event.defaultPrevented) {
+                event.preventDefault();
+                event.stopPropagation();
+                focusActiveTerminal();
+                return;
+              }
               if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) markScrollInput("up");
               else if (["ArrowDown", "PageDown", "End", " "].includes(event.key)) markScrollInput("down");
             }}
@@ -1086,7 +1118,15 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
         <SubagentBar paneId={id} tree={view.subagents} onReveal={() => { stickToBottom.current = false; }} />
         <SessionNotices paneId={id} notices={view.sessionNotices} active={active} />
         {permission && <div className="acp-permission" role="group" aria-label={t("acp.approval")}
-          data-expanded={expandedPermission === permission || undefined}>
+          data-expanded={expandedPermission === permission || undefined}
+          onKeyDown={(event) => {
+            // 1–9 直接選對應的選項（焦點要在這張卡上，輸入框裡打數字不受影響）。
+            if (event.repeat || event.defaultPrevented || hasNonShiftModifier(event)) return;
+            const option = /^[1-9]$/.test(event.key) ? permission.options[Number(event.key) - 1] : undefined;
+            if (!option) return;
+            event.preventDefault();
+            answerPermission(permission, option.optionId);
+          }}>
           <div className="acp-permission-prompt" data-acp-focus tabIndex={-1}>
             {permission.from && <div className="acp-request-from">{t("acp.subagent.requestFrom", { name: permission.from })}</div>}
             <strong>{cleanAcpText(permission.title)}</strong>
@@ -1104,12 +1144,12 @@ export function AcpView({ id, restored, active }: { id: string; restored: boolea
             })()}
           </div>
           <div className="acp-permission-options">
-            {permission.options.map((option) => <button
+            {permission.options.map((option, index) => <button
               type="button"
               key={option.optionId}
               data-kind={option.kind}
-              onClick={() => selectAcpPermission(id, permission, option.optionId)}
-            >{cleanAcpText(option.name)}</button>)}
+              onClick={() => answerPermission(permission, option.optionId)}
+            >{index < 9 && <kbd aria-hidden="true">{index + 1}</kbd>}{cleanAcpText(option.name)}</button>)}
           </div>
         </div>}
         <AcpElicitations id={id} elicitations={view.elicitations} opened={view.openedUrls} agentName={agentName} active={active} />

@@ -57,7 +57,7 @@ export function WorkspaceRecipeDialog({ workspaceId, onClose }: Props) {
   const workspace = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === workspaceId));
   const setWorkspaceRecipe = useWorkspaceStore((s) => s.setWorkspaceRecipe);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const firstFieldRef = useRef<HTMLInputElement>(null);
+  const rowCount = useRef<number | null>(null);
 
   const [rows, setRows] = useState<EnvRow[]>(() => toRows(workspace?.recipe?.env));
   const [command, setCommand] = useState(workspace?.recipe?.command ?? "");
@@ -69,9 +69,17 @@ export function WorkspaceRecipeDialog({ workspaceId, onClose }: Props) {
   );
   const hasError = errors.some(Boolean);
 
+  // 開啟時聚焦第一個欄位（沒有變數時是啟動指令）；新增或刪除一列後聚焦最後一列，
+  // 否則刪除鈕消失會讓焦點掉到對話框外，Esc 與 Tab 都失效。
   useEffect(() => {
-    firstFieldRef.current?.focus();
-  }, []);
+    if (rowCount.current === rows.length) return;
+    const opening = rowCount.current === null;
+    rowCount.current = rows.length;
+    const keys = dialogRef.current?.querySelectorAll<HTMLInputElement>(".recipe-env-key");
+    const target = keys?.[opening ? 0 : keys.length - 1]
+      ?? dialogRef.current?.querySelector<HTMLInputElement>(".recipe-command");
+    target?.focus();
+  }, [rows.length]);
 
   // The workspace can be deleted while this dialog is open (sidebar × or a
   // command); without this the dialog would keep editing a recipe with nowhere
@@ -131,7 +139,6 @@ export function WorkspaceRecipeDialog({ workspaceId, onClose }: Props) {
                 {rows.map((row, i) => (
                   <div key={row.id} className="recipe-env-row">
                     <input
-                      ref={i === 0 ? firstFieldRef : undefined}
                       className="recipe-env-key"
                       value={row.key}
                       spellCheck={false}

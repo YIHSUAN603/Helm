@@ -65,6 +65,10 @@ interface UiState {
   renamingSessionId: string | null;
   /** Destructive sidebar action awaiting inline Enter/Escape confirmation. */
   sidebarPendingAction: SidebarPendingAction | null;
+  /** 正在等待確認關閉的 pane（Ctrl+A x）；null = 沒有。 */
+  closeConfirmId: string | null;
+  /** 正在以鍵盤選取文字（複製模式）的 session；null = 沒有。 */
+  copyModeSessionId: string | null;
   /** Workspace whose startup-recipe dialog is open; null when closed.
    *  Modal, so at most one — same shape as the rename ids above. */
   recipeWorkspaceId: string | null;
@@ -97,6 +101,8 @@ interface UiState {
   setRenamingWorkspaceId: (id: string | null) => void;
   setRenamingSessionId: (id: string | null) => void;
   setSidebarPendingAction: (action: SidebarPendingAction | null) => void;
+  setCloseConfirmId: (id: string | null) => void;
+  setCopyModeSessionId: (id: string | null) => void;
   setRecipeWorkspaceId: (id: string | null) => void;
   setSearchSessionId: (id: string | null) => void;
   setPhoneAccessSessionId: (id: string | null) => void;
@@ -125,6 +131,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   renamingWorkspaceId: null,
   renamingSessionId: null,
   sidebarPendingAction: null,
+  closeConfirmId: null,
+  copyModeSessionId: null,
   recipeWorkspaceId: null,
   phoneAccessSessionId: null,
   searchSessionId: null,
@@ -148,6 +156,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   setRenamingSessionId: (id) => set({ renamingSessionId: id, renamingWorkspaceId: null }),
   setSidebarPendingAction: (action) => set({ sidebarPendingAction: action }),
   setRecipeWorkspaceId: (id) => set({ recipeWorkspaceId: id }),
+  setCloseConfirmId: (id) => set({ closeConfirmId: id }),
+  setCopyModeSessionId: (id) => set({ copyModeSessionId: id }),
   setSearchSessionId: (id) => set({ searchSessionId: id }),
   setPhoneAccessSessionId: (id) => set({ phoneAccessSessionId: id }),
   setWorktreeWorkspaceId: (id, baseDir) => set({ worktreeWorkspaceId: id, worktreeDialogBaseDir: baseDir }),

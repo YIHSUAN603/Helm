@@ -355,6 +355,7 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | `c` | New Session (shell) |
 | `n` | Next Session |
 | `p` | Previous Session |
+| `u` | Jump to Next Terminal Needing Attention |
 | `r` | Rename Session |
 | `R` | Resume Agent Conversation |
 | `j` | ACP: Jump to a Message You Sent |
@@ -368,7 +369,7 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | `e` | Toggle Sidebar |
 | `b` | Notifications |
 | `m` | Session brief |
-| `h` | Collapse Approval Panel |
+| `h` | Approval Panel |
 | `t` | Toggle Theme |
 | `s` | Open Settings |
 | `y` | Approve Current Session |
@@ -379,6 +380,8 @@ Press Ctrl+A, then the second key. Esc or 3 seconds cancels; an unrecognised sec
 | `Shift+Tab` | Cycle Focus Region (Backward) |
 | `i` | Back to Terminal |
 | `/` | Find in Terminal or ACP Conversation |
+| `[` | Copy Mode (ACP: Focus Transcript) |
+| `:` | Command Palette |
 | `?` | Keyboard Shortcuts |
 | `a` | Send Ctrl+A to Terminal |
 
@@ -405,12 +408,53 @@ Use Ctrl+A g to reach the sidebar. Rename fields keep their text editing shortcu
 | `c` | New terminal in this Space |
 | `w` | New empty Space |
 | `f` | Choose a folder and open a terminal |
+| `m` | Open the Space menu |
+| `v` | Cycle the filter (all / current Space / needs attention) |
 | `p` | Pin or unpin the terminal (a split group moves as a whole) |
 | `e` | Archive the terminal (ends its process; resume from Archived) |
-| `Delete · Backspace · x` | Close terminal (asks first) |
+| `Delete · Backspace · x` | Close the terminal or delete the Space (asks first) |
 | `Esc` | Back to the terminal |
 | `Enter · Space` | Select the focused Space, or open the focused terminal |
 | `h · ←` | Return from the terminals to the Space list |
+
+### Approval panel
+
+Ctrl+A h expands and focuses the approval panel, or collapses it when focus is already inside. Keys act only on the focused request.
+
+| Key | Action |
+| --- | --- |
+| `j · k · ↑ · ↓` | Move through a list or menu |
+| `y` | Approve this request (opens the terminal when its content is incomplete) |
+| `N` | Reject this request |
+| `Enter` | Go to the terminal that asked |
+| `Esc` | Back to the terminal |
+
+### Copy mode
+
+Press Ctrl+A [ in a terminal to scroll, select and open links. In an ACP pane it focuses the transcript instead: j/k/g/G scroll, Tab reaches its buttons, Esc returns to the composer.
+
+| Key | Action |
+| --- | --- |
+| `h · ←` | Left one cell |
+| `j · ↓` | Down one line |
+| `k · ↑` | Up one line |
+| `l · →` | Right one cell |
+| `w` | Next word |
+| `b` | Previous word |
+| `0 · Home` | Start of line |
+| `$ · End` | End of line |
+| `Ctrl+u` | Up half a page |
+| `Ctrl+d` | Down half a page |
+| `PageUp` | Up one page |
+| `PageDown` | Down one page |
+| `g` | Top of the scrollback |
+| `G` | Bottom |
+| `v · Space` | Start or cancel a selection |
+| `V` | Select whole lines |
+| `y · Enter` | Copy and exit (the current line when nothing is selected) |
+| `o` | Open the link on the cursor's line |
+| `/` | Find; closing the find bar leaves the cursor on the match |
+| `Esc · q` | Exit (Esc first cancels a selection) |
 
 ### Git panel
 
@@ -490,6 +534,9 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | `j · k · ↑ · ↓ · g · G` | Move through a list or menu |
 | `Tab · ← → ↑ ↓ · Enter` | Focus a split divider, resize it, Enter resets to 50/50 |
 | `ContextMenu · Shift+F10` | Open the launcher menu on a pane's split button |
+| `h · l · ← · →` | Move between toolbar controls |
+| `a` | Notification center: mark all as read |
+| `?` | Open this reference (outside terminals and text fields) |
 | `Enter · Esc` | Confirm / cancel a pending confirmation |
 
 ### ACP composer
@@ -507,12 +554,15 @@ Ctrl+A f opens or focuses the Git panel. Letter keys do nothing inside the commi
 | `Enter · Shift+Enter · Esc` | In the find bar: next, previous, close |
 | `↑ · ↓` | Recall earlier prompts (from the first or last line of the input) |
 | `Tab · →` | Fill in the suggested prompt when the input is empty |
+| `PageUp · PageDown` | Scroll the conversation while the composer keeps focus |
+| `1…9` | Pick that option while the approval card has focus (Ctrl+A i moves there) |
 | `Esc · Ctrl+C` | Cancel the turn and put its prompt back in the input |
 
 ### Terminal
 
 | Key | Action |
 | --- | --- |
+| `Shift+PageUp · Shift+PageDown` | Scroll the terminal history |
 | `Ctrl+/` | Sends 0x1F, so <C-/> works in nvim and friends |
 | `Ctrl+C` | Copies when there is a selection, otherwise interrupts |
 | `Ctrl+A` | Arms the prefix; in a text field it stays select-all |

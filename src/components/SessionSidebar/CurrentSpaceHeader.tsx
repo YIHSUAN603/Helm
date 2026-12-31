@@ -43,8 +43,17 @@ export function CurrentSpaceHeader({ workspace, sessionCount, deletable, regionE
     if (workspace.folder) probeFolder(workspace.folder);
   }, [workspace.folder, probeFolder]);
 
+  // 從 Space 列以按鍵開始改名／刪除時，結束後焦點回到那一列；否則回到管理按鈕。
+  const spaceRow = useRef<HTMLElement | null>(null);
+  const rememberSpaceRow = (event: React.FocusEvent) => {
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    spaceRow.current = event.relatedTarget instanceof HTMLElement
+      ? event.relatedTarget.closest<HTMLElement>(".space-navigation-space")
+      : null;
+  };
   const restoreManageFocus = () => requestAnimationFrame(() => {
-    if (document.activeElement === document.body) manageTrigger.current?.focus();
+    if (document.activeElement !== document.body) return;
+    (spaceRow.current?.isConnected ? spaceRow.current : manageTrigger.current)?.focus();
   });
 
   const finishRename = (value?: string) => {
@@ -79,6 +88,7 @@ export function CurrentSpaceHeader({ workspace, sessionCount, deletable, regionE
             className="workspace-delete-confirmation"
             role="group"
             aria-labelledby={confirmationId}
+            onFocus={rememberSpaceRow}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               handleDismissKey(event, cancelDelete);
@@ -118,7 +128,10 @@ export function CurrentSpaceHeader({ workspace, sessionCount, deletable, regionE
                 aria-label={t("sidebar.renameSpace")}
                 defaultValue={workspace.name}
                 autoFocus
-                onFocus={(event) => event.currentTarget.select()}
+                onFocus={(event) => {
+                  rememberSpaceRow(event);
+                  event.currentTarget.select();
+                }}
                 onKeyDown={(event) => {
                   event.stopPropagation();
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return;

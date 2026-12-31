@@ -41,6 +41,8 @@ export function SidebarMenu({
   const localTriggerRef = useRef<HTMLButtonElement>(null);
   const trigger = triggerRef ?? localTriggerRef;
   const menuRef = useRef<HTMLDivElement>(null);
+  /** 開啟前的焦點：以快捷鍵從某一列開啟時，關閉後要回到那一列而不是觸發按鈕。 */
+  const openerRef = useRef<Element | null>(null);
   const [open, setOpen] = useState(false);
   const [sectionId, setSectionId] = useState<string>();
   const section = items.find((item) => item.id === sectionId);
@@ -51,7 +53,9 @@ export function SidebarMenu({
   }
 
   useLayoutEffect(() => {
-    if (open) menuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+    if (!open) return;
+    if (!rootRef.current?.contains(document.activeElement)) openerRef.current = document.activeElement;
+    menuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
   }, [open, sectionId]);
 
   useEffect(() => {
@@ -67,7 +71,10 @@ export function SidebarMenu({
 
   const dismiss = () => {
     close();
-    trigger.current?.focus();
+    const opener = openerRef.current;
+    openerRef.current = null;
+    const inSidebar = opener?.isConnected && opener.closest('[data-focus-region="sidebar"]');
+    (inSidebar ? opener as HTMLElement : trigger.current)?.focus();
   };
 
   return (

@@ -459,25 +459,55 @@ export function respondAllApprovals(approve: boolean): void {
   if (skipped.length > 0) activateSession(skipped[0].id);
 }
 
-/** Jump to the first waiting session (approval / question / plan) in a workspace. */
-/** Toolbar fleet chip: jump to the next session in the given state (sidebar
- * order, wraps around; repeated clicks cycle through all of them). */
-export function activateNextInFleetState(state: FleetState): void {
+/** Jump to the next session in the given state (sidebar order, wraps around).
+ * Returns false when no other session is in that state. */
+export function activateNextInFleetState(state: FleetState): boolean {
   const { sessions, activeId } = useSessionStore.getState();
   const stateOf = (id: string) => {
     const s = sessions.find((x) => x.id === id);
     return s ? fleetStateOfSession(s) : undefined;
   };
   const next = nextIdInState(sessionIdsInSidebarOrder(), stateOf, activeId, state);
-  if (next) activateSession(next);
+  if (!next || next === activeId) return false;
+  activateSession(next);
+  return true;
+}
+
+/** 需要使用者處理的狀態，依急迫程度排列（與側欄「待處理」篩選的分段一致）。 */
+const ATTENTION_STATES = ["waiting", "error", "done"] as const satisfies FleetState[];
+
+/** 是否有「目前終端以外」的待處理終端可跳。 */
+export function hasOtherAttention(): boolean {
+  const { sessions, activeId } = useSessionStore.getState();
+  return sessions.some((s) => {
+    const state = s.id === activeId ? undefined : fleetStateOfSession(s);
+    return state !== undefined && state !== "busy";
+  });
+}
+
+/** 跳到下一個待處理的終端（可跨 Space）：等待中 → 錯誤 → 完成但還沒看。 */
+export function activateNextAttention(): void {
+  ATTENTION_STATES.some(activateNextInFleetState);
+}
+
+/** 以鍵盤回應某個終端的審批；內容不完整時改為帶使用者到該終端。 */
+export function respondToSession(id: string, approve: boolean): void {
+  const session = useSessionStore.getState().sessions.find((s) => s.id === id);
+  if (session?.pendingApproval && !respondFromCommand(session, approve)) activateSession(id);
 }
 
 export function respondActiveApproval(approve: boolean): void {
-  const { sessions, activeId } = useSessionStore.getState();
+  const { activeId } = useSessionStore.getState();
+  if (activeId) respondToSession(activeId, approve);
+}
+
+/** 關閉目前的 pane：行程還在時先確認（按鍵由 App.tsx 處理），已結束的直接關。 */
+export function requestCloseActivePane(): void {
+  const { sessions, activeId, closeSession } = useSessionStore.getState();
   const active = sessions.find((s) => s.id === activeId);
-  if (active?.pendingApproval) {
-    if (!respondFromCommand(active, approve)) activateSession(active.id);
-  }
+  if (!active) return;
+  if (active.status === "exited") closeSession(active.id);
+  else useUiStore.getState().setCloseConfirmId(active.id);
 }
 
 /** The active session's group tree (the one the view renders); null when ungrouped. */

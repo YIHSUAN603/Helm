@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 import { useUiStore } from "../../store/ui";
 import { buildShortcutDocs } from "../../commands/shortcutDocs";
 import { focusActiveTerminal, handleDismissKey, trapTabKey } from "../../focus/focusUtils";
+import { hasNonShiftModifier } from "../../focus/listNav";
 import { useT } from "../../i18n";
 import "./ShortcutsHelp.css";
 
@@ -21,10 +22,12 @@ function ShortcutsDialog() {
   const t = useT();
   const setShortcutsOpen = useUiStore((s) => s.setShortcutsOpen);
   const cardRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const prevFocusRef = useRef<Element | null>(document.activeElement);
   const sections = buildShortcutDocs(IS_MAC);
 
-  useEffect(() => cardRef.current?.focus(), []);
+  // 聚焦捲動區，方向鍵、PageUp/PageDown、Home/End 才有原生捲動。
+  useEffect(() => bodyRef.current?.focus(), []);
 
   const close = () => {
     setShortcutsOpen(false);
@@ -36,6 +39,10 @@ function ShortcutsDialog() {
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (handleDismissKey(e, close)) return;
     if (e.key === "Tab" && cardRef.current) trapTabKey(e, cardRef.current);
+    const body = bodyRef.current;
+    if (!body || hasNonShiftModifier(e)) return;
+    const by = { j: 48, k: -48, g: -body.scrollHeight, G: body.scrollHeight }[e.key];
+    if (by !== undefined) body.scrollBy({ top: by });
   };
 
   return (
@@ -45,8 +52,8 @@ function ShortcutsDialog() {
         className="shortcuts-card"
         role="dialog"
         aria-modal="true"
+        data-toggle-command="help:shortcuts"
         aria-label={t("shortcut.title")}
-        tabIndex={-1}
         ref={cardRef}
         onKeyDown={onKeyDown}
       >
@@ -59,7 +66,7 @@ function ShortcutsDialog() {
             </button>
           </span>
         </div>
-        <div className="shortcuts-body">
+        <div className="shortcuts-body" ref={bodyRef} tabIndex={0}>
           {sections.map((section) => (
             <section key={section.titleKey} className="shortcuts-section">
               <h3>{t(section.titleKey)}</h3>

@@ -7,6 +7,7 @@ import { usePrefixStore } from "../../store/prefix";
 import { useUiStore } from "../../store/ui";
 import { DIGITS_LABEL, prefixKeyLabel, whichKeyHints } from "../../commands/prefix";
 import { listCommands } from "../../commands/registry";
+import { modalAllows } from "../../focus/focusUtils";
 import { useT } from "../../i18n";
 import "./WhichKey.css";
 
@@ -40,7 +41,7 @@ function WhichKeyPanel() {
         // The collapsed Digit1..9 row points at switch-1; give it its own title.
         title:
           hint.keyLabel === DIGITS_LABEL ? t("whichKey.switchDigits") : cmd.title,
-        enabled: cmd.enabled?.() !== false,
+        enabled: modalAllows(cmd.id) && cmd.enabled?.() !== false,
       };
       const cat = cmd.category ?? "";
       const list = grouped.get(cat);

@@ -4,7 +4,7 @@
   left: 50%;
   transform: translateX(-50%);
   z-index: 100;
-  max-width: min(880px, 94vw);
+  width: min(880px, 94vw);
   max-height: calc(100vh - 32px);
   box-sizing: border-box;
   display: flex;
@@ -19,19 +19,18 @@
 }
 
 .whichkey-groups {
-  /* 2026/07/10：矮視窗時讓快捷鍵清單捲動，底部提示列保持可見。 */
+  /* 矮視窗時底部提示列保持可見。 */
   flex: 0 1 auto;
   min-height: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 24px;
+  /* 多欄排列：覆蓋層不接收指標也沒有焦點，捲不動，所以要讓所有鍵一次看得到。 */
+  columns: 250px;
+  column-gap: 24px;
   padding: 10px 14px;
   overflow-y: auto;
 }
 
 .whichkey-group {
-  flex: 0 0 auto;
-  min-width: 150px;
+  margin-bottom: 6px;
 }
 
 .whichkey-cat {

@@ -23,6 +23,7 @@ sys.path.insert(0, str(HERE))
 from harness import dev_server  # noqa: E402
 
 SUITES = (
+    "test_keyboard",
     "test_sidebar_drag",
     "test_ctl",
     "test_ctl_dev",

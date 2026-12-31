@@ -247,6 +247,7 @@ function ReviewCard({ target }: { target: ReviewTarget }) {
         ref={cardRef}
         role="dialog"
         aria-modal="true"
+        data-toggle-command="view:review-changes"
         aria-label={t("review.title")}
         data-focus-region="review"
         tabIndex={-1}
