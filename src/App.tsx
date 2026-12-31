@@ -66,7 +66,7 @@ import {
   startSessionPersistence,
 } from "./store/sessionSnapshot";
 import { flushScrollback, startScrollbackPersistence } from "./components/Terminal/scrollback";
-import { focusActiveTerminal } from "./focus/focusUtils";
+import { focusActiveTerminal, modalAllows, openModal, recoverLostFocus } from "./focus/focusUtils";
 import { loadJournalEntries } from "./store/eventJournal";
 import { useNotificationsStore } from "./store/notifications";
 import { consumePromptSelection } from "./store/promptNotifications";
@@ -83,7 +83,7 @@ import { isTextEntryElement } from "./commands/keyTarget";
 import { AcpView } from "./components/AcpView/AcpView";
 import { AcpDrawer } from "./components/AcpDrawer/AcpDrawer";
 import { chooseAcpPermission } from "./acp/runtime";
-import { isPrefixKey, LAZYGIT_COMMAND_ID, resolvePrefixInput } from "./commands/prefix";
+import { isModifierKey, isPrefixKey, LAZYGIT_COMMAND_ID, resolvePrefixInput } from "./commands/prefix";
 import { usePrefixStore } from "./store/prefix";
 import { WhichKey } from "./components/WhichKey/WhichKey";
 import { runCommand } from "./commands/registry";
@@ -849,6 +849,11 @@ function App() {
     dropStateRef.current = { candidates: visibleRects, activeId };
   }, [visibleRects, activeId]);
 
+  // 目前 Space 的最後一個終端關閉後，沒有 pane 會接手焦點：交給「開啟第一個終端」。
+  useEffect(() => {
+    if (activeId === null) recoverLostFocus();
+  }, [activeId]);
+
   // OS 檔案拖放 → 把加好引號的絕對路徑當成鍵盤輸入寫進落點 pane 的 PTY。
   // 這正是 Windows Terminal 的行為，也是 CLI agent（Claude Code 等）讀圖片的
   // 途徑：它們收到的只是一串路徑，自己去開檔。
@@ -899,6 +904,20 @@ function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return; // IME 組字中不介入
       const { armed, arm, disarm } = usePrefixStore.getState();
+      // 等待確認關閉 pane：Enter／Space 確認，其他鍵取消並吞掉（與側欄的確認同一規則）。
+      const { closeConfirmId, setCloseConfirmId } = useUiStore.getState();
+      // 等待期間換了終端（例如 helm-ctl focus）就作廢：不可關掉使用者看不到的 pane。
+      if (closeConfirmId !== null && useSessionStore.getState().activeId !== closeConfirmId) {
+        setCloseConfirmId(null);
+      } else if (closeConfirmId !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        // 按住不放的 x／Enter 不算回答。
+        if (e.repeat || isModifierKey(e.key)) return;
+        setCloseConfirmId(null);
+        if (e.key === "Enter" || e.key === " ") useSessionStore.getState().closeSession(closeConfirmId);
+        return;
+      }
       // 文字輸入框裡 Ctrl+A 是全選：不武裝前綴，放行給瀏覽器（capture phase
       // 先跑，輸入框自己的 stopPropagation 救不了）。只擋 arm——武裝後的第二鍵
       // 與 KEYMAP 的直接綁定都不是文字編輯鍵，照舊生效。
@@ -919,7 +938,9 @@ function App() {
           arm();
         } else if (action.type === "run") {
           disarm();
-          if (action.commandId !== LAZYGIT_COMMAND_ID || !e.repeat) runCommand(action.commandId);
+          if (modalAllows(action.commandId) && (action.commandId !== LAZYGIT_COMMAND_ID || !e.repeat)) {
+            runCommand(action.commandId);
+          }
         } else if (action.type === "cancel") {
           disarm();
         }
@@ -930,14 +951,24 @@ function App() {
       if (!id) return;
       e.preventDefault();
       e.stopPropagation();
-      if (!e.repeat) runCommand(id);
+      if (!e.repeat && modalAllows(id)) runCommand(id);
+    };
+    // 任何區域（終端機與文字框以外）按 ? 都開快捷鍵說明；元件自己處理過的不算。
+    const onHelp = (e: KeyboardEvent) => {
+      if (e.key !== "?" || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!(e.target instanceof Element) || e.target.closest(".xterm, select, [data-agent-input]")) return;
+      if (isTextEntryElement(e.target) || openModal()) return;
+      e.preventDefault();
+      runCommand("help:shortcuts");
     };
     // 切走視窗（Cmd+Tab、點選單列）時解除武裝，避免回來時吃掉第一個按鍵。
     const onBlur = () => usePrefixStore.getState().disarm();
     window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onHelp);
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keydown", onHelp);
       window.removeEventListener("blur", onBlur);
     };
   }, []);

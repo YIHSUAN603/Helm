@@ -14,6 +14,7 @@ export const LAZYGIT_COMMAND_ID = "git:open-lazygit";
 export const REVIEW_COMMAND_ID = "view:review-changes";
 // ACP 窗格的終端機抽屜（實作在 commands/acpDrawer.ts）。
 export const ACP_DRAWER_COMMAND_ID = "view:toggle-acp-drawer";
+export const COPY_MODE_COMMAND_ID = "terminal:copy-mode";
 export const ACP_TIMELINE_COMMAND_ID = "acp:timeline";
 
 export interface PrefixBinding {
@@ -45,6 +46,8 @@ export const PREFIX_TABLE: PrefixBinding[] = [
   { key: "c", commandId: "session:new" },
   { key: "n", commandId: "session:next" },
   { key: "p", commandId: "session:prev" },
+  // u = unattended：跳到下一個待處理的終端（可跨 Space）。
+  { key: "u", commandId: "session:next-attention" },
   { key: "r", commandId: "session:rename-active" },
   // Capital R: resume the agent conversation (lowercase r is rename).
   { key: "R", commandId: "agent:resume" },
@@ -75,6 +78,10 @@ export const PREFIX_TABLE: PrefixBinding[] = [
   { key: "Tab", shift: true, commandId: "focus:cycle-region-back" },
   { key: "i", commandId: "focus:terminal" },
   { key: "/", commandId: "terminal:search" },
+  // tmux 的 copy-mode 鍵；ACP 窗格則聚焦對話紀錄。
+  { key: "[", commandId: COPY_MODE_COMMAND_ID },
+  // tmux 的 command-prompt 鍵。
+  { key: ":", commandId: "palette:open" },
   { key: "?", commandId: "help:shortcuts" },
   // screen-style literal passthrough: C-a a / C-a C-a → 0x01 to the PTY.
   { key: "a", commandId: "terminal:send-prefix" },
@@ -96,6 +103,11 @@ export type PrefixAction =
   | { type: "pass" };
 
 const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta"]);
+
+/** 單獨按下修飾鍵（使用者正要按組合鍵）。 */
+export function isModifierKey(key: string): boolean {
+  return MODIFIER_KEYS.has(key);
+}
 
 function bindingMatches(b: PrefixBinding, e: KeyEventLike): boolean {
   if ((b.ctrl ?? false) !== e.ctrlKey) return false;
@@ -123,7 +135,7 @@ export function resolvePrefixInput(
 ): PrefixAction {
   if (!armed) return isPrefixKey(e) ? { type: "arm" } : { type: "pass" };
   // A lone modifier keydown (user is composing Ctrl+arrow etc.) keeps waiting.
-  if (MODIFIER_KEYS.has(e.key)) return { type: "ignore" };
+  if (isModifierKey(e.key)) return { type: "ignore" };
   if (e.key !== "Escape" && !e.metaKey && !e.altKey) {
     for (const b of PREFIX_TABLE) {
       if (onlyCommandId && b.commandId !== onlyCommandId) continue;

@@ -10,11 +10,15 @@ import {
   type KeyboardEvent,
   type Ref,
 } from "react";
+import { newEmptyWorkspace, newSession } from "../../commands/actions";
+import { chooseWorkspaceFolder } from "../../commands/workspaceFolder";
+import { focusActiveTerminal } from "../../focus/focusUtils";
 import { useT } from "../../i18n";
 import { useSettingsStore } from "../../store/settings";
 import { neighborWorkspaceId } from "../../store/sidebarOrder";
 import type { SidebarSession } from "../../store/sidebarProjection";
 import type { WorkspaceGroup } from "../../store/workspaceGroups";
+import { useUiStore } from "../../store/ui";
 import { useWorkspaceStore } from "../../store/workspaces";
 import { useSidebarDragContext, type ActiveDrag } from "./dragContext";
 import { blockInsertIndex } from "./dropPosition";
@@ -140,8 +144,44 @@ export function SpaceNavigation({
   const onSpaceKeyDown = (event: KeyboardEvent<HTMLButtonElement>, id: string) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const action = resolveSidebarShortcut(event);
-    if (action !== "move-up" && action !== "move-down") return;
-    event.preventDefault();
+    const ui = useUiStore.getState();
+    // 改名、刪除與選單都在標題列進行，標題列只顯示選取中的 Space，所以先選取這一列。
+    switch (action) {
+      case "rename":
+        event.preventDefault();
+        onSelect(id);
+        ui.setRenamingWorkspaceId(id);
+        return;
+      case "request-delete":
+        event.preventDefault();
+        if (groups.length < 2) return;
+        onSelect(id);
+        ui.setSidebarPendingAction({ kind: "delete-workspace", id });
+        return;
+      case "new-session":
+        event.preventDefault();
+        newSession(undefined, id);
+        requestAnimationFrame(focusActiveTerminal);
+        return;
+      case "new-workspace":
+        event.preventDefault();
+        ui.setRenamingWorkspaceId(newEmptyWorkspace());
+        return;
+      case "choose-folder":
+        event.preventDefault();
+        void chooseWorkspaceFolder(id);
+        return;
+      case "manage-space":
+        // 選單由 SessionSidebar 開啟（事件會繼續冒泡）。
+        onSelect(id);
+        return;
+      case "move-up":
+      case "move-down":
+        event.preventDefault();
+        break;
+      default:
+        return;
+    }
     const delta = action === "move-up" ? -1 : 1;
     // 到頭尾時沒有鄰居，什麼都不做（夾住，不繞回）。
     const target = neighborWorkspaceId(useWorkspaceStore.getState().workspaces, id, delta);

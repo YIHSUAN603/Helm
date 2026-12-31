@@ -1,7 +1,7 @@
 // Single source for the shortcut reference: the in-app help dialog and the
 // README section are both generated from here, so neither can drift from the
 // tables that actually resolve keys (PREFIX_TABLE, KEYMAP, SIDEBAR_TABLE,
-// GIT_PANEL_TABLE, GIT_DIFF_TABLE, REVIEW_TABLE).
+// GIT_PANEL_TABLE, GIT_DIFF_TABLE, REVIEW_TABLE, APPROVAL_TABLE, COPY_TABLE).
 // Pure module (no stores / DOM), so scripts and node tests can call it.
 //
 // Rows carry i18n keys rather than resolved text. For prefix/direct rows the
@@ -10,10 +10,13 @@
 import { SIDEBAR_TABLE } from "../components/SessionSidebar/sidebarKeymap.ts";
 import { GIT_DIFF_TABLE, GIT_PANEL_TABLE } from "../components/ChangedFilesPanel/gitPanelKeymap.ts";
 import { REVIEW_TABLE } from "../components/ReviewViewer/reviewKeymap.ts";
+import { APPROVAL_TABLE } from "../components/ApprovalPanel/approvalKeymap.ts";
+import { COPY_TABLE } from "../components/Terminal/copyMode.ts";
 import { KEYMAP, shortcutLabel } from "./keymap.ts";
 import {
   ACP_DRAWER_COMMAND_ID,
   ACP_TIMELINE_COMMAND_ID,
+  COPY_MODE_COMMAND_ID,
   DIGITS_LABEL,
   LAZYGIT_COMMAND_ID,
   REVIEW_COMMAND_ID,
@@ -59,6 +62,8 @@ const COMMAND_TITLE_KEYS: Record<string, string> = {
   "session:new": "command.newSession",
   "session:next": "command.nextSession",
   "session:prev": "command.prevSession",
+  "session:next-attention": "command.nextAttention",
+  [COPY_MODE_COMMAND_ID]: "command.copyMode",
   "session:rename-active": "command.renameSession",
   "agent:resume": "command.resumeAgent",
   [ACP_TIMELINE_COMMAND_ID]: "command.acpTimeline",
@@ -189,6 +194,26 @@ function reviewSection(): ShortcutSection {
   return { titleKey: "shortcut.section.review", rows };
 }
 
+/** 審批面板：清單移動、按鍵表，加上 Enter（前往終端）。 */
+function approvalSection(): ShortcutSection {
+  const rows: ShortcutRow[] = [
+    { keys: "j · k · ↑ · ↓", titleKey: "shortcut.panels.navigate" },
+    ...APPROVAL_TABLE.map((b) => ({ keys: keyList(b.keys), titleKey: b.titleKey })),
+    { keys: "Enter", titleKey: "shortcut.approval.open" },
+    { keys: "Esc", titleKey: "shortcut.sidebar.focusTerminal" },
+  ];
+  return { titleKey: "shortcut.section.approval", noteKey: "shortcut.approvalNote", rows };
+}
+
+/** 終端機複製模式。 */
+function copyModeSection(): ShortcutSection {
+  const rows = COPY_TABLE.map((b) => ({
+    keys: b.ctrl ? b.keys.map((k) => `Ctrl+${k}`).join(" · ") : keyList(b.keys),
+    titleKey: b.titleKey,
+  }));
+  return { titleKey: "shortcut.section.copyMode", noteKey: "shortcut.copyModeNote", rows };
+}
+
 // 其餘區段描述各元件自己的按鍵處理，沒有鍵表可讀，
 // 只能手寫維護，但至少集中在這裡。
 const PANEL_ROWS: ShortcutRow[] = [
@@ -198,6 +223,9 @@ const PANEL_ROWS: ShortcutRow[] = [
   { keys: "j · k · ↑ · ↓ · g · G", titleKey: "shortcut.panels.navigate" },
   { keys: "Tab · ← → ↑ ↓ · Enter", titleKey: "shortcut.panels.resizer" },
   { keys: "ContextMenu · Shift+F10", titleKey: "shortcut.panels.launcherMenu" },
+  { keys: "h · l · ← · →", titleKey: "shortcut.panels.toolbar" },
+  { keys: "a", titleKey: "shortcut.panels.markAllRead" },
+  { keys: "?", titleKey: "shortcut.panels.help" },
   { keys: "Enter · Esc", titleKey: "shortcut.panels.confirm" },
 ];
 
@@ -214,10 +242,13 @@ const ACP_ROWS: ShortcutRow[] = [
   { keys: "Enter · Shift+Enter · Esc", titleKey: "shortcut.acp.searchStep" },
   { keys: "↑ · ↓", titleKey: "shortcut.acp.history" },
   { keys: "Tab · →", titleKey: "shortcut.acp.suggestion" },
+  { keys: "PageUp · PageDown", titleKey: "shortcut.acp.scroll" },
+  { keys: "1…9", titleKey: "shortcut.acp.permission" },
   { keys: "Esc · Ctrl+C", titleKey: "shortcut.acp.cancel" },
 ];
 
 const TERMINAL_ROWS: ShortcutRow[] = [
+  { keys: "Shift+PageUp · Shift+PageDown", titleKey: "shortcut.terminal.scroll" },
   { keys: "Ctrl+/", titleKey: "shortcut.terminal.ctrlSlash" },
   { keys: "Ctrl+C", titleKey: "shortcut.terminal.copySelection" },
   { keys: "Ctrl+A", titleKey: "shortcut.terminal.selectAll" },
@@ -228,6 +259,8 @@ export function buildShortcutDocs(isMac: boolean): ShortcutSection[] {
     prefixSection(isMac),
     directSection(isMac),
     sidebarSection(),
+    approvalSection(),
+    copyModeSection(),
     gitPanelSection(),
     diffSection(),
     reviewSection(),

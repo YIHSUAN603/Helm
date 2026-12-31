@@ -4,14 +4,15 @@
 // Space 的封存項目會打破這個範圍，而且「接續」會把使用者帶到另一個 Space。
 // 所屬 Space 已刪除的項目歸到預設 Space（archivedInWorkspace），接續也落在那裡。
 //
-// 列刻意不用 .session-item：它們不是 session（沒有 PTY、不能拖曳、不參與 j/k
-// 導覽與排序），用 Tab 走到按鈕即可操作。
+// 列刻意不用 .session-item：它們不是 session（沒有 PTY、不能拖曳與排序）。j/k 會走到
+// 各項的「接續」按鈕，x 刪除（見 SessionSidebar 的 onKeyDown）。
 import { useMemo, useState } from "react";
 import { useSessionStore } from "../../store/sessions";
 import { useWorkspaceStore } from "../../store/workspaces";
 import { archivedInWorkspace } from "../../store/sessionListSections";
 import { DEFAULT_WORKSPACE_ID } from "../../store/workspaceGroups";
 import { deleteArchivedSession, unarchiveSession } from "../../commands/actions";
+import { focusRegion } from "../../focus/focusUtils";
 import { useT } from "../../i18n";
 
 export function ArchivedSection({ workspaceId }: { workspaceId: string }) {
@@ -25,6 +26,18 @@ export function ArchivedSection({ workspaceId }: { workspaceId: string }) {
     [archived, workspaceId, workspaces],
   );
   if (items.length === 0) return null;
+
+  // 確認列消失後把焦點接到同一項（已刪除時接到區段標題，區段也沒了就回側欄入口）。
+  const refocus = (row: HTMLElement | null) => {
+    const section = row?.closest<HTMLElement>(".archived-section");
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      const target = row?.isConnected ? row.querySelector<HTMLElement>(".archived-resume")
+        : section?.isConnected ? section.querySelector<HTMLElement>(".archived-toggle") : null;
+      if (target) target.focus();
+      else focusRegion("sidebar");
+    });
+  };
 
   return (
     <section className="archived-section" aria-label={t("sidebar.archived")}>
@@ -52,12 +65,15 @@ export function ArchivedSection({ workspaceId }: { workspaceId: string }) {
                   <>
                     <span className="sidebar-inline-confirm">{t("sidebar.confirmDeleteArchived")}</span>
                     <button
+                      // 沒有 key 時 React 會重用「刪除」按鈕，autoFocus 就不會作用。
+                      key="confirm"
                       type="button"
                       className="icon-btn confirm-yes"
                       title={t("sidebar.confirmYes")}
                       aria-label={t("sidebar.confirmYes")}
                       autoFocus
-                      onClick={() => {
+                      onClick={(e) => {
+                        refocus(e.currentTarget.closest("li"));
                         setConfirmingId(null);
                         deleteArchivedSession(item.id);
                       }}
@@ -65,6 +81,7 @@ export function ArchivedSection({ workspaceId }: { workspaceId: string }) {
                         if (e.key !== "Escape") return;
                         e.preventDefault();
                         e.stopPropagation();
+                        refocus(e.currentTarget.closest("li"));
                         setConfirmingId(null);
                       }}
                     >
@@ -75,7 +92,10 @@ export function ArchivedSection({ workspaceId }: { workspaceId: string }) {
                       className="icon-btn confirm-no"
                       title={t("sidebar.confirmNo")}
                       aria-label={t("sidebar.confirmNo")}
-                      onClick={() => setConfirmingId(null)}
+                      onClick={(e) => {
+                        refocus(e.currentTarget.closest("li"));
+                        setConfirmingId(null);
+                      }}
                     >
                       ✕
                     </button>

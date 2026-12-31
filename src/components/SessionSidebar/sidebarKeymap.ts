@@ -16,6 +16,8 @@ export type SidebarShortcut =
   | "move-up"
   | "move-down"
   | "toggle-pin"
+  | "manage-space"
+  | "cycle-filter"
   | "archive";
 
 export interface SidebarBinding {
@@ -62,6 +64,8 @@ export const SIDEBAR_TABLE: SidebarBinding[] = [
   { keys: ["c"], action: "new-session", titleKey: "shortcut.sidebar.newSession" },
   { keys: ["w"], action: "new-workspace", titleKey: "shortcut.sidebar.newWorkspace" },
   { keys: ["f"], action: "choose-folder", titleKey: "shortcut.sidebar.chooseFolder" },
+  { keys: ["m"], action: "manage-space", titleKey: "shortcut.sidebar.manageSpace" },
+  { keys: ["v"], action: "cycle-filter", titleKey: "shortcut.sidebar.cycleFilter" },
   { keys: ["p"], action: "toggle-pin", titleKey: "shortcut.sidebar.togglePin" },
   { keys: ["e"], action: "archive", titleKey: "shortcut.sidebar.archive" },
   {

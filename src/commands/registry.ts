@@ -14,13 +14,14 @@ import { isUnlocked } from "../companion/progress";
 import { collectSessionIds } from "../store/layoutTree";
 import { pendingApprovalsInWorkspace } from "../store/workspaceGroups";
 import { listLaunchers } from "../agents/registry";
-import { cycleFocusRegion, focusActiveTerminal, focusRegion } from "../focus/focusUtils";
+import { cycleFocusRegion, focusActiveTerminal, focusRegion, recoverLostFocus } from "../focus/focusUtils";
 import { dispatchGitPanelCommand, type GitPanelCommand } from "../components/ChangedFilesPanel/gitPanelBus";
 import { useLanguageStore } from "../store/language";
 import { t } from "../i18n";
 import {
   ACP_DRAWER_COMMAND_ID,
   ACP_TIMELINE_COMMAND_ID,
+  COPY_MODE_COMMAND_ID,
   LAZYGIT_COMMAND_ID,
   REVIEW_COMMAND_ID,
 } from "./prefix";
@@ -33,14 +34,17 @@ import { openTrafficViewer } from "../acp/traffic";
 import { toggleWorktreeLazyGit } from "./workspaceFolder";
 import { toggleReview } from "./review";
 import {
+  activateNextAttention,
   activateSession,
   canResumeActiveAgent,
   cycleSession,
   focusPane,
   focusSidebar,
+  hasOtherAttention,
   newSession,
   newWorkspace,
   renameActiveSession,
+  requestCloseActivePane,
   resizeActivePane,
   respondActiveApproval,
   respondAllApprovals,
@@ -116,6 +120,19 @@ function toggleFilesPanel(): void {
     return;
   }
   ui.setFilesOpen(false);
+  focusActiveTerminal();
+}
+
+/** Ctrl+A h，與 Ctrl+A f 相同的三段：展開並聚焦 → 聚焦 → 收合並回終端機。 */
+function toggleApprovalPanel(): void {
+  const ui = useUiStore.getState();
+  const inPanel = Boolean(document.activeElement?.closest('[data-focus-region="approvals"]'));
+  if (ui.approvalCollapsed || !inPanel) {
+    if (ui.approvalCollapsed) ui.toggleApprovalCollapsed();
+    requestAnimationFrame(() => focusRegion("approvals"));
+    return;
+  }
+  ui.toggleApprovalCollapsed();
   focusActiveTerminal();
 }
 
@@ -223,10 +240,7 @@ function staticCommands(): Command[] {
       category: t("category.layout"),
       keywords: "close pane",
       enabled: hasActive,
-      run: () => {
-        const store = useSessionStore.getState();
-        if (store.activeId) store.closeSession(store.activeId);
-      },
+      run: requestCloseActivePane,
     },
     {
       id: "layout:focus-next-pane",
@@ -282,6 +296,14 @@ function staticCommands(): Command[] {
       keywords: "previous session",
       enabled: () => useSessionStore.getState().sessions.length >= 2,
       run: () => cycleSession(-1),
+    },
+    {
+      id: "session:next-attention",
+      title: t("command.nextAttention"),
+      category: t("category.session"),
+      keywords: "attention waiting approval question error done jump 待處理 等待 審批 跳轉",
+      enabled: hasOtherAttention,
+      run: activateNextAttention,
     },
     {
       id: ACP_TIMELINE_COMMAND_ID,
@@ -417,8 +439,9 @@ function staticCommands(): Command[] {
       id: "view:toggle-approval",
       title: t("command.toggleApproval"),
       category: t("category.view"),
-      keywords: "approval pending panel collapse hide",
-      run: () => useUiStore.getState().toggleApprovalCollapsed(),
+      keywords: "approval pending panel focus collapse hide",
+      enabled: anyApproval,
+      run: toggleApprovalPanel,
     },
     {
       id: "view:toggle-sidebar",
@@ -471,6 +494,20 @@ function staticCommands(): Command[] {
         useUiStore.getState().setSearchSessionId(activeId);
         // ACP 搜尋列已開啟時把焦點帶回去（終端機的搜尋列沒有這個元素）。
         focusAcpSearch(document.querySelector('.pane[data-active="true"]'));
+      },
+    },
+    {
+      id: COPY_MODE_COMMAND_ID,
+      title: t("command.copyMode"),
+      category: t("category.view"),
+      keywords: "copy mode select text scrollback keyboard link transcript 複製 選取 捲動 連結",
+      enabled: hasActive,
+      run: () => {
+        const { activeId } = useSessionStore.getState();
+        if (activeAcpId()) {
+          // ACP 沒有終端機格線：改為聚焦對話紀錄（j/k 捲動、Tab 走到複製等按鈕）。
+          document.querySelector<HTMLElement>('.pane[data-active="true"] .acp-transcript')?.focus();
+        } else useUiStore.getState().setCopyModeSessionId(activeId);
       },
     },
     {
@@ -633,4 +670,6 @@ export function runCommand(id: string): void {
     dynamicCommands().find((c) => c.id === id);
   if (!cmd || cmd.enabled?.() === false) return;
   cmd.run();
+  // 指令可能讓焦點所在的元素消失（收合側欄、以同一個快捷鍵關閉對話框）。
+  recoverLostFocus();
 }

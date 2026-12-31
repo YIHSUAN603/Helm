@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { handleDismissKey } from "../../focus/focusUtils";
+import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 
 export function ToolbarDisclosure({
   className,
@@ -36,10 +37,14 @@ export function ToolbarDisclosure({
         if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) close();
       }}
       onKeyDown={(e) => {
-        if (open) handleDismissKey(e, () => {
+        if (!open) return;
+        if (handleDismissKey(e, () => {
           close();
           buttonRef.current?.focus();
-        });
+        })) return;
+        if (!hasNonShiftModifier(e) && handleListKey(e.key, rootRef.current, ".tb-disclosure-content button")) {
+          e.preventDefault();
+        }
       }}
     >
       <button

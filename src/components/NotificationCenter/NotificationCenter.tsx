@@ -51,10 +51,14 @@ function NotificationCenterContent() {
   usePopoverDismiss(panelRef, "notifications", onClose);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    handleDismissKey(e, () => {
+    if (handleDismissKey(e, () => {
       onClose();
       focusActiveTerminal();
-    });
+    })) return;
+    if (e.key === "a" && !hasNonShiftModifier(e)) {
+      e.preventDefault();
+      markAllRead();
+    }
   };
 
   const onItemClick = (n: AppNotification) => {

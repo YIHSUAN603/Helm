@@ -12,11 +12,12 @@ import {
 import { useLayoutStore } from "../../store/layout";
 import { findTreeBySession } from "../../store/layoutTree";
 import { useUiStore } from "../../store/ui";
-import { focusActiveTerminal, focusRegion } from "../../focus/focusUtils";
+import { focusActiveTerminal, focusRegion, openSpaceMenu } from "../../focus/focusUtils";
 import { handleListKey, hasNonShiftModifier, listNavigationKey } from "../../focus/listNav";
 import { activateSession, newEmptyWorkspace, openFolderSession, removeWorkspace } from "../../commands/actions";
 import { pickFolder } from "../../ipc/dialog";
 import { runCommand } from "../../commands/registry";
+import { resolveSidebarShortcut } from "./sidebarKeymap";
 import { AttentionList } from "./AttentionList";
 import { WorkspaceGroup } from "./WorkspaceGroup";
 import { CurrentSpaceHeader } from "./CurrentSpaceHeader";
@@ -34,6 +35,7 @@ import "./SessionSidebar.css";
 
 const SPACE_ROW_SELECTOR = ".space-navigation-button";
 const SESSION_ROW_SELECTOR = ".session-list .session-item";
+const ARCHIVED_SELECTOR = ".archived-toggle, .archived-resume";
 const EMPTY_SPACE_SELECTOR = ".workspace-head .sidebar-session-create";
 
 // The provider has to wrap the aside (every row below reads the drag context),
@@ -62,7 +64,6 @@ function SessionSidebarBody() {
   const setRenamingId = useUiStore((s) => s.setRenamingWorkspaceId);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
-  const setSidebarHidden = useUiStore((s) => s.setSidebarHidden);
   const shortcutsOpen = useUiStore((s) => s.shortcutsOpen);
   const sidebarWidth = useSettingsStore((s) => s.sidebarWidth);
   const filter = useSettingsStore((s) => s.sessionFilter);
@@ -124,13 +125,37 @@ function SessionSidebarBody() {
       focusActiveTerminal();
       return;
     }
-    if (!inSpaces && !inSessions) return;
+    const inArchived = event.target.matches(ARCHIVED_SELECTOR);
+    const action = resolveSidebarShortcut(event);
+    if (action === "cycle-filter" &&
+        (inSpaces || inSessions || inArchived || event.target.matches(".sidebar-filter-empty, .sidebar-filter-option"))) {
+      event.preventDefault();
+      setFilter(SESSION_FILTERS[(SESSION_FILTERS.indexOf(filter) + 1) % SESSION_FILTERS.length]);
+      // 篩選可能讓焦點所在的列消失。
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) focusRegion("sidebar");
+      });
+      return;
+    }
+    // 標題列與篩選的按鈕不是列，但 j/k、m 與 Esc 在那裡也要有反應，焦點才不會卡住。
+    const onButton = event.target.matches("button:not([role=menuitem])");
+    if (!inSpaces && !inSessions && !inArchived && !onButton) return;
+    if (action === "manage-space") {
+      event.preventDefault();
+      openSpaceMenu();
+      return;
+    }
+    if (inArchived && action === "request-delete") {
+      event.preventDefault();
+      event.target.closest("li")?.querySelector<HTMLElement>(".archived-delete")?.click();
+      return;
+    }
 
     const key = listNavigationKey(event.key);
     if (key) {
       const selector = key === "Home" || key === "End"
-        ? (inSpaces ? SPACE_ROW_SELECTOR : sessionSelector)
-        : `${SPACE_ROW_SELECTOR}, ${sessionSelector}`;
+        ? (inSpaces ? SPACE_ROW_SELECTOR : inArchived ? ARCHIVED_SELECTOR : sessionSelector)
+        : `${SPACE_ROW_SELECTOR}, ${sessionSelector}, ${ARCHIVED_SELECTOR}`;
       if (handleListKey(key, sidebar, selector)) event.preventDefault();
     } else if (inSpaces && (event.key === "ArrowRight" || event.key === "l")) {
       const entry = sidebar.querySelector<HTMLElement>(`${sessionSelector}[tabindex="0"]`)
@@ -173,7 +198,7 @@ function SessionSidebarBody() {
               className="icon-btn"
               aria-label={t("sidebar.hide")}
               title={t("sidebar.hide")}
-              onClick={() => setSidebarHidden(true)}
+              onClick={() => runCommand("view:toggle-sidebar")}
             >
               «
             </button>

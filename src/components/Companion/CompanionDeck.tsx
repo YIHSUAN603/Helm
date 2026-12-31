@@ -16,6 +16,8 @@ import {
 import { lastUserInputAt } from "../../store/companionWatch";
 import { useUiStore } from "../../store/ui";
 import { activateNextInFleetState } from "../../commands/actions";
+import { focusActiveTerminal } from "../../focus/focusUtils";
+import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 import {
   WAIT_NUDGE_MS,
   WAIT_SETTLE_MS,
@@ -456,7 +458,10 @@ function Deck() {
         <div
           ref={petRef}
           className="companion-pet"
-          role="img"
+          role="button"
+          aria-haspopup="menu"
+          // 不進 Tab 順序，也不當工具列的進入點；以 h/l 走到牠。
+          tabIndex={-1}
           aria-label={t("companion.ariaLabel", { name: petName })}
           title={petName}
           onPointerEnter={() => (hovered.current = true)}
@@ -470,6 +475,13 @@ function Deck() {
           onPointerCancel={onPointerUp}
           onClick={onClick}
           onDoubleClick={openLogbook}
+          onKeyDown={(e) => {
+            // 鍵盤只有一個動作：開選單（選單鍵與 Shift+F10 會走下面的 onContextMenu）。
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            const rect = e.currentTarget.getBoundingClientRect();
+            setMenu({ x: rect.left, y: rect.bottom });
+          }}
           onContextMenu={(e) => {
             e.preventDefault();
             setMenu({ x: e.clientX, y: e.clientY });
@@ -556,14 +568,31 @@ function CompanionMenu({
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
 
-  // 點外面、失焦、Esc 都關掉。Esc 不 preventDefault：選單是滑鼠開的，鍵盤事件
-  // 照常流向原本的目標（通常是 terminal）。
+  // 開啟時聚焦第一項，關閉時還給開啟前的元素（寵物或終端機）。
+  useEffect(() => {
+    const opener = document.activeElement;
+    const menu = ref.current;
+    menu?.querySelector("button")?.focus();
+    return () => {
+      const active = document.activeElement;
+      if (active !== document.body && !menu?.contains(active)) return;
+      if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) opener.focus();
+      else focusActiveTerminal();
+    };
+  }, []);
+
+  // 點外面、失焦、Esc 都關掉。
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" || e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      } else if (!hasNonShiftModifier(e) && ref.current?.contains(document.activeElement) &&
+          handleListKey(e.key, ref.current, "button")) e.preventDefault();
     };
     window.addEventListener("pointerdown", onDown, true);
     window.addEventListener("keydown", onKey, true);

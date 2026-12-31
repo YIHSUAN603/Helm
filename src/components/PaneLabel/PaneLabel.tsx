@@ -11,6 +11,7 @@ import { useLayoutStore } from "../../store/layout";
 import { useAcpAutoApprove } from "../../store/acpAutoApprove";
 import { findTreeBySession } from "../../store/layoutTree";
 import { listLaunchers } from "../../agents/registry";
+import { CloseConfirm } from "./CloseConfirm";
 import { ResumeButton } from "./ResumeButton";
 import { handleListKey, hasNonShiftModifier } from "../../focus/listNav";
 import { handleDismissKey } from "../../focus/focusUtils";
@@ -37,6 +38,7 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
   // 自動核准開著時標題列要一直看得到警示（只讀記憶體旗標，不影響其他 pane）。
   const autoApprove = useAcpAutoApprove((s) => !!s.ids[session.id]);
   const phoneDialog = useUiStore((s) => s.phoneAccessSessionId === session.id);
+  const confirmingClose = useUiStore((s) => s.closeConfirmId === session.id);
   // 不讓 mousedown 切換 active：終端會在下一幀搶走對話框的焦點。
   const keepFocus = (e: React.MouseEvent) => e.stopPropagation();
   const openPhoneAccess =(e: React.MouseEvent<HTMLButtonElement>) => {
@@ -140,6 +142,7 @@ export const PaneLabel = memo(function PaneLabel({ session }: { session: Session
           ⏳
         </span>
       )}
+      {confirmingClose && <CloseConfirm sessionId={session.id} />}
       <span className="pane-actions">
         <ResumeButton session={session} />
         <button type="button" className="pane-phone-access" title={t("phone.access.button")}

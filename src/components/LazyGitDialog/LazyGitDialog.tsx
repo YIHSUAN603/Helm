@@ -34,6 +34,7 @@ export function LazyGitDialog({ id, path, message, onClose }: LazyGitDialogProps
       ref={dialog}
       className="lazygit-dialog"
       aria-label="LazyGit"
+      data-toggle-command="git:open-lazygit"
       data-pty-id={id}
       onCancel={(event) => {
         // Escape belongs to the running TUI, including its nested dialogs.

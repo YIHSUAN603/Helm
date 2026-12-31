@@ -424,6 +424,7 @@ function SettingsDialogInner() {
         className="settings"
         role="dialog"
         aria-modal="true"
+        data-toggle-command="settings:open"
         aria-label={t("settings.dialogLabel")}
         onKeyDown={onKeyDown}
       >

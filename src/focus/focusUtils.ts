@@ -69,9 +69,34 @@ export function handleDismissKey(
   return true;
 }
 
+/** 最上層開啟中的對話框；沒有時為 null。 */
+export function openModal(): HTMLElement | null {
+  const open = document.querySelectorAll<HTMLElement>("[aria-modal='true'], dialog[open]");
+  return open[open.length - 1] ?? null;
+}
+
+/**
+ * 對話框開著時，鍵盤指令只能是開關它自己的那一個（標在 `data-toggle-command`）：
+ * 其他指令會作用在使用者看不到的背景，例如關掉後面的 pane 或核准審批。
+ */
+export function modalAllows(commandId: string): boolean {
+  const modal = openModal();
+  return modal === null || modal.dataset.toggleCommand === commandId;
+}
+
 /** Focus the active terminal input or the empty Space's first-terminal button. */
 export function focusActiveTerminal(): void {
   entryPoint("terminal")?.focus();
+}
+
+/**
+ * 焦點所在的元素消失後焦點會停在 body，之後打的字都沒有去處：在下一次繪製後
+ * 還給終端機。已有別的元素接手、或對話框開著時什麼都不做。
+ */
+export function recoverLostFocus(): void {
+  requestAnimationFrame(() => {
+    if (document.activeElement === document.body && !openModal()) focusActiveTerminal();
+  });
 }
 
 function regionOf(el: Element | null): FocusRegion {
@@ -107,6 +132,12 @@ export function focusActiveSessionRow(): void {
     '[data-focus-region="sidebar"] .session-item.active',
   );
   (row ?? entryPoint("sidebar"))?.focus();
+}
+
+/** 開啟目前 Space 標題列的管理選單（側欄的 m 鍵）；標題列可能要等下一次繪製。 */
+export function openSpaceMenu(): void {
+  requestAnimationFrame(() =>
+    document.querySelector<HTMLElement>('[data-focus-region="sidebar"] .workspace-manage-trigger')?.click());
 }
 
 /** Move focus to the next/previous visible region (F6 / Shift+F6). */

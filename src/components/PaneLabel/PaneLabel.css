@@ -20,6 +20,27 @@
   text-overflow: ellipsis;
 }
 
+/* Ctrl+A x 的關閉確認：一定要看得到，所以不收縮。 */
+.pane-close-confirm {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--c-red) 18%, transparent);
+  color: var(--c-red);
+  font-weight: 600;
+}
+
+.pane-close-confirm button {
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 /* restored / stalled 標記：一律可見（不隨 hover 出現），因為它們是在說明這個
    pane 的畫面能不能當真。 */
 .pane-badge {
